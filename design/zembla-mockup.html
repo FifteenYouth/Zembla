@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zembla</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #FBFBFA;
+  --side: #ECECEE;
+  --side-line: #DCDCE0;
+  --ink: #1D1D1F;
+  --ink-2: #57575C;
+  --ink-3: #8E8E93;
+  --rule: #E6E6E8;
+  --accent: #2E4A6E;
+  --accent-soft: #E7ECF3;
+  --ember: #B07A2A;
+  --add: #E3EEE5;
+  --add-ink: #2F5D3A;
+  --del: #F5E4E2;
+  --del-ink: #8A3B32;
+  --sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --serif: "Palatino Linotype", Palatino, "Iowan Old Style", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", serif;
+  --serif-zh: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "Palatino Linotype", serif;
+  --mark: "Palatino Linotype", Palatino, "Iowan Old Style", "Book Antiqua", serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  margin: 0;
+  height: 100vh;
+}
+.win {
+  width: 100vw; height: 100vh;
+  background: var(--paper);
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 340px;
+  grid-template-rows: 46px minmax(0, 1fr) 26px;
+  overflow: hidden;
+}
+.win.framed {
+  width: min(1440px, calc(100vw - 48px));
+  height: min(900px, calc(100vh - 48px));
+  border-radius: 10px;
+  box-shadow: 0 0 0 0.5px rgba(0,0,0,.22), 0 22px 60px -12px rgba(30,30,40,.32), 0 8px 18px -8px rgba(30,30,40,.18);
+}
+body.framed { display: grid; place-items: center; padding: 24px; height: 100vh; background: #D9D9DC; }
+@media (max-width: 1100px) {
+  .win { grid-template-columns: 232px minmax(0, 1fr); }
+  .agent { display: none; }
+  .titlebar { grid-template-columns: 232px minmax(0, 1fr); }
+  .wincontrols { display: none; }
+  .margin-note { display: none; }
+  .page { padding: 28px 24px 80px 52px; }
+  .doc-bar { padding: 8px 16px; }
+}
+@media (max-width: 720px) {
+  .win { grid-template-columns: minmax(0, 1fr); }
+  .side { display: none; }
+  .titlebar { grid-template-columns: 1fr; }
+  .titlebar .brand { display: none; }
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+/* window */
+.win.framed { border-radius: 10px; } { grid-template-columns: 248px 1fr 0; }
+.win.no-agent .agent { visibility: hidden; }
+/* title bar */
+.titlebar {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 248px 1fr auto;
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+  user-select: none;
+}
+.titlebar .brand {
+  height: 100%;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 18px;
+  background: var(--side);
+  border-right: 1px solid var(--side-line);
+}
+.brand-mark {
+  font-family: var(--mark);
+  font-style: italic;
+  font-size: 19px;
+  letter-spacing: .01em;
+  color: var(--ink);
+}
+.brand-zh { font-size: 11px; color: var(--ink-3); letter-spacing: .2em; }
+.tb-center { display: flex; align-items: center; justify-content: space-between; padding: 0 16px 0 28px; min-width: 0; }
+.crumbs { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12.5px; min-width: 0; overflow: hidden; }
+.crumbs b { color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .sep { color: #C4C4C8; }
+.segmented { display: inline-flex; padding: 2px; border-radius: 8px; flex: none;
+  background: #EAEAEC; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.06); }
+.segmented button {
+  padding: 3px 16px; border-radius: 6px; font-size: 12.5px; color: var(--ink-2);
+  transition: background .18s, color .18s, box-shadow .18s;
+}
+.segmented button[aria-pressed="true"] {
+  background: #fff; color: var(--ink); font-weight: 500;
+  box-shadow: 0 0.5px 1.5px rgba(0,0,0,.18), 0 0 0 0.5px rgba(0,0,0,.05);
+}
+.tb-tools { display: flex; align-items: center; gap: 2px; }
+.icon-btn {
+  width: 30px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--ink-2);
+}
+.icon-btn:hover { background: rgba(0,0,0,.05); }
+.icon-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.icon-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.wincontrols { display: flex; height: 100%; margin-left: 8px; }
+.wincontrols button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--ink-2); }
+.wincontrols button:hover { background: rgba(0,0,0,.05); }
+.wincontrols button.close:hover { background: #C42B1C; color: #fff; }
+.wincontrols svg { width: 10px; height: 10px; stroke: currentColor; stroke-width: 1; fill: none; }
+
+/* sidebar */
+.side {
+  background: var(--side);
+  border-right: 1px solid var(--side-line);
+  overflow-y: auto;
+  padding: 10px 8px 16px;
+}
+.side-search {
+  display: flex; align-items: center; gap: 6px;
+  margin: 2px 6px 12px; padding: 5px 8px; border-radius: 7px;
+  background: rgba(0,0,0,.05); color: var(--ink-3); font-size: 12.5px;
+}
+.side-search svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.5; }
+.side-search kbd { margin-left: auto; font-family: var(--sans); font-size: 11px; color: var(--ink-3); }
+.group { margin-bottom: 14px; }
+.group-h {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 10px 4px; font-size: 11px; font-weight: 600; color: var(--ink-3);
+}
+.group-h span:last-child { font-weight: 400; }
+.tree { list-style: none; margin: 0; padding: 0; }
+.tree .tree { padding-left: 14px; }
+.row {
+  display: flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 8px; border-radius: 6px;
+  color: var(--ink); font-size: 13px; cursor: default; white-space: nowrap;
+}
+.row:hover { background: rgba(0,0,0,.04); }
+.row.on { background: rgba(46,74,110,.14); }
+.row .chev { width: 10px; color: var(--ink-3); font-size: 9px; text-align: center; }
+.row .ico { width: 14px; height: 14px; color: var(--ink-3); flex: none; }
+.row .ico svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.3; }
+.row .n { margin-left: auto; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; margin-left: auto; }
+.dot.draft { background: #C8C8CC; }
+.dot.rev { background: var(--ember); }
+.dot.done { background: var(--accent); }
+.row .ember { color: var(--ember); }
+
+/* main */
+.main { position: relative; overflow: hidden; display: grid; grid-template-rows: auto 1fr; }
+.doc-bar {
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 28px; font-size: 12px; color: var(--ink-3);
+}
+.doc-bar .status { display: inline-flex; align-items: center; gap: 6px; }
+.doc-bar .status i { width: 6px; height: 6px; border-radius: 50%; background: var(--ember); display: inline-block; }
+.doc-bar .grow { flex: 1; }
+.view-toggle { display: inline-flex; gap: 2px; }
+.view-toggle button { padding: 2px 8px; border-radius: 5px; color: var(--ink-3); font-size: 12px; }
+.view-toggle button[aria-pressed="true"] { color: var(--ink); background: rgba(0,0,0,.05); }
+.scroll { overflow-y: auto; }
+.page {
+  max-width: 680px; margin: 0 auto; padding: 36px 40px 120px 72px; position: relative;
+}
+.chapter-kicker { font-size: 12px; color: var(--ink-3); margin: 0 0 14px; }
+.chapter-title {
+  font-family: var(--serif-zh); font-weight: 600; font-size: 30px; line-height: 1.3;
+  letter-spacing: .04em; margin: 0 0 6px; color: var(--ink);
+}
+.chapter-sub { font-family: var(--serif); font-style: italic; color: var(--ink-3); font-size: 14px; margin: 0 0 40px; }
+.prose p {
+  font-family: var(--serif-zh); font-size: 17px; line-height: 2; letter-spacing: .02em;
+  text-indent: 2em; margin: 0 0 .35em; color: #232326; position: relative;
+  text-align: justify; hanging-punctuation: allow-end;
+}
+.prose p::before {
+  content: attr(data-n);
+  position: absolute; left: -48px; top: .3em; width: 28px; text-align: right; text-indent: 0;
+  font-family: var(--mark); font-size: 11px; color: #BDBDC2; font-variant-numeric: oldstyle-nums;
+}
+.prose h2 {
+  font-family: var(--serif-zh); font-weight: 600; font-size: 17px; letter-spacing: .3em;
+  text-align: center; color: var(--ink-2); margin: 2.4em 0 1.6em;
+}
+.prose a.link { color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(46,74,110,.3); }
+.prose .noted { background: linear-gradient(transparent 62%, rgba(176,122,42,.18) 62%); }
+.prose sup.ref { font-family: var(--mark); font-size: 10px; color: var(--ember); margin-left: 1px; cursor: pointer; }
+.prose .caret { display: inline-block; width: 1.5px; height: 1.15em; background: var(--accent); vertical-align: -.2em; animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.prose del.d { background: var(--del); color: var(--del-ink); text-decoration: line-through; text-decoration-color: rgba(138,59,50,.5); }
+.prose ins.a { background: var(--add); color: var(--add-ink); text-decoration: none; }
+.source {
+  display: none; white-space: pre-wrap; font-family: "Cascadia Mono", "SF Mono", Consolas, "Microsoft YaHei UI", monospace;
+  font-size: 13.5px; line-height: 1.9; color: var(--ink-2);
+}
+.source .md { color: var(--ink-3); }
+.main.src .prose, .main.src .chapter-title, .main.src .chapter-sub { display: none; }
+.main.src .source { display: block; }
+
+/* margin notes */
+.margin-note {
+  position: absolute; right: -210px; width: 180px;
+  font-size: 12px; line-height: 1.6; color: var(--ink-2);
+  border-left: 1.5px solid var(--ember); padding: 2px 0 2px 10px;
+}
+.margin-note b { display: block; font-family: var(--mark); font-weight: 400; font-style: italic; color: var(--ember); font-size: 12px; margin-bottom: 2px; }
+/* agent panel */
+.agent { display: grid; grid-template-rows: 42px 1fr auto; border-left: 1px solid var(--rule); background: var(--paper); min-width: 0; }
+.agent-h { display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-bottom: 1px solid var(--rule); }
+.agent-h .who { display: flex; align-items: baseline; gap: 8px; }
+.agent-h .who b { font-weight: 500; font-size: 13px; }
+.agent-h .who span { font-size: 11px; color: var(--ink-3); }
+.agent-h .dot-live { width: 7px; height: 7px; border-radius: 50%; background: #34A853; box-shadow: 0 0 0 3px rgba(52,168,83,.15); }
+.chat { overflow-y: auto; padding: 16px 14px 8px; display: flex; flex-direction: column; gap: 14px; }
+.msg { font-size: 13px; line-height: 1.7; }
+.msg.me { align-self: flex-end; max-width: 88%; background: var(--accent-soft); color: var(--ink); padding: 8px 12px; border-radius: 12px 12px 4px 12px; }
+.msg.me .from { display: none; }
+.msg.ai .from { font-family: var(--mark); font-style: italic; font-size: 12px; color: var(--accent); margin-bottom: 2px; }
+.msg.ai p { margin: 0; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { border: 1px solid var(--side-line); background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--ink-2); }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+.recorded {
+  display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3);
+  background: #F4F4F5; border-radius: 8px; padding: 6px 10px;
+}
+.recorded svg { width: 13px; height: 13px; stroke: var(--accent); fill: none; stroke-width: 1.5; flex: none; }
+.recorded b { color: var(--ink-2); font-weight: 500; }
+.composer { border-top: 1px solid var(--rule); padding: 10px 12px 12px; }
+.composer .box { border: 1px solid #E0E0E3; border-radius: 10px; padding: 8px 10px; background: #fff; }
+.composer .box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(46,74,110,.1); }
+.composer textarea { width: 100%; border: 0; resize: none; outline: none; font: inherit; font-size: 13px; line-height: 1.6; height: 42px; }
+.composer .row2 { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.composer .hint { font-size: 11px; color: var(--ink-3); }
+.composer .send { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
+.composer .send svg { width: 13px; height: 13px; stroke: #fff; fill: none; stroke-width: 1.8; }
+
+/* status bar */
+.statusbar {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 16px;
+  padding: 0 16px; background: var(--side); border-top: 1px solid var(--side-line);
+  font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+}
+.statusbar .grow { flex: 1; }
+.statusbar .saved { color: var(--accent); }
+
+/* modal */
+.overlay { position: absolute; inset: 0; background: rgba(28,28,30,.28); display: grid; place-items: center; }
+.overlay[hidden] { display: none; }
+.sheet {
+  width: 560px; background: var(--paper); border-radius: 12px;
+  box-shadow: 0 0 0 .5px rgba(0,0,0,.16), 0 24px 60px -16px rgba(0,0,0,.4);
+  overflow: hidden;
+}
+.sheet-h { display: flex; align-items: baseline; justify-content: space-between; padding: 16px 20px 12px; }
+.sheet-h h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.sheet-h span { font-family: var(--mark); font-style: italic; font-size: 13px; color: var(--ink-3); }
+.sheet .diff { padding: 4px 20px 16px; font-family: var(--serif-zh); font-size: 15px; line-height: 2; color: #232326; }
+.sheet .diff del { background: var(--del); color: var(--del-ink); text-decoration: line-through; text-decoration-color: rgba(138,59,50,.5); }
+.sheet .diff ins { background: var(--add); color: var(--add-ink); text-decoration: none; }
+.sheet-f { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px; background: #F6F6F7; border-top: 1px solid var(--rule); }
+.btn { padding: 5px 14px; border-radius: 7px; font-size: 13px; }
+.btn.ghost { color: var(--ink-2); }
+.btn.ghost:hover { background: rgba(0,0,0,.05); }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.primary:hover { background: #243B58; }
+
+@media (prefers-reduced-motion: reduce) { .prose .caret { animation: none; } }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(0,0,0,.14); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.26); background-clip: padding-box; border: 2px solid transparent; }
+</style>
+</head>
+<body>
+<div class="win" id="win">
+  <header class="titlebar">
+    <div class="brand"><span class="brand-mark">Zembla</span><span class="brand-zh">微火</span></div>
+    <div class="tb-center">
+      <nav class="crumbs"><b>第三章 雨夜</b></nav>
+      <div class="segmented" role="group" aria-label="模式">
+        <button aria-pressed="false" data-mode="spark">灵感</button>
+        <button aria-pressed="true" data-mode="write">创作</button>
+      </div>
+    </div>
+    <div class="tb-tools">
+      <button class="icon-btn" aria-pressed="true" id="agentToggle" title="对话" aria-label="对话">
+        <svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6.5l-3 2.5V10.5h-1.5z"/></svg>
+      </button>
+      <div class="wincontrols" aria-hidden="true">
+        <button><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></button>
+        <button><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+        <button class="close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <aside class="side">
+    <div class="side-search">
+      <svg viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4"/><path d="M9 9l2.5 2.5"/></svg>
+      <span>搜索</span><kbd>⌘ K</kbd>
+    </div>
+    <div class="group">
+      <div class="group-h"><span>大纲</span></div>
+      <ul class="tree">
+        <li><div class="row"><span class="chev">▾</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M2 3h10M2 7h10M2 11h6"/></svg></span>全书</div>
+          <ul class="tree">
+            <li><div class="row"><span class="chev">▾</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M2 2.5h3.5v9H2zM7.5 2.5H11v9H7.5z"/></svg></span>第一部 雨季</div>
+              <ul class="tree">
+                <li><div class="row"><span class="chev">▾</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2.5h8v9H3z"/></svg></span>第一幕</div>
+                  <ul class="tree">
+                    <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3.5 1.5h5l2 2v9h-7zM8.5 1.5v2h2"/></svg></span>第一章 抵达<span class="dot done"></span></div></li>
+                    <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3.5 1.5h5l2 2v9h-7zM8.5 1.5v2h2"/></svg></span>第二章 旧书店<span class="dot done"></span></div></li>
+                    <li><div class="row on"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3.5 1.5h5l2 2v9h-7zM8.5 1.5v2h2"/></svg></span>第三章 雨夜<span class="dot rev"></span></div></li>
+                    <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3.5 1.5h5l2 2v9h-7zM8.5 1.5v2h2"/></svg></span>第四章 信<span class="dot draft"></span></div></li>
+                  </ul>
+                </li>
+                <li><div class="row"><span class="chev">▸</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2.5h8v9H3z"/></svg></span>第二幕<span class="n">5</span></div></li>
+              </ul>
+            </li>
+            <li><div class="row"><span class="chev">▸</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M2 2.5h3.5v9H2zM7.5 2.5H11v9H7.5z"/></svg></span>第二部 旱季<span class="n">12</span></div></li>
+          </ul>
+        </li>
+      </ul>
+    </div>
+    <div class="group">
+      <div class="group-h"><span>设定</span><span>23</span></div>
+      <ul class="tree">
+        <li><div class="row"><span class="chev">▸</span><span class="ico"><svg viewBox="0 0 14 14"><circle cx="7" cy="4.5" r="2"/><path d="M3 11.5c.4-2 1.8-3 4-3s3.6 1 4 3"/></svg></span>人物<span class="n">8</span></div></li>
+        <li><div class="row"><span class="chev">▸</span><span class="ico"><svg viewBox="0 0 14 14"><path d="M7 1.5l1.6 3.4 3.7.5-2.7 2.6.6 3.7L7 10l-3.2 1.7.6-3.7L1.7 5.4l3.7-.5z"/></svg></span>地点<span class="n">6</span></div></li>
+        <li><div class="row"><span class="chev">▸</span><span class="ico"><svg viewBox="0 0 14 14"><rect x="2" y="3.5" width="10" height="7" rx="1"/><path d="M5 3.5V2.5h4v1"/></svg></span>物品<span class="n">9</span></div></li>
+      </ul>
+    </div>
+    <div class="group">
+      <div class="group-h"><span>资料</span></div>
+      <ul class="tree">
+        <li><div class="row"><span class="chev"></span><span class="ico ember"><svg viewBox="0 0 14 14"><path d="M7 12.5c2.2 0 3.5-1.6 3.5-3.4 0-2.6-2.2-3.6-2.2-5.6 0 0-.3 1.6-1.3 2.4C6.2 4.4 5.2 3 5.2 3 5.2 5 3.5 6.4 3.5 9.1c0 1.8 1.3 3.4 3.5 3.4z"/></svg></span>灵感<span class="n">14</span></div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5"/><path d="M2 7h10M7 2c1.4 1.4 2 3.2 2 5s-.6 3.6-2 5c-1.4-1.4-2-3.2-2-5s.6-3.6 2-5z"/></svg></span>网页摘录<span class="n">7</span></div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2h8v10H3zM5 5h4M5 7.5h4M5 10h2"/></svg></span>笔记<span class="n">3</span></div></li>
+      </ul>
+    </div>
+    <div class="group">
+      <div class="group-h"><span>指南</span></div>
+      <ul class="tree">
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2h6l2 2v8H3zM5 6h4M5 8.5h3"/></svg></span>克制的文风</div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2h6l2 2v8H3zM5 6h4M5 8.5h3"/></svg></span>人物推演</div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M3 2h6l2 2v8H3zM5 6h4M5 8.5h3"/></svg></span>资料搜集</div></li>
+      </ul>
+    </div>
+    <div class="group">
+      <div class="group-h"><span>工作台</span></div>
+      <ul class="tree">
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><circle cx="3.5" cy="4" r="1.4"/><circle cx="10.5" cy="4" r="1.4"/><circle cx="7" cy="10.5" r="1.4"/><path d="M4.7 4.7l1.6 4.6M9.3 4.7L7.7 9.3"/></svg></span>人物关系</div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><path d="M2 7h10M4 4l-2 3 2 3M10 4l2 3-2 3"/></svg></span>剧情推进</div></li>
+        <li><div class="row"><span class="chev"></span><span class="ico"><svg viewBox="0 0 14 14"><rect x="3" y="2" width="8" height="10" rx="1"/><path d="M5.5 5h3M5.5 7.5h3"/></svg></span>人物卡</div></li>
+      </ul>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <div class="doc-bar">
+      <span class="status"><i></i>修改中</span>
+      <span>已保存 14:32</span>
+      <span class="grow"></span>
+      <div class="view-toggle" role="group" aria-label="视图">
+        <button aria-pressed="true" data-view="edit">编辑</button>
+        <button aria-pressed="false" data-view="src">源码</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <article class="page">
+        <p class="chapter-kicker">第一部 · 第一幕</p>
+        <h1 class="chapter-title">第三章　雨夜</h1>
+        <p class="chapter-sub">The rain had not stopped since Tuesday.</p>
+        <div class="prose">
+          <p data-n="1">雨是从星期二开始下的，到现在没有停过。街灯把积水照成一块一块的铜，<a class="link">[[林晚]]</a>站在旧书店的屋檐下，数着对面窗口亮起的灯。</p>
+          <p data-n="2">她本不该来。信是三天前到的，没有署名，只有一行地址，和一句“<span class="noted">你欠这座城市一个解释</span><sup class="ref" data-note="n1">1</sup>”。她把信折了四次，放进大衣内袋，又拿出来，又放回去。</p>
+          <p data-n="3">门上的铃响了一声。店里只有一个人，背对着她，正在把一本<span class="noted">蓝色封面</span>的书放回最高的架子。他的动作很慢，像是在给自己留出回头的时间。</p>
+          <h2>二</h2>
+          <p data-n="4">“你比信上写的晚了两天。”他说，没有回头。</p>
+          <p data-n="5">林晚点了点头，随即意识到他看不见。“火车停了。雨太大。”她说，声音比她预想的要低。店里有一股旧纸和樟脑的气味，和她记忆里的一样，这让她有些恼火——<del class="d">有些东西不该这么容易被记住</del><ins class="a">她原以为自己已经把这些都忘掉了</ins>。</p>
+          <p data-n="6">他终于转过身来。十年没有把[[陈溯]]变成另一个人，只是让他的眼神安静了一些。<span class="caret"></span></p>
+        </div>
+        <pre class="source"><span class="md"># 第三章 雨夜</span>
+
+雨是从星期二开始下的，到现在没有停过。街灯把积水照成一块一块的铜，[[林晚]]站在旧书店的屋檐下，数着对面窗口亮起的灯。
+
+她本不该来。信是三天前到的，没有署名，只有一行地址，和一句“你欠这座城市一个解释”。
+
+门上的铃响了一声。店里只有一个人，背对着她，正在把一本蓝色封面的书放回最高的架子。
+
+<span class="md">## 二</span>
+
+“你比信上写的晚了两天。”他说，没有回头。
+
+林晚点了点头，随即意识到他看不见。“火车停了。雨太大。”</pre>
+        <aside class="margin-note" id="n1" style="top: 292px;"><b>1</b>节奏在这里断了一下。“一个解释”比“一个答案”好，保留。建议把前面的“没有署名”挪到这句之后，悬念放得更晚。</aside>
+      </article>
+    </div>
+    <div class="overlay" id="overlay" hidden>
+      <div class="sheet" role="dialog" aria-label="确认修改">
+        <div class="sheet-h"><h3>确认修改</h3><span>第三章 雨夜 · 第 5 段</span></div>
+        <div class="diff">店里有一股旧纸和樟脑的气味，和她记忆里的一样，这让她有些恼火——<del>有些东西不该这么容易被记住</del><ins>她原以为自己已经把这些都忘掉了</ins>。</div>
+        <div class="sheet-f">
+          <span class="hint" style="margin-right:auto;font-size:12px;color:var(--ink-3)">写入前会自动保存一份快照</span>
+          <button class="btn ghost" id="reject">不采用</button>
+          <button class="btn primary" id="accept">采用</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="agent" id="agent">
+    <div class="agent-h">
+      <div class="who"><span class="dot-live"></span><b>对话</b><span>创作 · 第三章 雨夜</span></div>
+      <button class="icon-btn" title="新对话" aria-label="新对话"><svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
+    </div>
+    <div class="chat" id="chat">
+      <div class="msg me">这一段收得太硬了，改得克制一点，但别替我把情绪说破。</div>
+      <div class="msg ai">
+        <div class="from">Zembla</div>
+        <p>改了一处。原来那句在替林晚下判断，改成她自己的预期落空，情绪还在，只是不点明。</p>
+      </div>
+      <div class="msg ai">
+        <div class="chip-row">
+          <button class="chip sel" id="showDiff">查看修改</button>
+          <button class="chip">再收敛一些</button>
+          <button class="chip">换一种说法</button>
+        </div>
+      </div>
+      <div class="recorded" id="recorded" hidden>
+        <svg viewBox="0 0 13 13"><path d="M2 7l3 3 6-6.5"/></svg>
+        <span>已记录到 <b>资料 / 灵感</b> · 可撤销</span>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="box">
+        <textarea placeholder="接着写，或让它改一处…" id="input"></textarea>
+        <div class="row2">
+          <span class="hint" id="modelHint">deepseek-v3 · 指南：克制的文风</span>
+          <button class="send" id="send" aria-label="发送"><svg viewBox="0 0 13 13"><path d="M6.5 11V2M3 5.5L6.5 2 10 5.5"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <footer class="statusbar">
+    <span class="saved" id="saveState">已保存</span>
+    <span>4,286 字</span>
+    <span>含标点 4,731</span>
+    <span class="grow"></span>
+    <span>第 6 段</span>
+    <span>思源宋体</span>
+    <span>17</span>
+  </footer>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const win = $('#win'), main = $('#main');
+
+// mode switch
+document.querySelectorAll('.segmented button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.segmented button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  b.setAttribute('aria-pressed', 'true');
+  const spark = b.dataset.mode === 'spark';
+  $('.agent-h .who span').textContent = (spark ? '灵感' : '创作') + ' · 第三章 雨夜';
+  $('#modelHint').textContent = spark ? 'deepseek-v3 · 联网' : 'deepseek-v3 · 指南：克制的文风';
+  $('#input').placeholder = spark ? '聊聊这一章，或让它去查点资料…' : '接着写，或让它改一处…';
+  $('#recorded').hidden = !spark;
+});
+
+// editor / source
+document.querySelectorAll('.view-toggle button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.view-toggle button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  b.setAttribute('aria-pressed', 'true');
+  main.classList.toggle('src', b.dataset.view === 'src');
+});
+
+// agent panel
+$('#agentToggle').onclick = () => {
+  const on = win.classList.toggle('no-agent');
+  $('#agentToggle').setAttribute('aria-pressed', String(!on));
+};
+
+// diff confirmation
+$('#showDiff').onclick = () => { $('#overlay').hidden = false; };
+$('#accept').onclick = () => {
+  $('#overlay').hidden = true;
+  document.querySelectorAll('.prose del.d').forEach(e => e.remove());
+  document.querySelectorAll('.prose ins.a').forEach(e => e.replaceWith(e.textContent));
+  $('#saveState').textContent = '已保存 · 快照 #128';
+};
+$('#reject').onclick = () => {
+  $('#overlay').hidden = true;
+  document.querySelectorAll('.prose ins.a').forEach(e => e.remove());
+  document.querySelectorAll('.prose del.d').forEach(e => e.replaceWith(e.textContent));
+};
+$('#overlay').onclick = e => { if (e.target === $('#overlay')) $('#overlay').hidden = true; };
+
+// margin note
+document.querySelector('.ref').onclick = () => { const n = $('#n1'); n.style.display = n.style.display === 'none' ? '' : 'none'; };
+
+// fake send
+$('#send').onclick = () => {
+  const v = $('#input').value.trim();
+  if (!v) return;
+  const m = document.createElement('div');
+  m.className = 'msg me'; m.textContent = v;
+  $('#chat').insertBefore(m, $('#recorded'));
+  $('#input').value = '';
+  $('#chat').scrollTop = $('#chat').scrollHeight;
+};
+$('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); } });
+</script>
+</body>
+</html>
+
+</style>
+</head>
+<body>
+<!-- BODY -->
+</body>
+</html>
