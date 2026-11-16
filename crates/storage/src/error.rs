@@ -9,6 +9,14 @@ pub enum Error {
     #[error("读写失败：{0}")]
     Io(#[from] std::io::Error),
 
+    /// 文件已替换，但替换后的目录同步没有成功；调用方不得当作原文件未变化。
+    #[error("文件替换后的目录同步失败：{source}")]
+    DirectorySyncAfterReplace {
+        /// 用于排查的底层错误。
+        #[source]
+        source: std::io::Error,
+    },
+
     /// SQLite 操作失败。
     #[error("数据库操作失败：{0}")]
     Db(#[from] rusqlite::Error),

@@ -98,14 +98,23 @@ impl From<zembla_core::Error> for AppError {
 impl From<zembla_storage::Error> for AppError {
     fn from(err: zembla_storage::Error) -> Self {
         let code = match &err {
-            zembla_storage::Error::Io(_) => ErrorCode::Io,
+            zembla_storage::Error::Io(_)
+            | zembla_storage::Error::DirectorySyncAfterReplace { .. } => ErrorCode::Io,
             zembla_storage::Error::Db(_) => ErrorCode::Db,
             zembla_storage::Error::FileLocked(_) => ErrorCode::FileLocked,
             zembla_storage::Error::WorkLocked { .. } => ErrorCode::WorkLocked,
             zembla_storage::Error::Conflict(_) => ErrorCode::Conflict,
             zembla_storage::Error::InvalidPath(_) => ErrorCode::InvalidPath,
         };
-        Self::new(code, err.to_string()).with_detail(err.to_string())
+        let message = if matches!(
+            &err,
+            zembla_storage::Error::DirectorySyncAfterReplace { .. }
+        ) {
+            "保存结果暂时无法确认，请先备份当前内容。".to_owned()
+        } else {
+            err.to_string()
+        };
+        Self::new(code, message).with_detail(err.to_string())
     }
 }
 
