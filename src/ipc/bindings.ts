@@ -12,6 +12,8 @@ export const commands = {
 	 *  与 Rust 侧一致。
 	 */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
+	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
+	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
 };
 
 /* Types */
@@ -76,3 +78,11 @@ export type ErrorCode =
 "CANCELLED" | 
 /**  内部错误。 */
 "INTERNAL";
+
+/**  创建作品时指定的大纲层级。 */
+export type WorkLevelInput = {
+	key: string,
+	name: string,
+	numbering: string,
+	style: string,
+};

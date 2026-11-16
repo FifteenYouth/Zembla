@@ -12,5 +12,6 @@
 pub mod error;
 pub mod naming;
 pub mod path;
+pub mod work;
 
 pub use error::{Error, Result};

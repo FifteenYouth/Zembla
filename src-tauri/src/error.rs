@@ -100,19 +100,29 @@ impl From<zembla_storage::Error> for AppError {
         let code = match &err {
             zembla_storage::Error::Io(_)
             | zembla_storage::Error::DirectorySyncAfterReplace { .. } => ErrorCode::Io,
+            zembla_storage::Error::AlreadyExists => ErrorCode::AlreadyExists,
+            zembla_storage::Error::Core(e) => match e {
+                zembla_core::Error::InvalidPath(_) => ErrorCode::InvalidPath,
+                zembla_core::Error::InvalidName(_) => ErrorCode::InvalidName,
+                _ => ErrorCode::Parse,
+            },
+            zembla_storage::Error::Manifest(_) => ErrorCode::Parse,
+            zembla_storage::Error::IncompleteWork { .. } => ErrorCode::Io,
             zembla_storage::Error::Db(_) => ErrorCode::Db,
             zembla_storage::Error::FileLocked(_) => ErrorCode::FileLocked,
             zembla_storage::Error::WorkLocked { .. } => ErrorCode::WorkLocked,
             zembla_storage::Error::Conflict(_) => ErrorCode::Conflict,
             zembla_storage::Error::InvalidPath(_) => ErrorCode::InvalidPath,
         };
-        let message = if matches!(
-            &err,
-            zembla_storage::Error::DirectorySyncAfterReplace { .. }
-        ) {
-            "保存结果暂时无法确认，请先备份当前内容。".to_owned()
-        } else {
-            err.to_string()
+        let message = match &err {
+            zembla_storage::Error::DirectorySyncAfterReplace { .. } => {
+                "保存结果暂时无法确认，请先备份当前内容。".to_owned()
+            }
+            zembla_storage::Error::IncompleteWork { path, .. } => format!(
+                "作品没有创建完成，文件夹保留在 {}。请检查后删除或更换位置重试。",
+                path.display()
+            ),
+            _ => err.to_string(),
         };
         Self::new(code, message).with_detail(err.to_string())
     }

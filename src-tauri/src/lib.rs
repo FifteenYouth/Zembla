@@ -61,6 +61,9 @@ pub fn run() {
 /// 新增命令时**只改这里一处**：命令函数、注册、类型导出三者由它统一。
 pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
-        .commands(tauri_specta::collect_commands![commands::system::ping])
+        .commands(tauri_specta::collect_commands![
+            commands::system::ping,
+            commands::work::work_create
+        ])
         .events(tauri_specta::collect_events![])
 }
