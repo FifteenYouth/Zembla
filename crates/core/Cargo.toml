@@ -9,6 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+unicode-normalization.workspace = true
+caseless.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -9,6 +9,7 @@
 
 pub mod atomic;
 pub mod error;
+pub mod path_inspection;
 
 pub use atomic::atomic_write;
 pub use error::{Error, Result};
