@@ -7,6 +7,18 @@
 // 阶段 0 只建骨架，依赖等阶段 1 起逐个用上；功能写完后重新打开这个 lint。
 #![allow(unused_crate_dependencies)]
 
+pub mod atomic;
+pub mod encoding;
 pub mod error;
+pub mod lock;
+pub mod path_inspection;
+pub mod recent;
+pub mod work;
+pub mod work_session;
 
+pub use atomic::atomic_write;
 pub use error::{Error, Result};
+
+pub mod work_manager;
+
+pub mod work_access;

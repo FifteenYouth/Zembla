@@ -23,6 +23,10 @@ zembla-storage = { path = "crates/storage" }
 zembla-snapshot = { path = "crates/snapshot" }
 zembla-llm-proxy = { path = "crates/llm-proxy" }
 
+# 字符规范化
+unicode-normalization = "0.1.26"
+caseless = "0.2.2"
+
 # 序列化
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

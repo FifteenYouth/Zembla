@@ -12,6 +12,16 @@ export const commands = {
 	 *  与 Rust 侧一致。
 	 */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
+	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
+	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
+	/**  打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。 */
+	workOpen: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkInfo>("work_open", { path }, options),
+	/**  用户确认后把现有文件夹导入为作品，不改动原文件。 */
+	workImport: (path: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<WorkInfo>("work_import", { path, title, levels }, options),
+	/**  关闭作品，释放持有的文件锁。 */
+	workClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("work_close", undefined, options),
+	/**  读取最近作品列表。 */
+	workRecent: (options?: InvokeOptions) => __TAURI_INVOKE<RecentWorkInfo[]>("work_recent", undefined, options),
 };
 
 /* Types */
@@ -76,3 +86,25 @@ export type ErrorCode =
 "CANCELLED" | 
 /**  内部错误。 */
 "INTERNAL";
+
+export type RecentWorkInfo = {
+	id: string,
+	title: string,
+	path: string,
+};
+
+export type WorkInfo = {
+	id: string,
+	title: string,
+	path: string,
+	read_only: boolean,
+	recent_saved: boolean,
+};
+
+/**  创建作品时指定的大纲层级。 */
+export type WorkLevelInput = {
+	key: string,
+	name: string,
+	numbering: string,
+	style: string,
+};

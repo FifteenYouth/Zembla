@@ -9,6 +9,34 @@ pub enum Error {
     #[error("读写失败：{0}")]
     Io(#[from] std::io::Error),
 
+    /// 文件已替换，但替换后的目录同步没有成功；调用方不得当作原文件未变化。
+    #[error("文件替换后的目录同步失败：{source}")]
+    DirectorySyncAfterReplace {
+        /// 用于排查的底层错误。
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// 同名作品或文件已存在。
+    #[error("该位置已经有同名作品，请换一个名字或位置。")]
+    AlreadyExists,
+
+    /// 创建中断；不完整的目录已保留供检查。
+    #[error("创建未完成，文件夹已保留在 {path}，请检查后处理：{source}")]
+    IncompleteWork {
+        path: std::path::PathBuf,
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// 作品模型或名称校验失败。
+    #[error("{0}")]
+    Core(#[from] zembla_core::Error),
+
+    /// 清单解析或序列化失败。
+    #[error("作品清单格式有误：{0}")]
+    Manifest(#[from] serde_json::Error),
+
     /// SQLite 操作失败。
     #[error("数据库操作失败：{0}")]
     Db(#[from] rusqlite::Error),

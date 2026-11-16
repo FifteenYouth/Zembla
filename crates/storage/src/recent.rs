@@ -1,0 +1,162 @@
+//! 全局设置中的最近作品列表，与作品文件本身无关。
+//! 调用方须提供受控的应用配置目录，并保证同一设置文件只由一个 SettingsStore 写入。
+use crate::{Error, Result, atomic_write};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+const MAX_RECENT: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentWork {
+    pub id: String,
+    pub title: String,
+    /// 由调用方确认并规范化的作品路径。
+    pub path: String,
+    /// 保留其他版本附加的字段。
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// 把 settings.json 中的其他设置保留在原始 JSON 对象中。
+#[derive(Debug)]
+pub struct SettingsStore {
+    path: PathBuf,
+    guard: Mutex<()>,
+}
+
+impl SettingsStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            guard: Mutex::new(()),
+        }
+    }
+
+    pub fn recent_works(&self) -> Result<Vec<RecentWork>> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let settings = read_settings(&self.path)?;
+        parse_recent(&settings)
+    }
+
+    /// 在成功打开作品后登记；按提供的规范路径去重，不以 id 去重。
+    /// 即使 ID 相同，不同路径也保留，供后续识别复制的作品。
+    pub fn record_opened(&self, mut work: RecentWork) -> Result<()> {
+        if work.id.is_empty() || work.path.is_empty() || work.title.is_empty() {
+            return Err(Error::InvalidPath("最近作品信息不完整".into()));
+        }
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let mut recent = parse_recent(&settings)?;
+        if let Some(previous) = recent.iter().find(|entry| entry.path == work.path) {
+            for (key, value) in &previous.extra {
+                work.extra
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+        recent.retain(|entry| entry.path != work.path);
+        recent.insert(0, work);
+        recent.truncate(MAX_RECENT);
+        settings.insert("recentWorks".into(), serde_json::to_value(recent)?);
+        let mut bytes = serde_json::to_vec_pretty(&settings)?;
+        bytes.push(b'\n');
+        atomic_write(&self.path, &bytes)
+    }
+}
+
+fn read_settings(path: &Path) -> Result<Map<String, Value>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let value: Value = serde_json::from_slice(&bytes)?;
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| Error::InvalidPath("设置文件格式有误，未对其进行修改".into()))
+}
+fn parse_recent(settings: &Map<String, Value>) -> Result<Vec<RecentWork>> {
+    match settings.get("recentWorks") {
+        None => Ok(Vec::new()),
+        Some(value) => Ok(serde_json::from_value(value.clone())?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn entry(i: usize) -> RecentWork {
+        RecentWork {
+            id: format!("{i}"),
+            title: format!("作品{i}"),
+            path: format!("/works/{i}"),
+            extra: Map::new(),
+        }
+    }
+    #[test]
+    fn preserves_other_settings_and_keeps_recent_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"theme":"paper","future":{"keep":true}}"#).unwrap();
+        let settings = SettingsStore::new(&path);
+        for i in 0..22 {
+            settings.record_opened(entry(i)).unwrap();
+        }
+        settings.record_opened(entry(3)).unwrap();
+        let list = settings.recent_works().unwrap();
+        assert_eq!(list.len(), 20);
+        assert_eq!(list[0], entry(3));
+        assert_eq!(list.iter().filter(|w| w.path == entry(3).path).count(), 1);
+        let all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(all["theme"], json!("paper"));
+        assert_eq!(all["future"]["keep"], json!(true));
+    }
+    #[test]
+    fn duplicated_id_at_different_paths_is_not_silently_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(tmp.path().join("settings.json"));
+        let first = entry(1);
+        let mut copy = first.clone();
+        copy.path = "/copies/book".into();
+        settings.record_opened(first).unwrap();
+        settings.record_opened(copy).unwrap();
+        assert_eq!(settings.recent_works().unwrap().len(), 2);
+    }
+    #[test]
+    fn reopening_preserves_unknown_record_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(tmp.path().join("settings.json"));
+        let mut old = entry(1);
+        old.extra.insert("futureFlag".into(), json!(true));
+        settings.record_opened(old).unwrap();
+        let mut updated = entry(1);
+        updated.title = "新标题".into();
+        settings.record_opened(updated).unwrap();
+        let list = settings.recent_works().unwrap();
+        assert_eq!(list[0].title, "新标题");
+        assert_eq!(list[0].extra["futureFlag"], json!(true));
+    }
+    #[test]
+    fn corrupt_settings_are_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, b"broken").unwrap();
+        let settings = SettingsStore::new(&path);
+        assert!(settings.record_opened(entry(1)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+    }
+}
