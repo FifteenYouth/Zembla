@@ -18,3 +18,5 @@ pub mod work_session;
 
 pub use atomic::atomic_write;
 pub use error::{Error, Result};
+
+pub mod work_manager;
