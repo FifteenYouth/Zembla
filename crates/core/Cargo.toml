@@ -1,0 +1,19 @@
+[package]
+name = "zembla-core"
+description = "作品模型、格式解析、校验、命名规则。纯逻辑，不依赖 Tauri，不做 I/O。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

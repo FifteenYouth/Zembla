@@ -1,0 +1,15 @@
+node_modules
+dist
+.toolchain
+.npm-cache
+.pnpm-store
+.acl-recovery
+.tmp
+target
+src-tauri/target
+src-tauri/gen
+src/ipc/bindings.ts
+pnpm-lock.yaml
+design/zembla-mockup.html
+**/*.md
+*.log

@@ -1,0 +1,43 @@
+[package]
+name = "zembla"
+description = "Zembla（微火）— Windows 桌面写作应用"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "zembla_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+zembla-core.workspace = true
+zembla-storage.workspace = true
+zembla-snapshot.workspace = true
+zembla-llm-proxy.workspace = true
+
+tauri = { version = "2.12.5", features = [] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-window-state = "2.5.0"
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+# tauri-specta 固定在 rc.29：它精确依赖 specta =2.0.0-rc.28 与
+# specta-typescript 0.0.15，升级时必须三者一起动，见 docs/plan/02 第 5 节。
+tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+specta-typescript = "0.0.15"
+
+[dev-dependencies]
+tokio = { workspace = true }

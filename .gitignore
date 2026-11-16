@@ -1,0 +1,48 @@
+# Rust / Cargo / Tauri
+/target/
+/src-tauri/target/
+**/*.rs.bk
+*.pdb
+
+# Node / pnpm / Vite
+node_modules/
+dist/
+dist-ssr/
+*.local
+.pnpm-store/
+
+# Zembla 私有运行时数据（数据库、快照、锁）
+.zembla/
+
+# 环境变量与本地密钥
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统文件
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# 本地工具链与脚手架临时目录（不进仓库）
+.toolchain/
+.npm-cache/
+.acl-recovery/
+.tmp/
+
+# 开发文档与规划资料（仅本地保留，不提交）
+/docs/
+/AGENTS.md
+/开发TodoList.md
+/开发路线.md
+/技术文档TodoList.md
+/项目计划书.md

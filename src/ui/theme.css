@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+/*
+ * Zembla 设计令牌。
+ *
+ * 数值来自 docs/plan/07-界面与视觉.md 第 3 节，改这里之前先改文档。
+ * 用 CSS-first 的 @theme，不建 tailwind.config.js。
+ */
+@theme {
+  /* 背景 */
+  --color-bg: #faf9f6;
+  --color-bg-subtle: #f3f1ec;
+  --color-bg-muted: #e9e6df;
+
+  /* 分隔线与文字 */
+  --color-line: #e4e0d8;
+  --color-ink: #2c2a26;
+  --color-ink-soft: #6b655c;
+  --color-ink-faint: #9c958a;
+
+  /* 强调色 */
+  --color-accent: #9c4a2b;
+  --color-accent-soft: #f6ece6;
+  --color-danger: #9c3b3b;
+  --color-ok: #3f6b52;
+
+  /* 圆角与阴影 */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --shadow-pop: 0 8px 24px rgba(44, 42, 38, 0.12);
+
+  /* 字号 */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+}
+
+/* 字体栈：Windows 11 优先，其次 Windows 10。不写 -apple-system。 */
+@theme {
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, monospace;
+}
+
+@layer base {
+  :root {
+    /* 标题栏与状态栏尺寸，见 07 第 4 节 */
+    --titlebar-height: 40px;
+    --statusbar-height: 26px;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: 1.5;
+    /* 无边框窗口下禁用整页文本选择，避免拖拽时选中文字 */
+    -webkit-user-select: none;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  /* 可编辑区域恢复选择 */
+  input,
+  textarea,
+  [contenteditable="true"],
+  .selectable {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  /* 滚动条：10px，暖灰 */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #ddd6c8;
+    border-radius: 5px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #cdc4b3;
+  }
+
+  /* 焦点环，见 07 第 5 节 */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* 尊重减少动画偏好，见 07 第 6 节 */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

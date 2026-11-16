@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/storage",
+    "crates/snapshot",
+    "crates/llm-proxy",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+authors = ["Fifteen"]
+repository = "https://github.com/FifteenYouth/Zembla"
+
+[workspace.dependencies]
+# 内部 crate：依赖方向见 docs/plan/02 第 3 节，只能向下依赖
+zembla-core = { path = "crates/core" }
+zembla-storage = { path = "crates/storage" }
+zembla-snapshot = { path = "crates/snapshot" }
+zembla-llm-proxy = { path = "crates/llm-proxy" }
+
+# 序列化
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+# 错误
+thiserror = "2.0.21"
+
+# 日志
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing-appender = "0.2.5"
+
+# 存储
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+notify = "8.2.2"
+notify-debouncer-full = "0.7.0"
+zstd = "0.14.4"
+blake3 = "1.8.7"
+similar = "3.2.1"
+ulid = { version = "3.0.0", features = ["serde"] }
+yaml_serde = "0.10.7"
+trash = "5.3.0"
+
+# 网络与密钥
+# reqwest 0.13 起 TLS 特性改名为 rustls（旧名 rustls-tls 已移除）
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "json", "rustls"] }
+keyring = "4.2.0"
+
+# 运行时
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+# 测试
+tempfile = "3.27.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

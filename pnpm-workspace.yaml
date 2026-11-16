@@ -1,0 +1,9 @@
+packages:
+  - "."
+
+onlyBuiltDependencies:
+  - esbuild
+  - "@tauri-apps/cli"
+
+# Tauri / Rust 侧由 Cargo workspace 管理，Node 侧只有根包。
+# 保留 pnpm-workspace.yaml 是为了未来拆分 @zembla/* 前端子包时不用改结构。

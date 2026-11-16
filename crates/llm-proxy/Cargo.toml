@@ -1,0 +1,19 @@
+[package]
+name = "zembla-llm-proxy"
+description = "模型请求代理、搜索 API、密钥。唯一允许发外网请求的 crate。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+reqwest.workspace = true
+keyring.workspace = true
+tokio.workspace = true
