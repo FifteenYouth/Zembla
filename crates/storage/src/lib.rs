@@ -12,6 +12,7 @@ pub mod encoding;
 pub mod error;
 pub mod lock;
 pub mod path_inspection;
+pub mod recent;
 pub mod work;
 pub mod work_session;
 
