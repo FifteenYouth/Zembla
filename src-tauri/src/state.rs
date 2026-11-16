@@ -29,3 +29,10 @@ pub struct OpenWork {
     /// 作品根目录的绝对路径。
     pub root: std::path::PathBuf,
 }
+
+/// 阶段 1 的作品会话及最近作品存储实例。
+#[derive(Debug, Default)]
+pub struct WorkServices {
+    pub manager: std::sync::Arc<std::sync::Mutex<zembla_storage::work_manager::WorkManager>>,
+    pub settings: std::sync::OnceLock<std::sync::Arc<zembla_storage::recent::SettingsStore>>,
+}

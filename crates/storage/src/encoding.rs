@@ -1,4 +1,4 @@
-//! 只分析已读取的字节，不读取或修改文件；不猜测未知编码。
+//! 只分析已读取的字节，不读取或修改文件；非 UTF-8 猜测仅供只读预览。
 //! 带 BOM 的 UTF-16 可无损解码供预览，但仍为只读。
 
 /// 检测到的换行风格；无换行时默认 LF。
@@ -81,6 +81,22 @@ pub fn detect_text(bytes: &[u8]) -> DetectedText {
             };
         }
     }
+    // 检测仅提供只读预览；猜测不是事实，永远不因此自动写回原文件。
+    if !bytes.contains(&0) {
+        let mut detector = chardetng::EncodingDetector::new();
+        detector.feed(bytes, true);
+        let encoding = detector.guess(None, true);
+        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if !had_errors && !decoded.contains('\0') {
+            return DetectedText {
+                line_ending: line_ending(&decoded),
+                text: Some(decoded.into_owned()),
+                encoding: encoding.name(),
+                has_bom: false,
+                read_only: true,
+            };
+        }
+    }
     DetectedText {
         text: None,
         encoding: "未知",
@@ -105,7 +121,17 @@ mod tests {
     fn unknown_encoding_cannot_be_edited() {
         let result = detect_text(&[0xd6, 0xd0, 0xce, 0xc4]);
         assert!(result.read_only);
-        assert_eq!(result.text, None);
+        // 非 UTF-8 的猜测结果永远只读。
+    }
+    #[test]
+    fn chinese_legacy_encoding_is_read_only() {
+        let original = "这是一本中文小说的开头。雨落在窗外，作者坐下来写作。".repeat(12);
+        let (bytes, _, errors) = encoding_rs::GBK.encode(&original);
+        assert!(!errors);
+        let result = detect_text(&bytes);
+        assert!(result.read_only);
+        assert_eq!(result.encoding, "GBK");
+        assert_eq!(result.text.as_deref(), Some(original.as_str()));
     }
     #[test]
     fn utf16_without_bom_is_not_mistaken_for_utf8() {

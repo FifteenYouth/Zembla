@@ -33,6 +33,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state::AppState::default())
+        .manage(state::WorkServices::default())
         .invoke_handler(specta_builder.invoke_handler());
 
     builder
@@ -63,7 +64,11 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             commands::system::ping,
-            commands::work::work_create
+            commands::work::work_create,
+            commands::work::work_open,
+            commands::work::work_import,
+            commands::work::work_close,
+            commands::work::work_recent
         ])
         .events(tauri_specta::collect_events![])
 }

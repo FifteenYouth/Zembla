@@ -17,7 +17,7 @@ use zembla_core::{
 /// 失败时保留新建的不完整目录，避免递归删除可能出现的外部数据。
 pub fn create_work(parent: &Path, title: &str, levels: Vec<LevelDef>) -> Result<PathBuf> {
     validate_display_name(title)?;
-    let manifest = Manifest::new(title.to_owned(), Manifest::new_id(), utc_now()?, levels)?;
+    let manifest = Manifest::new(title.to_owned(), Manifest::new_id(), current_utc()?, levels)?;
     let root = parent.join(to_file_stem(title));
     match fs::create_dir(&root) {
         Ok(()) => {}
@@ -94,7 +94,7 @@ fn set_hidden(_path: &Path) -> io::Result<()> {
 }
 
 /// UNIX 秒转 UTC RFC3339。使用公历日算法，时间早于纪元时拒绝创建。
-fn utc_now() -> Result<String> {
+pub(crate) fn current_utc() -> Result<String> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::InvalidPath("系统时间不正确，请检查电脑的日期和时间".into()))?

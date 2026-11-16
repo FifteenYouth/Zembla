@@ -14,6 +14,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, Result};
 
+/// 在已打开的作品目录中创建清单；目标存在时绝不替换。
+pub(crate) fn create_manifest(root: &cap_std::fs::Dir, bytes: &[u8]) -> io::Result<()> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    use cap_std::fs::OpenOptions;
+    let temporary = format!(
+        ".zembla-import-{}.tmp",
+        zembla_core::work::Manifest::new_id()
+    );
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true).follow(FollowSymlinks::No);
+    let mut file = root.open_with(&temporary, &opts)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        root.hard_link(&temporary, root, "zembla.json")?;
+        Ok(())
+    })();
+    let _ = root.remove_file(&temporary);
+    result
+}
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const MAX_NAME_ATTEMPTS: usize = 32;
 
