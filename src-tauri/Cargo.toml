@@ -1,6 +1,7 @@
 [package]
 name = "zembla"
 description = "Zembla（微火）— Windows 桌面写作应用"
+default-run = "zembla"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

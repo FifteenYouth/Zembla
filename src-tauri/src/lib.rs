@@ -26,22 +26,25 @@ pub fn run() {
         )
         .init();
 
+    let specta_builder = build_bindings();
+
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state::AppState::default())
-        .invoke_handler(tauri::generate_handler![commands::system::ping]);
+        .invoke_handler(specta_builder.invoke_handler());
 
     builder
-        .setup(|app| {
+        .setup(move |app| {
+            specta_builder.mount_events(app);
             // debug 构建启动时导出绑定，保证前端类型与后端同步。
             #[cfg(debug_assertions)]
             {
                 let out =
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/ipc/bindings.ts");
                 if let Err(err) =
-                    build_bindings().export(specta_typescript::Typescript::default(), &out)
+                    specta_builder.export(specta_typescript::Typescript::default(), &out)
                 {
                     tracing::error!(?err, "导出 IPC 绑定失败");
                 }

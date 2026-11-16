@@ -8,10 +8,12 @@ export default tseslint.config(
   {
     ignores: [
       "dist",
+      "target",
       "src-tauri",
       "node_modules",
       ".toolchain",
       ".npm-cache",
+      ".tmp",
       "src/ipc/bindings.ts",
     ],
   },
