@@ -8,9 +8,12 @@
 #![allow(unused_crate_dependencies)]
 
 pub mod atomic;
+pub mod encoding;
 pub mod error;
+pub mod lock;
 pub mod path_inspection;
 pub mod work;
+pub mod work_session;
 
 pub use atomic::atomic_write;
 pub use error::{Error, Result};
