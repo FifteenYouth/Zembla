@@ -1,13 +1,11 @@
-/**
- * IPC 薄封装。
- *
- * 唯一职责：把后端抛出的 `AppError` 转成带类型的 `AppErrorException`，
- * 让调用方用 try/catch 并拿到 `code`。生成的 `bindings.ts` 不手改，
- * 所有适配都放这里。
- */
-import { commands, type AppError, type ErrorCode } from "./bindings";
+/** IPC 薄封装：统一把后端错误转换为有类型的异常。 */
+import {
+  commands,
+  type AppError,
+  type ErrorCode,
+  type WorkLevelInput,
+} from "./bindings";
 
-/** 后端返回错误时抛出的异常。 */
 export class AppErrorException extends Error {
   readonly code: ErrorCode;
   readonly detail: string | null;
@@ -20,7 +18,6 @@ export class AppErrorException extends Error {
   }
 }
 
-/** 判断一个未知值是否是后端返回的 `AppError`。 */
 function isAppError(value: unknown): value is AppError {
   return (
     typeof value === "object" &&
@@ -31,26 +28,27 @@ function isAppError(value: unknown): value is AppError {
   );
 }
 
-/**
- * 调用命令并把失败统一转成 {@link AppErrorException}。
- *
- * tauri-specta 生成的命令在失败时直接 reject，reject 的值就是 `AppError`。
- * 这里把它包成 Error 子类，既保留 `code`，又有正常的堆栈。
- */
 async function call<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    if (isAppError(err)) {
-      throw new AppErrorException(err);
-    }
+    if (isAppError(err)) throw new AppErrorException(err);
     throw err;
   }
 }
 
-/** 连通性检查。 */
-export function ping(name: string): Promise<string> {
-  return call(() => commands.ping(name));
-}
-
+export const ping = (name: string) => call(() => commands.ping(name));
+export const openWork = (path: string) => call(() => commands.workOpen(path));
+export const importWork = (
+  path: string,
+  title: string,
+  levels: WorkLevelInput[],
+) => call(() => commands.workImport(path, title, levels));
+export const createWork = (
+  parentDir: string,
+  title: string,
+  levels: WorkLevelInput[],
+) => call(() => commands.workCreate(parentDir, title, levels));
+export const closeWork = () => call(() => commands.workClose());
+export const recentWorks = () => call(() => commands.workRecent());
 export type { AppError, ErrorCode };
