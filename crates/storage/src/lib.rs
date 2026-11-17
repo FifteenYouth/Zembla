@@ -3,6 +3,7 @@
 //! **本 crate 是唯一允许写作品文件夹的地方**（见 `AGENTS.md` 第 2 节规则 1）。
 //! 所有写入都必须经过 [`atomic`] 里的原子写入实现，禁止在别处调用
 //! `std::fs::write` / `File::create` 写作品文件。
+//! 按作品内路径读写时必须经过 [`work_fs::WorkRoot`]，由它负责路径安全边界。
 
 // 阶段 0 只建骨架，依赖等阶段 1 起逐个用上；功能写完后重新打开这个 lint。
 #![allow(unused_crate_dependencies)]
@@ -22,3 +23,5 @@ pub use error::{Error, Result};
 pub mod work_manager;
 
 pub mod work_access;
+
+pub mod work_fs;

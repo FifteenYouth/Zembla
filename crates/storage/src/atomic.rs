@@ -48,6 +48,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_write_inner(path, bytes, || {}, sync_parent)
 }
 
+/// 与 [`atomic_write`] 相同，但在替换前调用 `before_replace`（供路径安全层测试）。
+pub(crate) fn atomic_write_with_hook<F: FnOnce()>(
+    path: &Path,
+    bytes: &[u8],
+    before_replace: F,
+) -> Result<()> {
+    atomic_write_inner(path, bytes, before_replace, sync_parent)
+}
+
 fn atomic_write_inner<F, S>(
     path: &Path,
     bytes: &[u8],

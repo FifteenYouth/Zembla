@@ -1,0 +1,564 @@
+//! 作品内文件操作的路径安全边界（T1.3a）。
+//!
+//! 所有按 [`WorkPath`] 读写作品内容的操作都应经过 [`WorkRoot`]：
+//!
+//! 1. 作品根由用户选择，视为可信；打开时先规范化。
+//! 2. 从根开始逐段打开目录，并**持有每一段的目录句柄直到操作结束**。
+//!    Windows 上句柄不授予 `FILE_SHARE_DELETE`，持有期间其他程序无法
+//!    改名、删除或替换这些目录，从而关闭「检查后被换成链接」的窗口。
+//! 3. 每一段都以「不跟随链接」的方式打开，再对已打开的句柄检查：
+//!    符号链接、junction 等「名称代理」类重解析点一律拒绝；OneDrive
+//!    等网盘占位符属于非代理类重解析点，允许通过。
+//! 4. 读取时最终文件同样不跟随链接打开并在句柄上检查；写入时在已
+//!    持有的父目录中创建临时文件，再用 [`atomic_write`](crate::atomic_write)
+//!    替换目标。替换只改动目录项，不会穿过链接写到作品外。
+//!
+//! 已知边界（见 docs 04 §1.1）：
+//! - 硬链接无法区分作品内外，读取会读到共享内容；写入采用替换，
+//!   不会改动作品外的同一文件。
+//! - 非 Windows 平台只用于开发测试：会拒绝符号链接，但不提供抗并发
+//!   替换保证。
+//! - 网络文件系统是否遵守共享模式取决于服务端，不作保证。
+use crate::{Error, Result};
+use std::{
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use zembla_core::path::WorkPath;
+
+/// 作品私有目录名；作品内路径不得以任何别名指向它。
+const PRIVATE_DIR: &str = ".zembla";
+
+/// 已规范化的可信作品根目录。
+#[derive(Debug, Clone)]
+pub struct WorkRoot {
+    root: PathBuf,
+}
+
+/// 从作品根到某个目录的已打开句柄链；释放时一并关闭。
+struct DirChain {
+    _guards: Vec<DirGuard>,
+    path: PathBuf,
+}
+
+impl WorkRoot {
+    /// `root` 必须是已存在文件夹的绝对路径。
+    pub fn new(root: &Path) -> Result<Self> {
+        if !root.is_absolute() {
+            return Err(Error::InvalidPath("请选择有效的作品文件夹".into()));
+        }
+        let root = dunce::canonicalize(root)?;
+        // 立即打开一次，确认它是文件夹且不是链接。
+        DirGuard::open(&root)?;
+        Ok(Self { root })
+    }
+
+    /// 作品根的规范路径。
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    /// 读取作品内文件的全部字节。
+    pub fn read(&self, path: &WorkPath) -> Result<Vec<u8>> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let mut file = open_file_nofollow(&chain.path.join(name))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// 原子写入作品内文件；父目录必须已存在。
+    pub fn write(&self, path: &WorkPath, bytes: &[u8]) -> Result<()> {
+        self.write_with_hook(path, bytes, || {})
+    }
+
+    pub(crate) fn write_with_hook<F: FnOnce()>(
+        &self,
+        path: &WorkPath,
+        bytes: &[u8],
+        before_replace: F,
+    ) -> Result<()> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = chain.path.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(Error::InvalidPath("目标位置是一个文件夹".into()));
+            }
+            _ => {}
+        }
+        crate::atomic::atomic_write_with_hook(&target, bytes, before_replace)
+        // chain 在此之后才释放，替换期间父目录无法被改名或替换。
+    }
+
+    /// 新建一个文件夹；父目录必须已存在，已存在时返回 [`Error::AlreadyExists`]。
+    pub fn create_dir(&self, path: &WorkPath) -> Result<()> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = chain.path.join(name);
+        match fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Error::AlreadyExists),
+            Err(e) => return Err(e.into()),
+        }
+        // 确认新建的确实是普通文件夹（防止并发抢先放入链接）。
+        DirGuard::open(&target)?;
+        Ok(())
+    }
+
+    /// 逐级新建文件夹；已存在的普通文件夹视为成功。
+    pub fn create_dir_all(&self, path: &WorkPath) -> Result<()> {
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        self.walk(&segments, true).map(drop)
+    }
+
+    /// 打开作品私有目录前的检查：`.zembla` 若存在，必须是普通文件夹。
+    pub fn check_private_dir(&self) -> Result<()> {
+        let private = self.root.join(PRIVATE_DIR);
+        match fs::symlink_metadata(&private) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+            Ok(_) => DirGuard::open(&private).map(drop),
+        }
+    }
+
+    fn walk(&self, segments: &[&str], create: bool) -> Result<DirChain> {
+        let mut guards = vec![DirGuard::open(&self.root)?];
+        let mut current = self.root.clone();
+        for segment in segments {
+            current.push(segment);
+            if create {
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            guards.push(DirGuard::open(&current)?);
+        }
+        Ok(DirChain {
+            _guards: guards,
+            path: current,
+        })
+    }
+}
+
+fn split(path: &WorkPath) -> (Vec<&str>, &str) {
+    let mut segments: Vec<&str> = path.as_str().split('/').collect();
+    // WorkPath 保证非空且每段非空。
+    let name = segments.pop().unwrap_or_default();
+    (segments, name)
+}
+
+fn link_rejected() -> Error {
+    Error::InvalidPath(
+        "作品中有指向其他位置的快捷链接（符号链接或 junction），为保护文件已停止操作".into(),
+    )
+}
+
+fn private_alias_rejected() -> Error {
+    Error::InvalidPath("路径指向作品的私有数据目录".into())
+}
+
+/// 持有的目录句柄。
+struct DirGuard {
+    _file: fs::File,
+}
+
+#[cfg(windows)]
+mod sys {
+    use super::*;
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    };
+
+    pub const FILE_LIST_DIRECTORY: u32 = 0x1;
+    pub const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const FILE_SHARE_READ: u32 = 0x1;
+    pub const FILE_SHARE_WRITE: u32 = 0x2;
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+    /// IsReparseTagNameSurrogate：符号链接、junction 等指向别处的重解析点。
+    const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
+
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        attributes: u32,
+        reparse_tag: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            class: i32,
+            info: *mut c_void,
+            size: u32,
+        ) -> i32;
+        fn GetFinalPathNameByHandleW(file: *mut c_void, buf: *mut u16, len: u32, flags: u32)
+        -> u32;
+    }
+
+    pub struct Info {
+        pub is_dir: bool,
+        pub is_surrogate: bool,
+    }
+
+    pub fn info(file: &fs::File) -> io::Result<Info> {
+        let mut info = FileAttributeTagInfo {
+            attributes: 0,
+            reparse_tag: 0,
+        };
+        // SAFETY: 句柄有效；缓冲区大小与 FILE_ATTRIBUTE_TAG_INFO 一致。
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FILE_ATTRIBUTE_TAG_INFO_CLASS,
+                (&mut info as *mut FileAttributeTagInfo).cast(),
+                std::mem::size_of::<FileAttributeTagInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let reparse = info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        Ok(Info {
+            is_dir: info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            is_surrogate: reparse && info.reparse_tag & NAME_SURROGATE_BIT != 0,
+        })
+    }
+
+    /// 句柄对应对象的真实（长）文件名，用于识别 8.3 短名等别名。
+    pub fn final_name(file: &fs::File) -> io::Result<Option<std::ffi::OsString>> {
+        let mut buf = vec![0u16; 512];
+        loop {
+            // SAFETY: 句柄有效，缓冲区长度如实传入。
+            let len = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    0,
+                )
+            } as usize;
+            if len == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if len < buf.len() {
+                let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+                return Ok(path.file_name().map(|n| n.to_owned()));
+            }
+            buf.resize(len + 1, 0);
+        }
+    }
+
+    pub fn open_dir(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            // 不含 FILE_SHARE_DELETE：持有期间该目录不能被改名、删除或替换。
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    pub fn open_file(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+}
+
+impl DirGuard {
+    #[cfg(windows)]
+    fn open(path: &Path) -> Result<Self> {
+        let file = sys::open_dir(path)?;
+        let info = sys::info(&file)?;
+        if info.is_surrogate {
+            return Err(link_rejected());
+        }
+        if !info.is_dir {
+            return Err(Error::InvalidPath("路径中的某一段不是文件夹".into()));
+        }
+        if sys::final_name(&file)?.is_some_and(|n| n.eq_ignore_ascii_case(PRIVATE_DIR))
+            && path.file_name().is_some_and(|n| n != PRIVATE_DIR)
+        {
+            return Err(private_alias_rejected());
+        }
+        Ok(Self { _file: file })
+    }
+
+    #[cfg(not(windows))]
+    fn open(path: &Path) -> Result<Self> {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(link_rejected());
+        }
+        if !meta.is_dir() {
+            return Err(Error::InvalidPath("路径中的某一段不是文件夹".into()));
+        }
+        Ok(Self {
+            _file: fs::File::open(path)?,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn open_file_nofollow(path: &Path) -> Result<fs::File> {
+    let file = sys::open_file(path)?;
+    let info = sys::info(&file)?;
+    if info.is_surrogate {
+        return Err(link_rejected());
+    }
+    if info.is_dir {
+        return Err(Error::InvalidPath("目标位置是一个文件夹".into()));
+    }
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+fn open_file_nofollow(path: &Path) -> Result<fs::File> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(link_rejected());
+    }
+    if meta.is_dir() {
+        return Err(Error::InvalidPath("目标位置是一个文件夹".into()));
+    }
+    Ok(fs::File::open(path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wp(s: &str) -> WorkPath {
+        WorkPath::new(s).unwrap()
+    }
+
+    fn book() -> (tempfile::TempDir, WorkRoot) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::new(tmp.path()).unwrap();
+        (tmp, root)
+    }
+
+    #[test]
+    fn ordinary_nested_read_write_and_dirs() {
+        let (_tmp, root) = book();
+        root.create_dir_all(&wp("正文/第一卷/抵达之前")).unwrap();
+        root.create_dir_all(&wp("正文/第一卷")).unwrap();
+        let file = wp("正文/第一卷/抵达之前/01-雨夜.md");
+        root.write(&file, "雨从星期二开始下\r\n".as_bytes())
+            .unwrap();
+        assert_eq!(root.read(&file).unwrap(), "雨从星期二开始下\r\n".as_bytes());
+        root.write(&file, b"second").unwrap();
+        assert_eq!(root.read(&file).unwrap(), b"second");
+        assert!(matches!(
+            root.create_dir(&wp("正文")),
+            Err(Error::AlreadyExists)
+        ));
+        root.create_dir(&wp("设定")).unwrap();
+    }
+
+    #[test]
+    fn missing_parent_and_directory_target_are_errors() {
+        let (_tmp, root) = book();
+        assert!(root.write(&wp("不存在/a.md"), b"x").is_err());
+        root.create_dir(&wp("大纲")).unwrap();
+        assert!(root.write(&wp("大纲"), b"x").is_err());
+        assert!(root.read(&wp("大纲")).is_err());
+    }
+
+    #[test]
+    fn relative_or_missing_root_is_rejected() {
+        assert!(WorkRoot::new(Path::new("relative")).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(WorkRoot::new(&tmp.path().join("不存在")).is_err());
+    }
+
+    /// 在 `link` 处创建指向 `target` 目录的链接：Windows 用 junction（无需开发者模式）。
+    fn dir_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "无法创建 junction：{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn linked_directory_is_rejected_for_every_operation() {
+        let (tmp, root) = book();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("秘密.md"), b"secret").unwrap();
+        dir_link(outside.path(), &tmp.path().join("资料"));
+        assert!(matches!(
+            root.read(&wp("资料/秘密.md")),
+            Err(Error::InvalidPath(_))
+        ));
+        assert!(matches!(
+            root.write(&wp("资料/秘密.md"), b"overwritten"),
+            Err(Error::InvalidPath(_))
+        ));
+        assert!(matches!(
+            root.create_dir(&wp("资料/新目录")),
+            Err(Error::InvalidPath(_))
+        ));
+        assert!(matches!(
+            root.create_dir_all(&wp("资料/新/深")),
+            Err(Error::InvalidPath(_))
+        ));
+        assert_eq!(fs::read(outside.path().join("秘密.md")).unwrap(), b"secret");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn directory_swapped_for_link_between_operations_is_rejected() {
+        let (tmp, root) = book();
+        let outside = tempfile::tempdir().unwrap();
+        root.create_dir(&wp("正文")).unwrap();
+        root.write(&wp("正文/章.md"), b"inside").unwrap();
+        // 模拟其他程序在两次操作之间把文件夹换成了链接。
+        fs::remove_file(tmp.path().join("正文/章.md")).unwrap();
+        fs::remove_dir(tmp.path().join("正文")).unwrap();
+        dir_link(outside.path(), &tmp.path().join("正文"));
+        assert!(root.write(&wp("正文/章.md"), b"escaped").is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn private_dir_link_is_detected() {
+        let (tmp, root) = book();
+        root.check_private_dir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        dir_link(outside.path(), &tmp.path().join(".zembla"));
+        assert!(root.check_private_dir().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_file_is_not_read_and_write_replaces_only_the_link() {
+        let (tmp, root) = book();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.md");
+        fs::write(&secret, b"secret").unwrap();
+        std::os::unix::fs::symlink(&secret, tmp.path().join("链接.md")).unwrap();
+        assert!(matches!(
+            root.read(&wp("链接.md")),
+            Err(Error::InvalidPath(_))
+        ));
+        root.write(&wp("链接.md"), b"inside").unwrap();
+        assert_eq!(fs::read(&secret).unwrap(), b"secret");
+        assert!(
+            !fs::symlink_metadata(tmp.path().join("链接.md"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_file_is_not_read_and_write_replaces_only_the_link() {
+        // 文件符号链接需要开发者模式或管理员权限；无法创建时跳过。
+        let (tmp, root) = book();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.md");
+        fs::write(&secret, b"secret").unwrap();
+        let link = tmp.path().join("链接.md");
+        if std::os::windows::fs::symlink_file(&secret, &link).is_err() {
+            eprintln!("跳过：当前环境不允许创建文件符号链接");
+            return;
+        }
+        assert!(matches!(
+            root.read(&wp("链接.md")),
+            Err(Error::InvalidPath(_))
+        ));
+        root.write(&wp("链接.md"), b"inside").unwrap();
+        assert_eq!(fs::read(&secret).unwrap(), b"secret");
+        assert_eq!(fs::read(&link).unwrap(), b"inside");
+    }
+
+    /// 写入过程中（替换前）尝试把父目录改名或换成 junction，应被系统拒绝。
+    #[cfg(windows)]
+    #[test]
+    fn parent_cannot_be_moved_or_swapped_during_write() {
+        let (tmp, root) = book();
+        let outside = tempfile::tempdir().unwrap();
+        root.create_dir_all(&wp("正文/第一卷")).unwrap();
+        let volume = tmp.path().join("正文").join("第一卷");
+        let moved = tmp.path().join("正文").join("已移走");
+        let mut rename_result = None;
+        let mut parent_rename_result = None;
+        root.write_with_hook(&wp("正文/第一卷/章.md"), b"inside", || {
+            rename_result = Some(fs::rename(&volume, &moved));
+            parent_rename_result = Some(fs::rename(
+                tmp.path().join("正文"),
+                tmp.path().join("正文2"),
+            ));
+        })
+        .unwrap();
+        assert!(
+            rename_result.unwrap().is_err(),
+            "持有期间父目录不应能被改名"
+        );
+        assert!(
+            parent_rename_result.unwrap().is_err(),
+            "持有期间上级目录不应能被改名"
+        );
+        assert_eq!(fs::read(volume.join("章.md")).unwrap(), b"inside");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        // 操作结束后句柄释放，可以正常改名。
+        fs::rename(&volume, &moved).unwrap();
+    }
+
+    /// 8.3 短名可能成为 `.zembla` 的别名；卷上未启用短名时跳过。
+    #[cfg(windows)]
+    #[test]
+    fn short_name_alias_of_private_dir_is_rejected() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
+        }
+        let (tmp, root) = book();
+        let private = tmp.path().join(".zembla");
+        fs::create_dir(&private).unwrap();
+        let wide: Vec<u16> = private.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: 输入以 NUL 结尾，输出缓冲区长度如实传入。
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if len == 0 {
+            return;
+        }
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize]));
+        let short_name = short.file_name().unwrap().to_string_lossy().into_owned();
+        if short_name.eq_ignore_ascii_case(".zembla") {
+            eprintln!("跳过：卷上未生成短名");
+            return;
+        }
+        let Ok(alias) = WorkPath::new(format!("{short_name}/lock")) else {
+            return;
+        };
+        assert!(root.write(&alias, b"x").is_err());
+        assert!(!private.join("lock").exists());
+    }
+}

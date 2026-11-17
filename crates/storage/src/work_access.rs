@@ -1,5 +1,5 @@
-//! 作品打开与导入。目录操作经目录句柄完成；正式使用前仍需 Windows 测试。
-//! T1.3a 的并发目录替换、硬链接和网盘兼容性尚未完整验收。
+//! 作品打开与导入。目录操作经目录句柄完成，并在打开私有目录前用
+//! [`WorkRoot`](crate::work_fs::WorkRoot) 拒绝链接与 junction（T1.3a）。
 use crate::{
     Error, Result,
     recent::SettingsStore,
@@ -51,7 +51,11 @@ fn open_root(path: &Path) -> Result<Dir> {
     }
     Ok(Dir::open_ambient_dir(path, ambient_authority())?)
 }
-fn open_private(root: &Dir) -> io::Result<Dir> {
+fn open_private(root: &Dir, path: &Path) -> Result<Dir> {
+    crate::work_fs::WorkRoot::new(path)?.check_private_dir()?;
+    Ok(open_private_dir(root)?)
+}
+fn open_private_dir(root: &Dir) -> io::Result<Dir> {
     match root.create_dir(".zembla") {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -95,7 +99,7 @@ pub fn open_work(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(AccessError::ImportRequired),
         Err(e) => return Err(e.into()),
     };
-    let private = open_private(&root)?;
+    let private = open_private(&root, path)?;
     let lock = open_lock(&private)?;
     let canonical = root_path(path)?;
     Ok(manager.open(canonical, lock, || read_file(file), settings)?)
@@ -125,7 +129,7 @@ pub fn import_work(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let private = open_private(&root)?;
+    let private = open_private(&root, path)?;
     let lock = open_lock(&private)?;
     let canonical = root_path(path)?;
     let result = manager.open(

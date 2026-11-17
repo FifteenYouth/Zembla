@@ -1,8 +1,8 @@
 //! 创建新作品与读写清单。
 //!
-//! 当前仅支持用户选择的可信父目录及新建作品，不是处理不可信路径的
-//! 安全沙箱。现有作品和外部路径的并发安全边界另行完成。
-use crate::{Error, Result, atomic_write};
+//! 父目录由用户选择，视为可信；作品内的文件夹与文件一律经
+//! [`WorkRoot`](crate::work_fs::WorkRoot) 的路径安全边界创建和读写。
+use crate::{Error, Result, work_fs::WorkRoot};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -10,6 +10,7 @@ use std::{
 };
 use zembla_core::{
     naming::{to_file_stem, validate_display_name},
+    path::WorkPath,
     work::{GROUPS, LevelDef, Manifest},
 };
 
@@ -32,33 +33,39 @@ pub fn create_work(parent: &Path, title: &str, levels: Vec<LevelDef>) -> Result<
 }
 
 fn populate_work(root: &Path, manifest: &Manifest) -> Result<()> {
+    let work = WorkRoot::new(root)?;
     for group in GROUPS {
-        fs::create_dir(root.join(group))?;
+        work.create_dir(&WorkPath::new(group)?)?;
     }
     for group in ["灵感", "网页摘录", "笔记"] {
-        fs::create_dir(root.join("资料").join(group))?;
+        work.create_dir(&WorkPath::new(format!("资料/{group}"))?)?;
     }
-    let private = root.join(".zembla");
+    // 私有目录不属于作品内容路径，直接在刚新建的作品根下创建。
+    work.check_private_dir()?;
+    let private = work.path().join(".zembla");
     fs::create_dir(&private)?;
     set_hidden(&private)?;
     fs::create_dir(private.join("cache"))?;
-    atomic_write(&root.join("大纲").join("_大纲.md"), b"")?;
+    work.write(&WorkPath::new("大纲/_大纲.md")?, b"")?;
     write_manifest(root, manifest)?;
     Ok(())
 }
 
-/// 读作品清单；当前调用方负责确认作品目录可信。
+fn manifest_path() -> Result<WorkPath> {
+    Ok(WorkPath::new("zembla.json")?)
+}
+
+/// 读作品清单；不跟随链接。
 pub fn read_manifest(root: &Path) -> Result<Manifest> {
-    Ok(serde_json::from_slice(&fs::read(
-        root.join("zembla.json"),
-    )?)?)
+    let bytes = WorkRoot::new(root)?.read(&manifest_path()?)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// 写回作品清单；保留已读入的未知字段。调用方负责版本及并发冲突检查。
 pub fn write_manifest(root: &Path, manifest: &Manifest) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(manifest)?;
     bytes.push(b'\n');
-    atomic_write(&root.join("zembla.json"), &bytes)
+    WorkRoot::new(root)?.write(&manifest_path()?, &bytes)
 }
 
 #[cfg(windows)]
