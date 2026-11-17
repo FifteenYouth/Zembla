@@ -1,6 +1,6 @@
 # ADR 0001：Agent 库选择
 
-- 状态：有条件采用
+- 状态：已采纳（T1.4 预研通过；后续风险见下文）
 - 验证日期：2026-11-17
 - 范围：T1.4；仅验证 Pi，不比较 AI SDK
 
@@ -10,7 +10,7 @@ Agent 循环运行在 Tauri WebView，模型请求必须经 Rust 代理，真实
 
 ## 决定
 
-采用 `@earendil-works/pi-agent-core` 配合 `@earendil-works/pi-ai` 作为后续 Agent 实现的首选，正式集成时锁定经过验证的版本，并通过项目自己的 `AgentRuntime` 接口隔离库依赖。本次验证使用 `pi-agent-core`、`pi-ai` 和 `pi-schema` 的 1.5.2 版本。
+采用 `@earendil-works/pi-agent-core` 配合 `@earendil-works/pi-ai` 作为后续 Agent 实现的选定方案，正式集成时锁定经过验证的版本，并通过项目自己的 `AgentRuntime` 接口隔离库依赖。本次验证使用 `pi-agent-core`、`pi-ai` 和 `pi-schema` 的 1.5.2 版本。
 
 为节省时间和调用费用，本次按约定只验证 Pi，没有运行 AI SDK 原型；因此这不是两者的性能或质量比较。临时验证代码位于 `feat/t1-4-pi-spike`，不合并为正式实现。
 
