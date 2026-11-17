@@ -9,8 +9,10 @@
 #![allow(unused_crate_dependencies)]
 
 pub mod atomic;
+pub mod db;
 pub mod encoding;
 pub mod error;
+pub mod index;
 pub mod lock;
 pub mod path_inspection;
 pub mod recent;

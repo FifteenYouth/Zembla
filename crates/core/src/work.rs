@@ -105,6 +105,100 @@ impl Manifest {
     }
 }
 
+/// 作品内文件的分类，对应数据库 `files.kind` 列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Outline,
+    Manuscript,
+    Entry,
+    Material,
+    Guide,
+    Board,
+    Other,
+}
+
+impl FileKind {
+    /// 数据库中存储的类型标识。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Manuscript => "manuscript",
+            Self::Entry => "entry",
+            Self::Material => "material",
+            Self::Guide => "guide",
+            Self::Board => "board",
+            Self::Other => "other",
+        }
+    }
+
+    /// 从数据库中的类型标识还原。
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "outline" => Some(Self::Outline),
+            "manuscript" => Some(Self::Manuscript),
+            "entry" => Some(Self::Entry),
+            "material" => Some(Self::Material),
+            "guide" => Some(Self::Guide),
+            "board" => Some(Self::Board),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// 根据作品清单中的分组路径和文件扩展名判断文件分类。
+pub fn classify_file(path: &crate::path::WorkPath, groups: &Groups) -> FileKind {
+    let rel = path.as_str();
+    let file_name = rel.rsplit('/').next().unwrap_or(rel);
+    let is_md = ends_with_ascii_ci(file_name, ".md");
+    let is_board = ends_with_ascii_ci(file_name, ".board.json");
+
+    if is_md {
+        if is_under_group(rel, &groups.outline) {
+            return FileKind::Outline;
+        }
+        if is_under_group(rel, &groups.manuscript) {
+            return FileKind::Manuscript;
+        }
+        if is_under_group(rel, &groups.entries) {
+            return FileKind::Entry;
+        }
+        if is_under_group(rel, &groups.materials) || is_under_group(rel, &groups.inbox) {
+            return FileKind::Material;
+        }
+        if is_under_group(rel, &groups.guides) {
+            return FileKind::Guide;
+        }
+    } else if is_board && is_under_group(rel, &groups.workbench) {
+        return FileKind::Board;
+    }
+
+    FileKind::Other
+}
+
+fn ends_with_ascii_ci(value: &str, suffix: &str) -> bool {
+    let v_len = value.len();
+    let s_len = suffix.len();
+    v_len > s_len
+        && value.is_char_boundary(v_len - s_len)
+        && value[v_len - s_len..].eq_ignore_ascii_case(suffix)
+}
+
+fn is_under_group(path: &str, group: &str) -> bool {
+    let group_segments: Vec<String> = group
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .map(crate::naming::comparison_key)
+        .collect();
+    if group_segments.is_empty() {
+        return false;
+    }
+    let path_segments: Vec<String> = path.split('/').map(crate::naming::comparison_key).collect();
+    path_segments.len() > group_segments.len()
+        && path_segments[..group_segments.len()] == group_segments[..]
+}
+
 /// 校验新建时的层级定义，禁止空层级、重复或非小写英文 key。
 pub fn validate_levels(levels: &[LevelDef]) -> crate::Result<()> {
     if levels.is_empty() {
@@ -171,5 +265,58 @@ mod tests {
         let mut invalid = level();
         invalid.key = "Chapter1".into();
         assert!(validate_levels(&[invalid]).is_err());
+    }
+
+    #[test]
+    fn classifies_files_by_manifest_groups_and_extensions() {
+        use crate::path::WorkPath;
+        let groups = Groups::default();
+        let cases = [
+            ("大纲/_大纲.md", FileKind::Outline),
+            ("大纲/01-雨季/01-雨夜.MD", FileKind::Outline),
+            ("正文/01-雨季/01-雨夜.md", FileKind::Manuscript),
+            ("设定/人物/林晚.md", FileKind::Entry),
+            ("资料/灵感/01-碎片.md", FileKind::Material),
+            ("资料/笔记/参考.md", FileKind::Material),
+            ("指南/克制的文风/SKILL.md", FileKind::Guide),
+            ("工作台/人物关系.board.json", FileKind::Board),
+            ("工作台/人物关系.BOARD.JSON", FileKind::Board),
+            ("zembla.json", FileKind::Other),
+            ("大纲/示意图.png", FileKind::Other),
+            ("大纲扩展/误判.md", FileKind::Other),
+            ("工作台/notes.json", FileKind::Other),
+            (".md", FileKind::Other),
+        ];
+        for (path, expected) in cases {
+            let wp = WorkPath::new(path).unwrap();
+            assert_eq!(classify_file(&wp, &groups), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn classifies_files_with_custom_group_names() {
+        use crate::path::WorkPath;
+        let groups = Groups {
+            outline: "Outline".into(),
+            manuscript: "Drafts".into(),
+            entries: "Wiki".into(),
+            materials: "Refs".into(),
+            inbox: "Inbox".into(),
+            guides: "Skills".into(),
+            workbench: "Boards".into(),
+            extra: Map::new(),
+        };
+        assert_eq!(
+            classify_file(&WorkPath::new("Inbox/idea.md").unwrap(), &groups),
+            FileKind::Material
+        );
+        assert_eq!(
+            classify_file(&WorkPath::new("Boards/plot.board.json").unwrap(), &groups),
+            FileKind::Board
+        );
+        assert_eq!(
+            classify_file(&WorkPath::new("大纲/旧.md").unwrap(), &groups),
+            FileKind::Other
+        );
     }
 }

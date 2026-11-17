@@ -26,6 +26,7 @@ notify.workspace = true
 notify-debouncer-full.workspace = true
 blake3.workspace = true
 trash.workspace = true
+ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

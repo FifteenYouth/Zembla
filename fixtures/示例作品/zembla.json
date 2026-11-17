@@ -1,0 +1,40 @@
+{
+  "format": "zembla-work",
+  "formatVersion": 1,
+  "id": "01JD8Z6Q3W8K2N5X7R4T9V1B0C",
+  "title": "雨城",
+  "createdAt": "2026-11-17T12:00:00Z",
+  "groups": {
+    "outline": "大纲",
+    "manuscript": "正文",
+    "entries": "设定",
+    "materials": "资料",
+    "inbox": "资料/灵感",
+    "guides": "指南",
+    "workbench": "工作台"
+  },
+  "levels": [
+    {
+      "key": "part",
+      "name": "部",
+      "numbering": "local",
+      "style": "chinese"
+    },
+    {
+      "key": "act",
+      "name": "幕",
+      "numbering": "local",
+      "style": "chinese"
+    },
+    {
+      "key": "chapter",
+      "name": "章",
+      "numbering": "global",
+      "style": "chinese"
+    }
+  ],
+  "agent": {
+    "defaultModel": null,
+    "extraInstructions": ""
+  }
+}

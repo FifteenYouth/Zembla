@@ -2,7 +2,9 @@
 //! [`WorkRoot`](crate::work_fs::WorkRoot) 拒绝链接与 junction（T1.3a）。
 use crate::{
     Error, Result,
+    db::WorkDb,
     recent::SettingsStore,
+    work_fs::WorkRoot,
     work_manager::{OpenedWork, WorkManager},
     work_session::OpenError,
 };
@@ -14,6 +16,7 @@ use cap_std::{
 use std::{
     io::{self, Read},
     path::Path,
+    sync::Arc,
 };
 use zembla_core::work::{LevelDef, Manifest};
 
@@ -41,6 +44,7 @@ impl From<OpenError> for AccessError {
             OpenError::InvalidManifest => Self::InvalidManifest,
             OpenError::OlderVersion => Self::OlderVersion,
             OpenError::Io(e) => Self::Io(e),
+            OpenError::Storage(e) => Self::Storage(e),
         }
     }
 }
@@ -51,9 +55,20 @@ fn open_root(path: &Path) -> Result<Dir> {
     }
     Ok(Dir::open_ambient_dir(path, ambient_authority())?)
 }
-fn open_private(root: &Dir, path: &Path) -> Result<Dir> {
-    crate::work_fs::WorkRoot::new(path)?.check_private_dir()?;
-    Ok(open_private_dir(root)?)
+fn open_private(root: &Dir, path: &Path) -> Result<(WorkRoot, Dir)> {
+    let work_root = WorkRoot::new(path)?;
+    work_root.check_private_dir()?;
+    Ok((work_root, open_private_dir(root)?))
+}
+fn init_work_db(
+    work_root: &WorkRoot,
+    manifest: &Manifest,
+) -> std::result::Result<Arc<WorkDb>, OpenError> {
+    work_root.check_private_dir()?;
+    let db_path = work_root.path().join(".zembla").join("project.db");
+    let db = Arc::new(WorkDb::open(&db_path)?);
+    crate::index::scan_work(work_root, &db, manifest)?;
+    Ok(db)
 }
 fn open_private_dir(root: &Dir) -> io::Result<Dir> {
     match root.create_dir(".zembla") {
@@ -99,10 +114,16 @@ pub fn open_work(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(AccessError::ImportRequired),
         Err(e) => return Err(e.into()),
     };
-    let private = open_private(&root, path)?;
+    let (work_root, private) = open_private(&root, path)?;
     let lock = open_lock(&private)?;
     let canonical = root_path(path)?;
-    Ok(manager.open(canonical, lock, || read_file(file), settings)?)
+    Ok(manager.open_with_db(
+        canonical,
+        lock,
+        || read_file(file),
+        |manifest| init_work_db(&work_root, manifest),
+        settings,
+    )?)
 }
 
 /// 在已明确确认的文件夹中创建清单与私有目录，绝不覆盖已有清单或改动已有文稿。
@@ -129,16 +150,17 @@ pub fn import_work(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let private = open_private(&root, path)?;
+    let (work_root, private) = open_private(&root, path)?;
     let lock = open_lock(&private)?;
     let canonical = root_path(path)?;
-    let result = manager.open(
+    let result = manager.open_with_db(
         canonical,
         lock,
         || {
             crate::atomic::create_manifest(&root, &bytes)?;
             Ok(bytes)
         },
+        |opened_manifest| init_work_db(&work_root, opened_manifest),
         settings,
     );
     match result {

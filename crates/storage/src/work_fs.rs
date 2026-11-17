@@ -24,8 +24,24 @@ use std::{
     fs, io,
     io::Read,
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 use zembla_core::path::WorkPath;
+
+/// 扫描得到的单个作品磁盘文件。
+#[derive(Debug, Clone)]
+pub struct ScannedDiskFile {
+    pub path: WorkPath,
+    pub bytes: Vec<u8>,
+    pub mtime_ns: i64,
+}
+
+/// 扫描目录树时的跳过统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WalkSummary {
+    pub skipped_links: usize,
+    pub skipped_invalid_paths: usize,
+}
 
 /// 作品私有目录名；作品内路径不得以任何别名指向它。
 const PRIVATE_DIR: &str = ".zembla";
@@ -122,6 +138,19 @@ impl WorkRoot {
             Err(e) => Err(e.into()),
             Ok(_) => DirGuard::open(&private).map(drop),
         }
+    }
+
+    /// 安全遍历作品根下所有受管与普通文件（不跟随符号链接或 junction）。
+    ///
+    /// 忽略 `.zembla/`、`*.tmp`、`desktop.ini`、`Thumbs.db`。遇到符号链接或
+    /// junction 时跳过并记录在 [`WalkSummary`]，不向外逃逸，也不修改任何文件。
+    pub fn walk_files(&self) -> Result<(Vec<ScannedDiskFile>, WalkSummary)> {
+        let root_guard = DirGuard::open(&self.root)?;
+        let mut files = Vec::new();
+        let mut summary = WalkSummary::default();
+        walk_dir(&self.root, "", root_guard, &mut files, &mut summary)?;
+        files.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+        Ok((files, summary))
     }
 
     fn walk(&self, segments: &[&str], create: bool) -> Result<DirChain> {
@@ -275,6 +304,14 @@ mod sys {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     }
+
+    pub fn open_reparse_attributes(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
 }
 
 impl DirGuard {
@@ -334,6 +371,121 @@ fn open_file_nofollow(path: &Path) -> Result<fs::File> {
         return Err(Error::InvalidPath("目标位置是一个文件夹".into()));
     }
     Ok(fs::File::open(path)?)
+}
+
+fn is_ignored_file_name(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("Thumbs.db") {
+        return true;
+    }
+    let len = name.len();
+    len >= 4 && name.is_char_boundary(len - 4) && name[len - 4..].eq_ignore_ascii_case(".tmp")
+}
+
+fn is_surrogate_entry(path: &Path, meta: &fs::Metadata) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return Ok(false);
+        }
+        let handle = sys::open_reparse_attributes(path)?;
+        Ok(sys::info(&handle)?.is_surrogate)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(meta.file_type().is_symlink())
+    }
+}
+
+fn modified_ns(meta: &fs::Metadata) -> Result<i64> {
+    let modified = meta.modified()?;
+    match modified.duration_since(UNIX_EPOCH) {
+        Ok(d) => Ok(i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)),
+        Err(err) => {
+            let nanos = i64::try_from(err.duration().as_nanos()).unwrap_or(i64::MAX);
+            Ok(nanos.saturating_neg())
+        }
+    }
+}
+
+fn walk_dir(
+    dir: &Path,
+    prefix: &str,
+    _guard: DirGuard,
+    out: &mut Vec<ScannedDiskFile>,
+    summary: &mut WalkSummary,
+) -> Result<()> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(dir)? {
+        entries.push(item?);
+    }
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            tracing::warn!(parent = %prefix, "跳过非 UTF-8 文件名");
+            summary.skipped_invalid_paths += 1;
+            continue;
+        };
+        if name.eq_ignore_ascii_case(PRIVATE_DIR) {
+            continue;
+        }
+        let entry_path = entry.path();
+        let meta = fs::symlink_metadata(&entry_path)?;
+        let rel = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if is_surrogate_entry(&entry_path, &meta)? {
+            tracing::warn!(path = %rel, "扫描时跳过符号链接或 junction");
+            summary.skipped_links += 1;
+            continue;
+        }
+        if meta.is_dir() {
+            match DirGuard::open(&entry_path) {
+                Ok(child_guard) => {
+                    walk_dir(&entry_path, &rel, child_guard, out, summary)?;
+                }
+                Err(Error::InvalidPath(reason)) => {
+                    tracing::warn!(path = %rel, %reason, "扫描时跳过不可安全访问的目录");
+                    summary.skipped_links += 1;
+                }
+                Err(e) => return Err(e),
+            }
+            continue;
+        }
+        if is_ignored_file_name(name) {
+            continue;
+        }
+        let Ok(work_path) = WorkPath::new(rel.as_str()) else {
+            tracing::warn!(path = %rel, "扫描时跳过不符合作品路径规范的文件");
+            summary.skipped_invalid_paths += 1;
+            continue;
+        };
+        match open_file_nofollow(&entry_path) {
+            Ok(mut file) => {
+                let file_meta = file.metadata()?;
+                let mtime_ns = modified_ns(&file_meta)?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                out.push(ScannedDiskFile {
+                    path: work_path,
+                    bytes,
+                    mtime_ns,
+                });
+            }
+            Err(Error::InvalidPath(reason)) => {
+                tracing::warn!(path = %rel, %reason, "扫描时跳过符号链接或非常规文件");
+                summary.skipped_links += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

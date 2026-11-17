@@ -1,8 +1,8 @@
 //! 不访问路径的作品会话基础；尚未接入应用命令。
 //!
 //! 调用方负责安全打开锁文件，并在提供的闭包中安全读取清单。本模块本身不打开或写入作品路径。
-use crate::lock::WorkLock;
-use std::{fs::File, io};
+use crate::{db::WorkDb, lock::WorkLock};
+use std::{fs::File, io, sync::Arc};
 use zembla_core::work::Manifest;
 
 /// 已读取清单并持有锁的会话。释放此对象时一并释放锁。
@@ -10,10 +10,11 @@ use zembla_core::work::Manifest;
 pub struct WorkSession {
     manifest: Manifest,
     read_only: bool,
+    db: Arc<WorkDb>,
     _lock: WorkLock,
 }
 
-/// 当前仅区分锁冲突、无效清单和其他 I/O 错误。
+/// 区分锁冲突、无效清单、版本过旧、存储/数据库失败与其他 I/O 错误。
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error("该作品已在另一个窗口打开。")]
@@ -24,14 +25,27 @@ pub enum OpenError {
     OlderVersion,
     #[error("无法打开作品锁：{0}")]
     Io(#[from] io::Error),
+    #[error("{0}")]
+    Storage(#[from] crate::Error),
 }
 
 impl WorkSession {
-    /// 先加锁，再由调用方读取清单字节，最后构造会话。
+    /// 先加锁，再由调用方读取清单字节，最后构造带内存数据库的会话。
     /// 不创建或删除锁文件，不写入清单。
     pub fn try_open(
         lock_file: File,
         load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
+    ) -> Result<Self, OpenError> {
+        Self::try_open_with_db(lock_file, load_manifest, |_| {
+            Ok(Arc::new(WorkDb::open_in_memory()?))
+        })
+    }
+
+    /// 先加锁，再读取清单并初始化/扫描数据库，全部成功后构造会话。
+    pub fn try_open_with_db(
+        lock_file: File,
+        load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
+        init_db: impl FnOnce(&Manifest) -> Result<Arc<WorkDb>, OpenError>,
     ) -> Result<Self, OpenError> {
         let lock = WorkLock::try_acquire(lock_file).map_err(|err| {
             if err.kind() == io::ErrorKind::WouldBlock {
@@ -50,9 +64,11 @@ impl WorkSession {
             return Err(OpenError::OlderVersion);
         }
         let read_only = manifest.format_version > 1;
+        let db = init_db(&manifest)?;
         Ok(Self {
             manifest,
             read_only,
+            db,
             _lock: lock,
         })
     }
@@ -61,6 +77,9 @@ impl WorkSession {
     }
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+    pub fn db(&self) -> &Arc<WorkDb> {
+        &self.db
     }
 }
 

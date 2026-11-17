@@ -108,7 +108,9 @@ impl From<zembla_storage::Error> for AppError {
             },
             zembla_storage::Error::Manifest(_) => ErrorCode::Parse,
             zembla_storage::Error::IncompleteWork { .. } => ErrorCode::Io,
-            zembla_storage::Error::Db(_) => ErrorCode::Db,
+            zembla_storage::Error::Db(_)
+            | zembla_storage::Error::UnsupportedDbVersion { .. }
+            | zembla_storage::Error::DbState(_) => ErrorCode::Db,
             zembla_storage::Error::FileLocked(_) => ErrorCode::FileLocked,
             zembla_storage::Error::WorkLocked { .. } => ErrorCode::WorkLocked,
             zembla_storage::Error::Conflict(_) => ErrorCode::Conflict,

@@ -1,10 +1,12 @@
 //! 会话管理：调用方负责安全打开句柄与读取清单。
 //! 本模块不解析、访问或修改作品路径。
 use crate::{
+    db::WorkDb,
     recent::{RecentWork, SettingsStore},
     work_session::{OpenError, WorkSession},
 };
-use std::{fs::File, io};
+use std::{fs::File, io, sync::Arc};
+use zembla_core::work::Manifest;
 
 /// 每个应用实例至多持有一个作品；失败时保留原会话。
 #[derive(Debug, Default)]
@@ -36,7 +38,25 @@ impl WorkManager {
         load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
         settings: &SettingsStore,
     ) -> Result<OpenedWork, OpenError> {
-        let session = WorkSession::try_open(lock_file, load_manifest)?;
+        self.open_with_db(
+            path,
+            lock_file,
+            load_manifest,
+            |_| Ok(Arc::new(WorkDb::open_in_memory()?)),
+            settings,
+        )
+    }
+
+    /// 打开作品并初始化磁盘数据库与扫描索引；任一步失败均保留原有会话。
+    pub fn open_with_db(
+        &mut self,
+        path: String,
+        lock_file: File,
+        load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
+        init_db: impl FnOnce(&Manifest) -> Result<Arc<WorkDb>, OpenError>,
+        settings: &SettingsStore,
+    ) -> Result<OpenedWork, OpenError> {
+        let session = WorkSession::try_open_with_db(lock_file, load_manifest, init_db)?;
         let manifest = session.manifest();
         let id = manifest.id.clone();
         let title = manifest.title.clone();

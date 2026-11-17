@@ -41,6 +41,14 @@ pub enum Error {
     #[error("数据库操作失败：{0}")]
     Db(#[from] rusqlite::Error),
 
+    /// 数据库架构版本高于当前程序支持的版本。
+    #[error("作品数据库版本（{current}）高于当前应用支持的版本（{supported}），请升级应用后重试。")]
+    UnsupportedDbVersion { current: i32, supported: i32 },
+
+    /// 数据库连接状态异常（如锁中毒）。
+    #[error("数据库状态异常：{0}")]
+    DbState(String),
+
     /// 文件被其他程序占用（常见于网盘同步）。
     #[error("文件被其他程序占用：{0}")]
     FileLocked(String),
