@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, X, Copy } from "lucide-react";
+import appIcon from "../assets/app-icon.png";
 import { zhCN } from "../i18n/zh-CN";
 
 const t = zhCN.titlebar;
@@ -33,9 +34,18 @@ export function TitleBar() {
       data-tauri-drag-region
       className="flex h-10 shrink-0 items-center justify-between border-b border-line bg-bg-subtle pl-3 select-none"
     >
-      <div data-tauri-drag-region className="flex items-baseline gap-2">
-        <span className="text-[13px] font-medium text-ink">{zhCN.app.name}</span>
-        <span className="text-[11px] text-ink-faint">{zhCN.app.tagline}</span>
+      <div data-tauri-drag-region className="flex items-center gap-2">
+        <img
+          src={appIcon}
+          alt=""
+          draggable={false}
+          data-tauri-drag-region
+          className="pointer-events-none h-5 w-5 shrink-0 rounded-[4px] object-cover"
+        />
+        <div data-tauri-drag-region className="flex items-baseline gap-2">
+          <span className="text-[13px] font-medium text-ink">{zhCN.app.name}</span>
+          <span className="text-[11px] text-ink-faint">{zhCN.app.tagline}</span>
+        </div>
       </div>
 
       {/* 按钮区：不加 data-tauri-drag-region，点击才不会被拖拽吃掉 */}

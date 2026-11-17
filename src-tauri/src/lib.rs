@@ -50,11 +50,77 @@ pub fn run() {
                     tracing::error!(?err, "导出 IPC 绑定失败");
                 }
             }
-            let _ = app.get_webview_window("main");
+            if let Some(win) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                apply_windows_taskbar_icon(&win);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("启动 Tauri 应用失败");
+}
+
+/// 为主窗口显式设置 Windows `ICON_BIG` 与窗口类大图标，避免部分 Windows 11 环境下
+/// 任务栏按钮因 `tao` 重置 `ICON_BIG` 而退回空白默认图标。
+#[cfg(windows)]
+fn apply_windows_taskbar_icon(win: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTSIZE: u32 = 0x0000_0040;
+    const LR_SHARED: u32 = 0x0000_8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_BIG: usize = 1;
+    const GCLP_HICON: i32 = -14;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn LoadImageW(
+            inst: *mut c_void,
+            name: *const u16,
+            image_type: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> *mut c_void;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> usize;
+    }
+
+    let Ok(hwnd) = win.hwnd() else {
+        return;
+    };
+    // SAFETY: 传入 NULL 获取当前进程可执行模块句柄。
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if hinst.is_null() {
+        return;
+    }
+    let resource_id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID as usize as *const u16;
+    // SAFETY: `resource_id` 符合 MAKEINTRESOURCE 约定，LR_SHARED 交由系统管理生命周期。
+    let hicon = unsafe {
+        LoadImageW(
+            hinst,
+            resource_id,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        )
+    };
+    if hicon.is_null() {
+        tracing::warn!("未能从应用资源加载 Windows 任务栏大图标");
+        return;
+    }
+    // SAFETY: `hwnd` 与 `hicon` 均已非空校验，在主窗口创建后设置窗口类与 ICON_BIG。
+    unsafe {
+        SetClassLongPtrW(hwnd.0, GCLP_HICON, hicon as isize);
+        SendMessageW(hwnd.0, WM_SETICON, ICON_BIG, hicon as isize);
+    }
 }
 
 /// 收集全部命令，生成 tauri-specta 的绑定构建器。
