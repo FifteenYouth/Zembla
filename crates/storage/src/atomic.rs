@@ -140,7 +140,7 @@ fn replace_with_retry(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[cfg(any(windows, test))]
-fn retry_windows_move<M, S>(mut move_file: M, mut sleep: S) -> Result<()>
+pub(crate) fn retry_windows_move<M, S>(mut move_file: M, mut sleep: S) -> Result<()>
 where
     M: FnMut() -> io::Result<()>,
     S: FnMut(std::time::Duration),
@@ -211,7 +211,7 @@ fn move_windows(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn sync_parent(parent: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent(parent: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -225,7 +225,7 @@ fn sync_parent(parent: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn sync_parent(parent: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent(parent: &Path) -> io::Result<()> {
     File::open(parent)?.sync_all()
 }
 

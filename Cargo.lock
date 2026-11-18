@@ -6333,6 +6333,7 @@ dependencies = [
  "trash",
  "ulid",
  "zembla-core",
+ "zstd",
 ]
 
 [[package]]

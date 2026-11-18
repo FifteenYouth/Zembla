@@ -8,10 +8,13 @@ use rusqlite::Connection;
 use std::{fs, io, path::Path, sync::Mutex};
 
 /// 按版本升序排列的内置迁移；已发布的文件禁止修改。
-const MIGRATIONS: &[(i32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_file_ops_log.sql")),
+];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 1;
+pub const LATEST_SCHEMA_VERSION: i32 = 2;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -198,6 +201,8 @@ mod tests {
                 "conversations",
                 "annotations",
                 "proposals",
+                "file_ops",
+                "file_op_steps",
             ] {
                 let count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -246,8 +251,36 @@ mod tests {
             WorkDb::open(&db_path),
             Err(Error::UnsupportedDbVersion {
                 current: 999,
-                supported: 1
+                supported: LATEST_SCHEMA_VERSION
             })
         ));
+    }
+
+    #[test]
+    fn migrates_v1_database_to_latest_preserving_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(include_str!("../migrations/0001_init.sql"))
+                .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO files (id, path, kind) VALUES (?1, ?2, ?3)",
+                ["01V1", "大纲/_大纲.md", "outline"],
+            )
+            .unwrap();
+        }
+        let db = WorkDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+        let (files_count, ops_count): (i64, i64) = db
+            .with_conn(|conn| {
+                let f: i64 = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
+                let o: i64 = conn.query_row("SELECT COUNT(*) FROM file_ops", [], |r| r.get(0))?;
+                Ok((f, o))
+            })
+            .unwrap();
+        assert_eq!(files_count, 1);
+        assert_eq!(ops_count, 0);
     }
 }

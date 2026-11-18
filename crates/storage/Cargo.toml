@@ -25,6 +25,7 @@ rusqlite.workspace = true
 notify.workspace = true
 notify-debouncer-full.workspace = true
 blake3.workspace = true
+zstd.workspace = true
 trash.workspace = true
 ulid.workspace = true
 

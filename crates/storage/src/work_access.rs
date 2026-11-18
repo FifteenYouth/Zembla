@@ -67,6 +67,7 @@ fn init_work_db(
     work_root.check_private_dir()?;
     let db_path = work_root.path().join(".zembla").join("project.db");
     let db = Arc::new(WorkDb::open(&db_path)?);
+    crate::op_log::recover_pending_ops(work_root, &db)?;
     crate::index::scan_work(work_root, &db, manifest)?;
     Ok(db)
 }

@@ -140,6 +140,100 @@ impl WorkRoot {
         }
     }
 
+    /// 检查路径是否在磁盘上以精确大小写存在（不跟随符号链接或 junction）。
+    pub fn exists_exact_case(&self, path: &WorkPath) -> Result<bool> {
+        let mut _guards = vec![DirGuard::open(&self.root)?];
+        let mut current = self.root.clone();
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        for (idx, seg) in segments.iter().enumerate() {
+            let mut found = false;
+            for item in fs::read_dir(&current)? {
+                let entry = item?;
+                if entry.file_name().to_str() == Some(*seg) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+            current.push(seg);
+            let meta = match fs::symlink_metadata(&current) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e.into()),
+            };
+            if is_surrogate_entry(&current, &meta)? {
+                return Err(link_rejected());
+            }
+            if idx + 1 < segments.len() {
+                if !meta.is_dir() {
+                    return Ok(false);
+                }
+                _guards.push(DirGuard::open(&current)?);
+            }
+        }
+        Ok(true)
+    }
+
+    /// 读取受管文件的最后修改时间（纳秒，不跟随链接）。
+    pub fn modified_ns(&self, path: &WorkPath) -> Result<i64> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let file = open_file_nofollow(&chain.path.join(name))?;
+        modified_ns(&file.metadata()?)
+    }
+
+    /// 安全重命名或移动作品内的文件/文件夹（目标不得已存在；只改大小写须由调用方拆成两步）。
+    pub fn rename_direct(&self, from: &WorkPath, to: &WorkPath) -> Result<()> {
+        if from == to {
+            return Err(Error::InvalidPath("源路径和目标路径相同".into()));
+        }
+        let (from_dirs, from_name) = split(from);
+        let (to_dirs, to_name) = split(to);
+        let from_chain = self.walk(&from_dirs, false)?;
+        let to_chain = self.walk(&to_dirs, false)?;
+        let from_target = from_chain.path.join(from_name);
+        let to_target = to_chain.path.join(to_name);
+        let from_meta = fs::symlink_metadata(&from_target)?;
+        if is_surrogate_entry(&from_target, &from_meta)? {
+            return Err(link_rejected());
+        }
+        match fs::symlink_metadata(&to_target) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => return Err(Error::AlreadyExists),
+        }
+        rename_with_retry(&from_target, &to_target)?;
+        if let Err(err) = crate::atomic::sync_parent(&to_chain.path) {
+            tracing::warn!(error = %err, path = %to, "重命名后同步目标父目录失败");
+        }
+        if from_chain.path != to_chain.path
+            && let Err(err) = crate::atomic::sync_parent(&from_chain.path)
+        {
+            tracing::warn!(error = %err, path = %from, "重命名后同步源父目录失败");
+        }
+        Ok(())
+    }
+
+    /// 将作品内的文件或文件夹移入系统回收站（不存在时幂等返回 `Ok(())`）。
+    pub fn trash_entry(&self, path: &WorkPath) -> Result<()> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = chain.path.join(name);
+        match fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(meta) => {
+                if is_surrogate_entry(&target, &meta)? {
+                    return Err(link_rejected());
+                }
+            }
+        }
+        trash::delete(&target).map_err(|err| Error::Io(io::Error::other(err.to_string())))?;
+        Ok(())
+    }
+
     /// 安全遍历作品根下所有受管与普通文件（不跟随符号链接或 junction）。
     ///
     /// 忽略 `.zembla/`、`*.tmp`、`desktop.ini`、`Thumbs.db`。遇到符号链接或
@@ -346,6 +440,17 @@ impl DirGuard {
             _file: fs::File::open(path)?,
         })
     }
+}
+
+#[cfg(windows)]
+fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
+    crate::atomic::retry_windows_move(|| fs::rename(from, to), std::thread::sleep)
+}
+
+#[cfg(not(windows))]
+fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)?;
+    Ok(())
 }
 
 #[cfg(windows)]
