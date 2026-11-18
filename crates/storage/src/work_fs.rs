@@ -75,6 +75,16 @@ impl WorkRoot {
         &self.root
     }
 
+    /// 仅读取作品内文件头部至多 `max_bytes` 字节（不跟随链接），用于快速提取 frontmatter。
+    pub fn read_head(&self, path: &WorkPath, max_bytes: usize) -> Result<Vec<u8>> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let file = open_file_nofollow(&chain.path.join(name))?;
+        let mut bytes = Vec::with_capacity(max_bytes.min(4096));
+        file.take(max_bytes as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// 读取作品内文件的全部字节。
     pub fn read(&self, path: &WorkPath) -> Result<Vec<u8>> {
         let (dirs, name) = split(path);

@@ -13,6 +13,7 @@ pub mod error;
 pub mod naming;
 pub mod outline;
 pub mod path;
+pub mod tree;
 pub mod work;
 
 pub use error::{Error, Result};

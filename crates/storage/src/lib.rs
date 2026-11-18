@@ -17,6 +17,7 @@ pub mod lock;
 pub mod op_log;
 pub mod path_inspection;
 pub mod recent;
+pub mod tree;
 pub mod work;
 pub mod work_session;
 

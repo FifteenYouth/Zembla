@@ -134,7 +134,8 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::work::work_open,
             commands::work::work_import,
             commands::work::work_close,
-            commands::work::work_recent
+            commands::work::work_recent,
+            commands::tree::tree_list
         ])
         .events(tauri_specta::collect_events![])
 }

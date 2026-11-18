@@ -40,6 +40,7 @@
   --font-sans:
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, monospace;
+  --font-mark: "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
 }
 
 @layer base {

@@ -5,13 +5,14 @@ use crate::{
     recent::{RecentWork, SettingsStore},
     work_session::{OpenError, WorkSession},
 };
-use std::{fs::File, io, sync::Arc};
+use std::{fs::File, io, path::PathBuf, sync::Arc};
 use zembla_core::work::Manifest;
 
 /// 每个应用实例至多持有一个作品；失败时保留原会话。
 #[derive(Debug, Default)]
 pub struct WorkManager {
     active: Option<WorkSession>,
+    active_path: Option<PathBuf>,
 }
 
 /// 已打开作品的信息。记录最近作品失败不会使打开失败。
@@ -69,6 +70,7 @@ impl WorkManager {
                 extra: Default::default(),
             })
             .is_ok();
+        self.active_path = Some(PathBuf::from(&path));
         self.active = Some(session);
         Ok(OpenedWork {
             id,
@@ -82,10 +84,15 @@ impl WorkManager {
     /// 关闭当前作品并释放锁；未打开时不报错。
     pub fn close(&mut self) {
         self.active = None;
+        self.active_path = None;
     }
 
     pub fn active(&self) -> Option<&WorkSession> {
         self.active.as_ref()
+    }
+
+    pub fn active_path(&self) -> Option<&PathBuf> {
+        self.active_path.as_ref()
     }
 }
 

@@ -3,7 +3,12 @@ import {
   commands,
   type AppError,
   type ErrorCode,
+  type OutlineTreeNodeInfo_Serialize,
+  type ResourceGroupInfo_Serialize,
+  type ResourceTreeNodeInfo_Serialize,
+  type TreeNodeStatus,
   type WorkLevelInput,
+  type WorkTreeInfo_Serialize,
 } from "./bindings";
 
 export class AppErrorException extends Error {
@@ -39,16 +44,15 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 
 export const ping = (name: string) => call(() => commands.ping(name));
 export const openWork = (path: string) => call(() => commands.workOpen(path));
-export const importWork = (
-  path: string,
-  title: string,
-  levels: WorkLevelInput[],
-) => call(() => commands.workImport(path, title, levels));
-export const createWork = (
-  parentDir: string,
-  title: string,
-  levels: WorkLevelInput[],
-) => call(() => commands.workCreate(parentDir, title, levels));
+export const importWork = (path: string, title: string, levels: WorkLevelInput[]) =>
+  call(() => commands.workImport(path, title, levels));
+export const createWork = (parentDir: string, title: string, levels: WorkLevelInput[]) =>
+  call(() => commands.workCreate(parentDir, title, levels));
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
-export type { AppError, ErrorCode };
+export const listWorkTree = () => call(() => commands.treeList());
+export type WorkTree = WorkTreeInfo_Serialize;
+export type OutlineTreeNode = OutlineTreeNodeInfo_Serialize;
+export type ResourceGroup = ResourceGroupInfo_Serialize;
+export type ResourceTreeNode = ResourceTreeNodeInfo_Serialize;
+export type { AppError, ErrorCode, TreeNodeStatus };

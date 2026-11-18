@@ -12,7 +12,13 @@ const t = zhCN.titlebar;
  * 见 docs/plan/07-界面与视觉.md 第 1 节：高 40px，`data-tauri-drag-region`
  * 铺在空白处，按钮必须是原生 `<button>` 且不参与拖拽 —— 否则点不动。
  */
-export function TitleBar() {
+export function TitleBar({
+  workTitle,
+  activeLabel,
+}: {
+  workTitle?: string | undefined;
+  activeLabel?: string | null | undefined;
+} = {}) {
   const [maximized, setMaximized] = useState(false);
 
   async function onMinimize() {
@@ -43,8 +49,20 @@ export function TitleBar() {
           className="pointer-events-none h-5 w-5 shrink-0 rounded-[4px] object-cover"
         />
         <div data-tauri-drag-region className="flex items-baseline gap-2">
-          <span className="text-[13px] font-medium text-ink">{zhCN.app.name}</span>
-          <span className="text-[11px] text-ink-faint">{zhCN.app.tagline}</span>
+          <span
+            data-tauri-drag-region
+            className="font-[family-name:var(--font-mark)] text-[18px] leading-none font-semibold tracking-[0.02em] italic text-ink"
+          >
+            <span className="text-accent">Z</span>
+            {zhCN.app.name.slice(1)}
+          </span>
+          <span className="text-[11px] tracking-[0.18em] text-ink-soft">{zhCN.app.tagline}</span>
+          {workTitle && (
+            <span className="ml-2 text-[12px] text-ink-soft">
+              {workTitle}
+              {activeLabel ? ` · ${activeLabel}` : ""}
+            </span>
+          )}
         </div>
       </div>
 

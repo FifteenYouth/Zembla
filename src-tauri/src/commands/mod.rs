@@ -4,5 +4,5 @@
 //! （见 `AGENTS.md` 第 3 节）。
 
 pub mod system;
-
+pub mod tree;
 pub mod work;

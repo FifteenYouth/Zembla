@@ -22,6 +22,8 @@ export const commands = {
 	workClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("work_close", undefined, options),
 	/**  读取最近作品列表。 */
 	workRecent: (options?: InvokeOptions) => __TAURI_INVOKE<RecentWorkInfo[]>("work_recent", undefined, options),
+	/**  读取当前已打开作品的合并文件树（大纲与正文合并，其余按分组列出）。 */
+	treeList: (options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("tree_list", undefined, options),
 };
 
 /* Types */
@@ -87,11 +89,81 @@ export type ErrorCode =
 /**  内部错误。 */
 "INTERNAL";
 
+export type OutlineNodeKindInfo = "root" | "container" | "chapter";
+
+export type OutlineTreeNodeInfo = OutlineTreeNodeInfo_Serialize | OutlineTreeNodeInfo_Deserialize;
+
+export type OutlineTreeNodeInfo_Deserialize = {
+	id: string,
+	label: string,
+	title: string,
+	kind: OutlineNodeKindInfo,
+	depth: number,
+	outline_path?: string | null,
+	manuscript_path?: string | null,
+	status?: TreeNodeStatus | null,
+	chapter_count: number,
+	children: OutlineTreeNodeInfo_Deserialize[],
+};
+
+export type OutlineTreeNodeInfo_Serialize = {
+	id: string,
+	label: string,
+	title: string,
+	kind: OutlineNodeKindInfo,
+	depth: number,
+	outline_path: string | null,
+	manuscript_path: string | null,
+	status: TreeNodeStatus | null,
+	chapter_count: number,
+	children: OutlineTreeNodeInfo_Serialize[],
+};
+
 export type RecentWorkInfo = {
 	id: string,
 	title: string,
 	path: string,
 };
+
+export type ResourceGroupInfo = ResourceGroupInfo_Serialize | ResourceGroupInfo_Deserialize;
+
+export type ResourceGroupInfo_Deserialize = {
+	id: string,
+	label: string,
+	file_count: number,
+	items: ResourceTreeNodeInfo_Deserialize[],
+};
+
+export type ResourceGroupInfo_Serialize = {
+	id: string,
+	label: string,
+	file_count: number,
+	items: ResourceTreeNodeInfo_Serialize[],
+};
+
+export type ResourceTreeNodeInfo = ResourceTreeNodeInfo_Serialize | ResourceTreeNodeInfo_Deserialize;
+
+export type ResourceTreeNodeInfo_Deserialize = {
+	id: string,
+	label: string,
+	path?: string | null,
+	is_dir: boolean,
+	file_count: number,
+	status?: TreeNodeStatus | null,
+	children: ResourceTreeNodeInfo_Deserialize[],
+};
+
+export type ResourceTreeNodeInfo_Serialize = {
+	id: string,
+	label: string,
+	path: string | null,
+	is_dir: boolean,
+	file_count: number,
+	status: TreeNodeStatus | null,
+	children: ResourceTreeNodeInfo_Serialize[],
+};
+
+export type TreeNodeStatus = "draft" | "revising" | "done";
 
 export type WorkInfo = {
 	id: string,
@@ -107,4 +179,18 @@ export type WorkLevelInput = {
 	name: string,
 	numbering: string,
 	style: string,
+};
+
+export type WorkTreeInfo = WorkTreeInfo_Serialize | WorkTreeInfo_Deserialize;
+
+export type WorkTreeInfo_Deserialize = {
+	work_title: string,
+	outline_root: OutlineTreeNodeInfo_Deserialize,
+	groups: ResourceGroupInfo_Deserialize[],
+};
+
+export type WorkTreeInfo_Serialize = {
+	work_title: string,
+	outline_root: OutlineTreeNodeInfo_Serialize,
+	groups: ResourceGroupInfo_Serialize[],
 };
