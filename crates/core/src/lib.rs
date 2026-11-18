@@ -11,6 +11,7 @@
 
 pub mod error;
 pub mod naming;
+pub mod outline;
 pub mod path;
 pub mod work;
 
