@@ -12,7 +12,8 @@ pub mod error;
 pub mod events;
 pub mod state;
 
-use tauri::Manager;
+use std::sync::atomic::Ordering;
+use tauri::{Emitter, Manager};
 
 /// 构建并运行 Tauri 应用。
 ///
@@ -26,14 +27,29 @@ pub fn run() {
         )
         .init();
 
+    #[cfg(windows)]
+    apply_windows_app_user_model_id("com.fifteen.zembla");
+
     let specta_builder = build_bindings();
 
     let builder = tauri::Builder::default()
+        .plugin(windows_taskbar_icon_plugin())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state::AppState::default())
         .manage(state::WorkServices::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                let services = window.state::<state::WorkServices>();
+                if !services.allow_close.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit(events::APP_CLOSE_REQUESTED, ());
+                }
+            }
+        })
         .invoke_handler(specta_builder.invoke_handler());
 
     builder
@@ -52,7 +68,12 @@ pub fn run() {
             }
             if let Some(win) = app.get_webview_window("main") {
                 #[cfg(windows)]
-                apply_windows_taskbar_icon(&win);
+                if let Ok(hwnd) = win.hwnd() {
+                    apply_windows_taskbar_icon_to_hwnd(hwnd.0);
+                }
+                if !win.is_visible().unwrap_or(false) {
+                    let _ = win.show();
+                }
             }
             Ok(())
         })
@@ -60,18 +81,54 @@ pub fn run() {
         .expect("启动 Tauri 应用失败");
 }
 
-/// 为主窗口显式设置 Windows `ICON_BIG` 与窗口类大图标，避免部分 Windows 11 环境下
-/// 任务栏按钮因 `tao` 重置 `ICON_BIG` 而退回空白默认图标。
+/// 在 `window-state` 插件恢复显示窗口之前先写入窗口大小图标，确保任务栏首次注册按钮时即为真实图标。
+fn windows_taskbar_icon_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("zembla-taskbar-icon")
+        .on_window_ready(|window| {
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                apply_windows_taskbar_icon_to_hwnd(hwnd.0);
+            }
+            #[cfg(not(windows))]
+            let _ = window;
+        })
+        .build()
+}
+
+/// 为进程设置固定的 Windows AppUserModelID，避免开发模式下任务栏沿用旧缓存的通用可执行文件图标。
 #[cfg(windows)]
-fn apply_windows_taskbar_icon(win: &tauri::WebviewWindow) {
+fn apply_windows_app_user_model_id(app_id: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+
+    let wide: Vec<u16> = app_id.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` 是以 NUL 结尾的 UTF-16 字符串并在调用期间保持有效。
+    let hr = unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) };
+    if hr < 0 {
+        tracing::warn!(hresult = hr, "设置 Windows AppUserModelID 失败");
+    }
+}
+
+/// 为主窗口显式设置 Windows 大/小图标（`GCLP_HICON`、`GCLP_HICONSM`、`ICON_BIG`、`ICON_SMALL`），
+/// 避免 Windows 11 任务栏因 `tao` 置空 `ICON_BIG` 或在显示前无类图标而退回通用窗口图标。
+#[cfg(windows)]
+fn apply_windows_taskbar_icon_to_hwnd(hwnd: *mut std::ffi::c_void) {
     use std::ffi::c_void;
 
     const IMAGE_ICON: u32 = 1;
     const LR_DEFAULTSIZE: u32 = 0x0000_0040;
     const LR_SHARED: u32 = 0x0000_8000;
     const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -80,6 +137,7 @@ fn apply_windows_taskbar_icon(win: &tauri::WebviewWindow) {
 
     #[link(name = "user32")]
     unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
         fn LoadImageW(
             inst: *mut c_void,
             name: *const u16,
@@ -92,34 +150,51 @@ fn apply_windows_taskbar_icon(win: &tauri::WebviewWindow) {
         fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> usize;
     }
 
-    let Ok(hwnd) = win.hwnd() else {
+    if hwnd.is_null() {
         return;
-    };
+    }
     // SAFETY: 传入 NULL 获取当前进程可执行模块句柄。
     let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
     if hinst.is_null() {
         return;
     }
     let resource_id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID as usize as *const u16;
-    // SAFETY: `resource_id` 符合 MAKEINTRESOURCE 约定，LR_SHARED 交由系统管理生命周期。
-    let hicon = unsafe {
-        LoadImageW(
-            hinst,
-            resource_id,
-            IMAGE_ICON,
-            0,
-            0,
-            LR_DEFAULTSIZE | LR_SHARED,
-        )
+
+    // SAFETY: GetSystemMetrics 与 LoadImageW 均只读系统指标与进程只读图标资源，LR_SHARED 由系统管理生命周期。
+    let (hicon_big, hicon_small) = unsafe {
+        let big_w = GetSystemMetrics(SM_CXICON).max(32);
+        let big_h = GetSystemMetrics(SM_CYICON).max(32);
+        let small_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let small_h = GetSystemMetrics(SM_CYSMICON).max(16);
+
+        let mut big = LoadImageW(hinst, resource_id, IMAGE_ICON, big_w, big_h, LR_SHARED);
+        if big.is_null() {
+            big = LoadImageW(
+                hinst,
+                resource_id,
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE | LR_SHARED,
+            );
+        }
+        let mut small = LoadImageW(hinst, resource_id, IMAGE_ICON, small_w, small_h, LR_SHARED);
+        if small.is_null() {
+            small = big;
+        }
+        (big, small)
     };
-    if hicon.is_null() {
+
+    if hicon_big.is_null() {
         tracing::warn!("未能从应用资源加载 Windows 任务栏大图标");
         return;
     }
-    // SAFETY: `hwnd` 与 `hicon` 均已非空校验，在主窗口创建后设置窗口类与 ICON_BIG。
+    // SAFETY: `hwnd` 与 `hicon_big` / `hicon_small` 均已非空校验，在窗口显示前同时写入类图标与实例图标。
     unsafe {
-        SetClassLongPtrW(hwnd.0, GCLP_HICON, hicon as isize);
-        SendMessageW(hwnd.0, WM_SETICON, ICON_BIG, hicon as isize);
+        SetClassLongPtrW(hwnd, GCLP_HICON, hicon_big as isize);
+        SetClassLongPtrW(hwnd, GCLP_HICONSM, hicon_small as isize);
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big as isize);
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small as isize);
     }
 }
 
@@ -135,7 +210,24 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::work::work_import,
             commands::work::work_close,
             commands::work::work_recent,
-            commands::tree::tree_list
+            commands::tree::tree_list,
+            commands::tree::tree_preview_impact,
+            commands::tree::tree_create_node,
+            commands::tree::tree_rename_node,
+            commands::tree::tree_delete_node,
+            commands::tree::tree_reorder_nodes,
+            commands::tree::tree_move_node,
+            commands::tree::hierarchy_get_levels,
+            commands::tree::hierarchy_update_levels,
+            commands::tree::hierarchy_preview_insert_level,
+            commands::tree::hierarchy_execute_insert_level,
+            commands::tree::hierarchy_preview_remove_level,
+            commands::tree::hierarchy_execute_remove_level,
+            commands::file::file_open,
+            commands::file::file_save,
+            commands::file::file_create_manuscript,
+            commands::file::file_convert_to_utf8,
+            commands::file::app_confirm_close
         ])
         .events(tauri_specta::collect_events![])
 }

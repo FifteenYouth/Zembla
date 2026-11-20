@@ -1,0 +1,279 @@
+//! 文件打开、保存、按需创建正文、编码转换与关闭确认命令（T3.1 / T3.2）。
+
+use crate::error::{AppError, ErrorCode};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::sync::{Arc, atomic::Ordering};
+use tauri::Manager;
+use zembla_core::path::WorkPath;
+use zembla_snapshot::{SnapshotSource, create_snapshot};
+use zembla_storage::{
+    db::WorkDb,
+    encoding::LineEnding,
+    file_io::{
+        OpenedFile, convert_file_to_utf8, create_manuscript_for_outline, open_file, save_file,
+    },
+    work_fs::WorkRoot,
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FileLineEnding {
+    Lf,
+    Crlf,
+}
+
+impl From<LineEnding> for FileLineEnding {
+    fn from(value: LineEnding) -> Self {
+        match value {
+            LineEnding::Lf => Self::Lf,
+            LineEnding::Crlf => Self::Crlf,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveTrigger {
+    Auto,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct FileOpenResult {
+    pub file_id: String,
+    pub path: String,
+    pub content: Option<String>,
+    pub base_hash: String,
+    pub encoding: String,
+    pub has_bom: bool,
+    pub line_ending: FileLineEnding,
+    pub read_only: bool,
+}
+
+impl From<OpenedFile> for FileOpenResult {
+    fn from(value: OpenedFile) -> Self {
+        Self {
+            file_id: value.file_id,
+            path: value.path.as_str().to_owned(),
+            content: value.content,
+            base_hash: value.base_hash,
+            encoding: value.encoding,
+            has_bom: value.has_bom,
+            line_ending: value.line_ending.into(),
+            read_only: value.read_only,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct FileSaveResult {
+    pub path: String,
+    pub new_hash: String,
+    pub bytes_written: bool,
+    pub snapshot_created: bool,
+    pub saved_at: String,
+}
+
+fn active_work_context(
+    services: &tauri::State<'_, crate::state::WorkServices>,
+) -> Result<
+    (
+        std::path::PathBuf,
+        Arc<WorkDb>,
+        zembla_core::work::Manifest,
+        bool,
+    ),
+    AppError,
+> {
+    let manager = services
+        .manager
+        .lock()
+        .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
+    let Some(session) = manager.active() else {
+        return Err(AppError::new(ErrorCode::NotFound, "请先打开一部作品。"));
+    };
+    let Some(path) = manager.active_path() else {
+        return Err(AppError::new(ErrorCode::NotFound, "请先打开一部作品。"));
+    };
+    Ok((
+        path.clone(),
+        Arc::clone(session.db()),
+        session.manifest().clone(),
+        session.read_only(),
+    ))
+}
+
+fn ensure_writable(read_only: bool) -> Result<(), AppError> {
+    if read_only {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "当前作品处于只读模式，不能修改文件。",
+        ));
+    }
+    Ok(())
+}
+
+/// 打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_open(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    path: String,
+) -> Result<FileOpenResult, AppError> {
+    let (work_path, db, manifest, _) = active_work_context(&services)?;
+    let target = WorkPath::new(path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
+
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        open_file(&root, &db, &manifest, &target)
+    })
+    .await
+    .map_err(|e| {
+        AppError::new(ErrorCode::Internal, "打开文件时发生错误。").with_detail(e.to_string())
+    })?
+    .map_err(AppError::from)?;
+
+    tracing::info!(
+        file_id = %opened.file_id,
+        path = %opened.path.as_str(),
+        hash = %&opened.base_hash[..opened.base_hash.len().min(8)],
+        read_only = opened.read_only,
+        "打开文件"
+    );
+    Ok(opened.into())
+}
+
+/// 校验 `base_hash` 后保存文件（未改动不重写磁盘，保留 BOM 与换行风格，并按策略建立快照）。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_save(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    path: String,
+    content: String,
+    base_hash: String,
+    trigger: SaveTrigger,
+) -> Result<FileSaveResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let target = WorkPath::new(path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
+    let content_len = content.len();
+
+    let (outcome, snapshot_created) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, AppError> {
+            let root = WorkRoot::new(&work_path)?;
+            let outcome = save_file(&root, &db, &manifest, &target, &content, &base_hash)
+                .map_err(AppError::from)?;
+            let snap_source = match trigger {
+                SaveTrigger::Auto => SnapshotSource::Auto,
+                SaveTrigger::Manual => SnapshotSource::Manual,
+            };
+            let snapshot_created =
+                if outcome.bytes_written || matches!(trigger, SaveTrigger::Manual) {
+                    create_snapshot(
+                        &db,
+                        &outcome.file_id,
+                        &outcome.written_bytes,
+                        snap_source,
+                        None,
+                        Some(&base_hash),
+                    )
+                    .map_err(|e| {
+                        AppError::new(ErrorCode::Db, "保存成功，但创建历史快照失败。")
+                            .with_detail(e.to_string())
+                    })?
+                    .is_some()
+                } else {
+                    false
+                };
+            Ok((outcome, snapshot_created))
+        })
+        .await
+        .map_err(|e| {
+            AppError::new(ErrorCode::Internal, "保存文件时发生错误。").with_detail(e.to_string())
+        })??;
+
+    tracing::info!(
+        file_id = %outcome.file_id,
+        path = %outcome.path.as_str(),
+        content_len,
+        bytes_written = outcome.bytes_written,
+        snapshot_created,
+        hash = %&outcome.new_hash[..outcome.new_hash.len().min(8)],
+        "保存文件"
+    );
+
+    Ok(FileSaveResult {
+        path: outcome.path.as_str().to_owned(),
+        new_hash: outcome.new_hash,
+        bytes_written: outcome.bytes_written,
+        snapshot_created,
+        saved_at: outcome.saved_at,
+    })
+}
+
+/// 首次打开尚未建正文文件的章节时，按大纲路径创建初始正文文件并打开。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_create_manuscript(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    outline_path: String,
+) -> Result<FileOpenResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let target =
+        WorkPath::new(outline_path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
+
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        create_manuscript_for_outline(&root, &db, &manifest, &target)
+    })
+    .await
+    .map_err(|e| {
+        AppError::new(ErrorCode::Internal, "创建正文文件时发生错误。").with_detail(e.to_string())
+    })?
+    .map_err(AppError::from)?;
+
+    Ok(opened.into())
+}
+
+/// 用户确认后将非 UTF-8 编码文件转为 UTF-8（转换前先保存原始字节快照）。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_convert_to_utf8(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    path: String,
+) -> Result<FileOpenResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let target = WorkPath::new(path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
+
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        convert_file_to_utf8(&root, &db, &manifest, &target)
+    })
+    .await
+    .map_err(|e| {
+        AppError::new(ErrorCode::Internal, "转换文件编码时发生错误。").with_detail(e.to_string())
+    })?
+    .map_err(AppError::from)?;
+
+    Ok(opened.into())
+}
+
+/// 前端完成关闭前保存（或用户确认放弃保存）后放行关闭主窗口。
+#[tauri::command]
+#[specta::specta]
+pub async fn app_confirm_close(
+    app: tauri::AppHandle,
+    services: tauri::State<'_, crate::state::WorkServices>,
+) -> Result<(), AppError> {
+    services.allow_close.store(true, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("main") {
+        win.close().map_err(|e| {
+            services.allow_close.store(false, Ordering::SeqCst);
+            AppError::new(ErrorCode::Internal, "关闭窗口失败。").with_detail(e.to_string())
+        })?;
+    }
+    Ok(())
+}

@@ -1,0 +1,346 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  defaultValueCtx,
+  Editor,
+  editorViewOptionsCtx,
+  prosePluginsCtx,
+  remarkStringifyOptionsCtx,
+  rootCtx,
+} from "@milkdown/kit/core";
+import { clipboard } from "@milkdown/kit/plugin/clipboard";
+import { history } from "@milkdown/kit/plugin/history";
+import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
+import { trailing } from "@milkdown/kit/plugin/trailing";
+import { commonmark } from "@milkdown/kit/preset/commonmark";
+import { gfm } from "@milkdown/kit/preset/gfm";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import type { EditorState } from "@milkdown/kit/prose/state";
+import { computeWikilinkRanges } from "./wikilink-decorations";
+import { getMarkdown } from "@milkdown/kit/utils";
+import "@milkdown/kit/prose/view/style/prosemirror.css";
+import { zhCN } from "../../i18n/zh-CN";
+import {
+  finalizeSerializedMarkdown,
+  reassembleTocBody,
+  REMARK_STRINGIFY_OPTIONS,
+  splitTocForEditMode,
+  type EditableTocEntry,
+  type SplitTocBody,
+} from "./markdown";
+import { registerEditorContentGetter, useEditorStore } from "./store";
+
+const t = zhCN.editor;
+const wikilinkPluginKey = new PluginKey("zembla-wikilink-decorations");
+const imePluginKey = new PluginKey("zembla-ime-guard");
+
+function buildWikilinkDecorations(state: EditorState): DecorationSet {
+  const { doc, selection } = state;
+  const decos: Decoration[] = [];
+
+  doc.descendants((node, pos) => {
+    if (node.type.name === "code_block") {
+      return false;
+    }
+    if (!node.isText || !node.text) {
+      return true;
+    }
+    if (node.marks.some((m) => m.type.name === "inlineCode" || m.type.name === "code")) {
+      return true;
+    }
+
+    const ranges = computeWikilinkRanges(node.text);
+    for (const r of ranges) {
+      const absFrom = pos + r.from;
+      const absTo = pos + r.to;
+      const absLabelFrom = pos + r.labelFrom;
+      const absLabelTo = pos + r.labelTo;
+      // 光标或选区落在该链接内时柔和展开语法符号便于编辑；离开时隐藏括号与路径前缀，保持正文清爽。
+      const isActive = selection.from <= absTo && selection.to >= absFrom;
+      const syntaxClass = isActive ? "zembla-wikilink-syntax-active" : "zembla-wikilink-syntax";
+
+      if (absLabelFrom > absFrom) {
+        decos.push(Decoration.inline(absFrom, absLabelFrom, { class: syntaxClass }));
+      }
+      decos.push(
+        Decoration.inline(absLabelFrom, absLabelTo, {
+          class: isActive ? "zembla-wikilink-label zembla-wikilink-label-active" : "zembla-wikilink-label",
+          title: r.target,
+        }),
+      );
+      if (absTo > absLabelTo) {
+        decos.push(Decoration.inline(absLabelTo, absTo, { class: syntaxClass }));
+      }
+    }
+    return true;
+  });
+
+  return DecorationSet.create(doc, decos);
+}
+
+function createWikilinkPlugin(): Plugin {
+  return new Plugin({
+    key: wikilinkPluginKey,
+    state: {
+      init(_, state) {
+        return buildWikilinkDecorations(state);
+      },
+      apply(tr, old, _oldState, newState) {
+        return tr.docChanged || tr.selectionSet ? buildWikilinkDecorations(newState) : old;
+      },
+    },
+    props: {
+      decorations(state) {
+        return wikilinkPluginKey.getState(state) as DecorationSet | undefined;
+      },
+    },
+  });
+}
+
+function createImePlugin(setComposing: (composing: boolean) => void): Plugin {
+  return new Plugin({
+    key: imePluginKey,
+    props: {
+      handleDOMEvents: {
+        compositionstart: () => {
+          setComposing(true);
+          return false;
+        },
+        compositionend: () => {
+          setComposing(false);
+          return false;
+        },
+      },
+    },
+  });
+}
+
+interface EditEditorProps {
+  docKey: string;
+  initialBody: string;
+  readOnly: boolean;
+  hasPropertiesHeader: boolean;
+  paragraphIndent: boolean;
+  transitionSnapshot: string | null;
+}
+
+/**
+ * 编辑模式（Milkdown 7 @milkdown/kit + ProseMirror，不引入 Crepe）。
+ *
+ * 往返稳定性保证（docs/plan/05-编辑器.md 第 2 节）：
+ * - 打开文件时保存原始正文 originalBody；若未产生任何用户编辑，切回源码或保存时直接返回原文本，不经序列化；
+ * - 若文件含成对 `<!-- zembla:toc -->` 目录区块，自动拆出为受保护的结构化目录卡片，避免误删注释标记。
+ */
+export function EditEditor({
+  docKey,
+  initialBody,
+  readOnly,
+  hasPropertiesHeader,
+  paragraphIndent,
+  transitionSnapshot,
+}: EditEditorProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<Editor | null>(null);
+
+  const split = useMemo<SplitTocBody>(() => splitTocForEditMode(initialBody), [initialBody]);
+  const originalBodyRef = useRef<string>(initialBody);
+  const splitTocRef = useRef<SplitTocBody>(split);
+  const bodyDirtyRef = useRef<boolean>(false);
+  const tocDirtyRef = useRef<boolean>(false);
+  const readyRef = useRef<boolean>(false);
+
+  const [tocEntries, setTocEntries] = useState<EditableTocEntry[]>(() => split.entries);
+  const tocEntriesRef = useRef<EditableTocEntry[]>(tocEntries);
+  const [editorReady, setEditorReady] = useState(false);
+
+  const markDirtyFromEditor = useEditorStore((s) => s.markDirtyFromEditor);
+  const setComposing = useEditorStore((s) => s.setComposing);
+  const clearTransitionSnapshot = useEditorStore((s) => s.clearTransitionSnapshot);
+
+  useEffect(() => {
+    tocEntriesRef.current = tocEntries;
+  }, [tocEntries]);
+
+  useEffect(() => {
+    const container = hostRef.current;
+    if (!container) return;
+
+    let cancelled = false;
+    readyRef.current = false;
+    bodyDirtyRef.current = false;
+    tocDirtyRef.current = false;
+    originalBodyRef.current = initialBody;
+    splitTocRef.current = split;
+    setTocEntries(split.entries);
+    tocEntriesRef.current = split.entries;
+    setEditorReady(false);
+
+    // 挂载前先把安全 getter 注册为原文本，避免切模式初始化瞬间触发保存丢内容。
+    registerEditorContentGetter(() => originalBodyRef.current);
+
+    const editableRef = { current: !readOnly };
+    const createEditor = async () => {
+      const editor = await Editor.make()
+        .config((ctx) => {
+          ctx.set(rootCtx, container);
+          ctx.set(defaultValueCtx, split.beforeToc);
+          ctx.set(remarkStringifyOptionsCtx, REMARK_STRINGIFY_OPTIONS);
+          ctx.update(editorViewOptionsCtx, (prev) => ({
+            ...prev,
+            editable: () => editableRef.current,
+          }));
+          ctx.update(prosePluginsCtx, (prev) => [
+            ...prev,
+            createImePlugin(setComposing),
+            createWikilinkPlugin(),
+          ]);
+          ctx.get(listenerCtx).markdownUpdated((_ctx, markdown, prevMarkdown) => {
+            if (!readyRef.current) return;
+            if (markdown === prevMarkdown) return;
+            bodyDirtyRef.current = true;
+            markDirtyFromEditor();
+          });
+        })
+        .use(commonmark)
+        .use(gfm)
+        .use(history)
+        .use(clipboard)
+        .use(trailing)
+        .use(listener)
+        .create();
+
+      if (cancelled) {
+        await editor.destroy();
+        return;
+      }
+
+      editorRef.current = editor;
+      readyRef.current = true;
+      setEditorReady(true);
+      clearTransitionSnapshot();
+
+      registerEditorContentGetter(() => {
+        if (!bodyDirtyRef.current && !tocDirtyRef.current) {
+          return originalBodyRef.current;
+        }
+        const currentSplit = splitTocRef.current;
+        let nextBefore = currentSplit.beforeToc;
+        if (bodyDirtyRef.current && editorRef.current) {
+          const raw = editorRef.current.action(getMarkdown());
+          nextBefore = finalizeSerializedMarkdown(raw, currentSplit.beforeToc);
+        }
+        return reassembleTocBody(
+          currentSplit,
+          nextBefore,
+          tocEntriesRef.current,
+          tocDirtyRef.current,
+        );
+      });
+    };
+
+    void createEditor();
+
+    return () => {
+      cancelled = true;
+      readyRef.current = false;
+      registerEditorContentGetter(null);
+      const instance = editorRef.current;
+      editorRef.current = null;
+      if (instance) {
+        void instance.destroy();
+      }
+    };
+    // docKey 变化表示切换文件或显式重载，重建独立 Milkdown 实例与撤销栈。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docKey, readOnly]);
+
+  function handleTocOverviewChange(index: number, nextValue: string) {
+    if (readOnly) return;
+    tocDirtyRef.current = true;
+    setTocEntries((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, overview: nextValue } : item)),
+    );
+    markDirtyFromEditor();
+  }
+
+  return (
+    <div
+      data-testid="edit-editor-milkdown"
+      className="min-h-0 flex-1 overflow-y-auto px-8 pb-20"
+      style={{ paddingTop: hasPropertiesHeader ? "24px" : "44px" }}
+    >
+      <div className="relative mx-auto max-w-[68ch]">
+        {!editorReady && transitionSnapshot !== null && (
+          <pre
+            aria-hidden="true"
+            className="pointer-events-none m-0 font-[family-name:var(--font-body-serif)] text-[17px] leading-[1.9] whitespace-pre-wrap text-ink/80"
+          >
+            {transitionSnapshot}
+          </pre>
+        )}
+
+        <div
+          ref={hostRef}
+          className={`zembla-prose ${paragraphIndent ? "zembla-indent" : ""} ${
+            editorReady ? "opacity-100" : "h-0 overflow-hidden opacity-0"
+          }`}
+        />
+
+        {split.hasToc && (
+          <section
+            aria-label={t.tocProtectedHeading}
+            data-testid="outline-toc-protected"
+            className="mt-8 rounded-[8px] border border-line/90 bg-panel/65 px-5 py-4"
+          >
+            <div className="flex items-baseline justify-between gap-2 border-b border-line/70 pb-2">
+              <h3 className="font-[family-name:var(--font-serif)] text-[13.5px] font-semibold text-ink">
+                {t.tocProtectedHeading}
+              </h3>
+              <span className="text-[11px] text-ink-faint">{t.tocProtectedHint}</span>
+            </div>
+
+            {tocEntries.length === 0 ? (
+              <p className="mt-3 text-[12.5px] text-ink-faint">{t.tocEmpty}</p>
+            ) : (
+              <ul className="m-0 mt-3 list-none space-y-4 p-0">
+                {tocEntries.map((entry, idx) => (
+                  <li key={`${idx}-${entry.rawTitle}`} className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-[family-name:var(--font-serif)] text-[14.5px] font-semibold text-ink">
+                        {entry.title}
+                      </span>
+                      {entry.unmatched && (
+                        <span className="rounded-[4px] bg-accent-soft px-1.5 py-[1px] text-[10.5px] text-accent">
+                          {t.tocUnmatchedBadge}
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      aria-label={entry.title}
+                      value={entry.overview}
+                      readOnly={readOnly}
+                      rows={Math.max(2, entry.overview.split("\n").length)}
+                      placeholder={t.tocOverviewPlaceholder}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={() => setComposing(false)}
+                      onChange={(e) => handleTocOverviewChange(idx, e.target.value)}
+                      className="selectable w-full resize-y rounded-[6px] border border-line/80 bg-bg px-3 py-2 font-[family-name:var(--font-body-serif)] text-[14.5px] leading-[1.75] text-ink placeholder:text-ink-faint focus:border-accent"
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {split.afterToc.trim().length > 0 && (
+              <div className="mt-4 border-t border-line/70 pt-3">
+                <pre className="selectable m-0 font-[family-name:var(--font-body-serif)] text-[14px] leading-[1.75] whitespace-pre-wrap text-ink-soft">
+                  {split.afterToc.trim()}
+                </pre>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

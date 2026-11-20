@@ -1,0 +1,40 @@
+[
+  {
+    "name": "01-basic-prose",
+    "input": "01-basic-prose.input.md",
+    "expected": "01-basic-prose.expected.md",
+    "allowChange": false
+  },
+  {
+    "name": "02-wikilinks-and-code",
+    "input": "02-wikilinks-and-code.input.md",
+    "expected": "02-wikilinks-and-code.expected.md",
+    "allowChange": false
+  },
+  {
+    "name": "03-formatting-and-gfm",
+    "input": "03-formatting-and-gfm.input.md",
+    "expected": "03-formatting-and-gfm.expected.md",
+    "allowChange": false
+  },
+  {
+    "name": "04-mixed-list-bullets",
+    "input": "04-mixed-list-bullets.input.md",
+    "expected": "04-mixed-list-bullets.expected.md",
+    "allowChange": true,
+    "reason": "同组 * / + 无序列表统一规范为 -；按 CommonMark 规范相邻两个独立无序列表交替使用 - / * 以防合并"
+  },
+  {
+    "name": "05-emphasis-and-rule-normalization",
+    "input": "05-emphasis-and-rule-normalization.input.md",
+    "expected": "05-emphasis-and-rule-normalization.expected.md",
+    "allowChange": true,
+    "reason": "下划线斜体/加粗统一为 * / **，分割线统一为 ---，波浪围栏统一为 ```"
+  },
+  {
+    "name": "06-outline-toc-protected",
+    "input": "06-outline-toc-protected.input.md",
+    "expected": "06-outline-toc-protected.expected.md",
+    "allowChange": false
+  }
+]

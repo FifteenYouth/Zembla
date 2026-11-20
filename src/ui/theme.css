@@ -24,6 +24,12 @@
   --color-danger: #9c3b3b;
   --color-ok: #3f6b52;
 
+  /* 侧边栏（活动栏 + 导航栏），见 07 第 3 节 */
+  --color-rail: #ede9e2;
+  --color-rail-line: #e0dbd3;
+  --color-panel: #f5f2ed;
+  --color-row-hover: #ebe7e0;
+
   /* 圆角与阴影 */
   --radius-sm: 6px;
   --radius: 8px;
@@ -35,10 +41,23 @@
   --text-base: 13px;
 }
 
-/* 字体栈：Windows 11 优先，其次 Windows 10。不写 -apple-system。 */
+/*
+ * 字体栈。
+ *
+ * - 界面文字走人文黑：HarmonyOS Sans SC / MiSans / Noto Sans SC，缺失时回退
+ *   Segoe UI Variable 与微软雅黑。中文不再排在拉丁字体之后（中文用雅黑发虚）。
+ * - 侧栏标题、活动栏文字、作品名用衬线（--font-serif），只用于这些「铭牌」位置。
+ * - --font-mark 是标题栏 Zembla 艺术字，保持原样，不要跟着改。
+ * - 不写 -apple-system：本应用只跑 Windows。
+ */
 @theme {
   --font-sans:
-    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-serif: Georgia, "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", serif;
+  /* TODO(待确认): 是否在阶段 11 打包霞鹜文楷常用 3500 字子集到 src-tauri/resources/fonts/ */
+  --font-fallback-serif: "LXGW WenKai", "Songti SC", "STSong", "Noto Serif SC", "SimSun", Georgia, serif;
+  --font-body-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Source Han Serif CN", var(--font-fallback-serif);
   --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, monospace;
   --font-mark: "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
 }
@@ -48,6 +67,11 @@
     /* 标题栏与状态栏尺寸，见 07 第 4 节 */
     --titlebar-height: 40px;
     --statusbar-height: 26px;
+    /* 侧边栏尺寸：活动栏固定 76，导航栏可拖拽 200–380 */
+    --rail-width: 86px;
+    --nav-width: 264px;
+    --nav-width-min: 200px;
+    --nav-width-max: 380px;
   }
 
   html,
@@ -63,6 +87,10 @@
     font-family: var(--font-sans);
     font-size: var(--text-base);
     line-height: 1.5;
+    /* 界面文字字距，见 07 第 2 节 */
+    letter-spacing: 0.01em;
+    font-synthesis-weight: none;
+    text-rendering: optimizeLegibility;
     /* 无边框窗口下禁用整页文本选择，避免拖拽时选中文字 */
     -webkit-user-select: none;
     user-select: none;
@@ -73,9 +101,205 @@
   input,
   textarea,
   [contenteditable="true"],
+  .cm-editor,
   .selectable {
     -webkit-user-select: text;
     user-select: text;
+  }
+
+  /* 组合输入期间候选词下划线不被装饰盖住，见 05 第 3 节 */
+  .ProseMirror .cm-composition,
+  .cm-editor .cm-composition {
+    position: relative;
+    z-index: 2;
+  }
+
+  /* 编辑模式（Milkdown / ProseMirror）正文排版，见 05 第 4 节 */
+  .zembla-prose .ProseMirror {
+    outline: none;
+    min-height: 280px;
+    font-family: var(--font-body-serif);
+    font-size: var(--editor-font-size, 17px);
+    line-height: var(--editor-line-height, 1.9);
+    color: var(--color-ink);
+    letter-spacing: 0.015em;
+    font-feature-settings: "palt" 1;
+    text-spacing-trim: space-all;
+    hanging-punctuation: allow-end;
+    word-break: break-word;
+  }
+
+  .zembla-prose .ProseMirror ::selection {
+    background: rgba(196, 120, 74, 0.18);
+  }
+
+  .zembla-prose .ProseMirror h1 {
+    font-family: var(--font-body-serif);
+    font-size: 1.5em;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: center;
+    letter-spacing: 0.04em;
+    color: var(--color-ink);
+    margin: 0.4em 0 1.4em;
+  }
+
+  .zembla-prose .ProseMirror h2 {
+    font-family: var(--font-body-serif);
+    font-size: 1.15em;
+    font-weight: 600;
+    line-height: 1.45;
+    text-align: left;
+    color: var(--color-ink);
+    margin: 1.8em 0 0.8em;
+  }
+
+  .zembla-prose .ProseMirror h3,
+  .zembla-prose .ProseMirror h4 {
+    font-family: var(--font-body-serif);
+    font-size: 1.05em;
+    font-weight: 600;
+    line-height: 1.5;
+    color: var(--color-ink);
+    margin: 1.4em 0 0.6em;
+  }
+
+  .zembla-prose .ProseMirror p {
+    margin: 0 0 0.6em;
+  }
+
+  /* 段首缩进仅作显示效果，不写入文件；只作用于正文直接段落，不缩进列表与引用 */
+  .zembla-prose.zembla-indent .ProseMirror > p {
+    text-indent: 2em;
+  }
+
+  .zembla-prose .ProseMirror ul,
+  .zembla-prose .ProseMirror ol {
+    margin: 0.4em 0 0.9em;
+    padding-left: 1.5em;
+  }
+
+  .zembla-prose .ProseMirror ul {
+    list-style-type: disc;
+  }
+
+  .zembla-prose .ProseMirror ol {
+    list-style-type: decimal;
+  }
+
+  .zembla-prose .ProseMirror li {
+    margin: 0.2em 0;
+  }
+
+  .zembla-prose .ProseMirror li > p {
+    text-indent: 0;
+    margin-bottom: 0.25em;
+  }
+
+  .zembla-prose .ProseMirror blockquote {
+    margin: 1em 0;
+    padding: 0.2em 0 0.2em 1em;
+    border-left: 2px solid var(--color-line);
+    color: var(--color-ink-soft);
+  }
+
+  .zembla-prose .ProseMirror blockquote p {
+    text-indent: 0;
+  }
+
+  .zembla-prose .ProseMirror hr {
+    border: none;
+    border-top: 1px solid var(--color-line);
+    margin: 1.8em auto;
+    width: 40%;
+  }
+
+  .zembla-prose .ProseMirror strong {
+    font-weight: 600;
+  }
+
+  .zembla-prose .ProseMirror del {
+    color: var(--color-ink-faint);
+    text-decoration: line-through;
+  }
+
+  .zembla-prose .ProseMirror code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    background: var(--color-bg-subtle);
+    border-radius: 4px;
+    padding: 0.1em 0.35em;
+    color: var(--color-ink-soft);
+  }
+
+  .zembla-prose .ProseMirror pre {
+    margin: 1em 0;
+    padding: 0.85em 1.1em;
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-subtle);
+    border: 1px solid var(--color-line);
+    overflow-x: auto;
+  }
+
+  .zembla-prose .ProseMirror pre code {
+    background: transparent;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.65;
+  }
+
+  .zembla-prose .ProseMirror table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1.1em 0;
+    font-size: 0.9em;
+  }
+
+  .zembla-prose .ProseMirror th,
+  .zembla-prose .ProseMirror td {
+    border: 1px solid var(--color-line);
+    padding: 0.45em 0.7em;
+    text-align: left;
+  }
+
+  .zembla-prose .ProseMirror th {
+    background: var(--color-bg-subtle);
+    font-weight: 600;
+  }
+
+  .zembla-prose .ProseMirror a {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* 编辑模式 [[链接]] 排版：默认隐藏 [[ ]] 与路径前缀，正文以楷体 + 柔暖底色高亮显示；光标进入时温和展开便于编辑 */
+  .zembla-prose .zembla-wikilink-syntax {
+    font-size: 0;
+    letter-spacing: 0;
+    color: transparent;
+  }
+
+  .zembla-prose .zembla-wikilink-syntax-active {
+    font-family: var(--font-mono);
+    font-size: 0.8em;
+    color: var(--color-ink-faint);
+  }
+
+  .zembla-prose .zembla-wikilink-label {
+    font-family: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "FangSong", var(--font-body-serif);
+    color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent-soft) 78%, transparent);
+    border-radius: 4px;
+    padding: 0.02em 0.22em;
+    margin: 0 0.04em;
+    text-decoration: none;
+    transition: background-color 120ms ease;
+  }
+
+  .zembla-prose .zembla-wikilink-label:hover,
+  .zembla-prose .zembla-wikilink-label-active {
+    background: var(--color-accent-soft);
   }
 
   /* 滚动条：10px，暖灰 */

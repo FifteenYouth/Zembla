@@ -35,4 +35,5 @@ pub struct OpenWork {
 pub struct WorkServices {
     pub manager: std::sync::Arc<std::sync::Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<std::sync::Arc<zembla_storage::recent::SettingsStore>>,
+    pub allow_close: std::sync::atomic::AtomicBool,
 }

@@ -14,3 +14,6 @@ pub const WORK_VALIDATED: &str = "work:validated";
 
 /// 索引进度变化。
 pub const INDEX_PROGRESS: &str = "index:progress";
+
+/// 用户请求关闭窗口，通知前端先保存未落盘内容。
+pub const APP_CLOSE_REQUESTED: &str = "app:close-requested";
