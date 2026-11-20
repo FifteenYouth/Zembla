@@ -349,3 +349,173 @@ fn ends_with_ascii_ci(value: &str, suffix: &str) -> bool {
         && value.is_char_boundary(v_len - s_len)
         && value[v_len - s_len..].eq_ignore_ascii_case(suffix)
 }
+
+/// 外部修改冲突的三种解决方式（见 `docs/plan/04-存储与快照.md` 第 2.4 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictResolution {
+    /// 保留编辑器内容覆盖磁盘（覆盖前把磁盘外部版本存入 `external` 快照）。
+    KeepEditor,
+    /// 采用磁盘内容放弃未保存修改（重载前把编辑器内容存入 `external` 快照）。
+    UseDisk,
+    /// 两边都保留：磁盘外部版本另存为 `文件名.外部修改.md`，编辑器内容写入原文件。
+    KeepBoth,
+}
+
+/// 解决外部修改冲突后的返回载荷。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictResolveOutcome {
+    pub opened: OpenedFile,
+    /// 仅 `KeepBoth` 时返回另存出来的外部修改副本路径。
+    pub saved_copy_path: Option<WorkPath>,
+    pub saved_at: String,
+}
+
+/// 按用户选择的三种方式之一安全解决外部修改冲突（每条路径均先留存快照，绝不静默丢稿）。
+pub fn resolve_file_conflict(
+    work_root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    path: &WorkPath,
+    editor_content: &str,
+    resolution: ConflictResolution,
+) -> Result<ConflictResolveOutcome> {
+    let saved_at = crate::work::current_utc()?;
+    let disk_bytes_opt = match work_root.read(path) {
+        Ok(b) => Some(b),
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+
+    match resolution {
+        ConflictResolution::UseDisk => {
+            if let Some(ref disk_bytes) = disk_bytes_opt {
+                let detected = detect_text(disk_bytes);
+                let file_id = ensure_file_indexed(work_root, db, manifest, path)?;
+                let editor_bytes =
+                    reconstruct_bytes(editor_content, detected.has_bom, detected.line_ending);
+                let editor_hash = blake3::hash(&editor_bytes).to_hex().to_string();
+                insert_snapshot_with_blob(
+                    db,
+                    &file_id,
+                    &editor_bytes,
+                    &saved_at,
+                    "external",
+                    Some("采用磁盘版本前的编辑器内容"),
+                    Some(&editor_hash),
+                )?;
+            }
+            let opened = open_file(work_root, db, manifest, path)?;
+            Ok(ConflictResolveOutcome {
+                opened,
+                saved_copy_path: None,
+                saved_at,
+            })
+        }
+        ConflictResolution::KeepEditor => {
+            let (has_bom, line_ending) = match disk_bytes_opt.as_deref() {
+                Some(bytes) => {
+                    let detected = detect_text(bytes);
+                    let file_id = ensure_file_indexed(work_root, db, manifest, path)?;
+                    let disk_hash = blake3::hash(bytes).to_hex().to_string();
+                    insert_snapshot_with_blob(
+                        db,
+                        &file_id,
+                        bytes,
+                        &saved_at,
+                        "external",
+                        Some("保留编辑器内容前的磁盘外部版本"),
+                        Some(&disk_hash),
+                    )?;
+                    (detected.has_bom, detected.line_ending)
+                }
+                None => (false, LineEnding::Lf),
+            };
+
+            let next_lf = normalize_to_lf(editor_content);
+            let final_bytes = reconstruct_bytes(&next_lf, has_bom, line_ending);
+            work_root.write(path, &final_bytes)?;
+            let file_id = ensure_file_indexed(work_root, db, manifest, path)?;
+            let new_hash = blake3::hash(&final_bytes).to_hex().to_string();
+            let mtime_ns = work_root.modified_ns(path)?;
+            update_file_hash_and_links(
+                work_root, db, manifest, &file_id, path, &new_hash, mtime_ns, &next_lf,
+            )?;
+            let opened = open_file(work_root, db, manifest, path)?;
+            Ok(ConflictResolveOutcome {
+                opened,
+                saved_copy_path: None,
+                saved_at,
+            })
+        }
+        ConflictResolution::KeepBoth => {
+            let mut saved_copy_path = None;
+            let (has_bom, line_ending) = match disk_bytes_opt.as_deref() {
+                Some(bytes) => {
+                    let detected = detect_text(bytes);
+                    let file_id = ensure_file_indexed(work_root, db, manifest, path)?;
+                    let disk_hash = blake3::hash(bytes).to_hex().to_string();
+                    insert_snapshot_with_blob(
+                        db,
+                        &file_id,
+                        bytes,
+                        &saved_at,
+                        "external",
+                        Some("两边都保留时的磁盘外部版本"),
+                        Some(&disk_hash),
+                    )?;
+                    let copy_path = allocate_external_copy_path(work_root, path)?;
+                    work_root.write(&copy_path, bytes)?;
+                    saved_copy_path = Some(copy_path);
+                    (detected.has_bom, detected.line_ending)
+                }
+                None => (false, LineEnding::Lf),
+            };
+
+            let next_lf = normalize_to_lf(editor_content);
+            let final_bytes = reconstruct_bytes(&next_lf, has_bom, line_ending);
+            work_root.write(path, &final_bytes)?;
+            scan_work(work_root, db, manifest)?;
+            let opened = open_file(work_root, db, manifest, path)?;
+            Ok(ConflictResolveOutcome {
+                opened,
+                saved_copy_path,
+                saved_at,
+            })
+        }
+    }
+}
+
+fn allocate_external_copy_path(work_root: &WorkRoot, original: &WorkPath) -> Result<WorkPath> {
+    let raw = original.as_str();
+    let (dir, file_name) = match raw.rsplit_once('/') {
+        Some((d, f)) => (Some(d), f),
+        None => (None, raw),
+    };
+    let (stem, ext) = if ends_with_ascii_ci(file_name, ".board.json") {
+        (
+            &file_name[..file_name.len() - ".board.json".len()],
+            ".board.json",
+        )
+    } else if let Some((s, _)) = file_name.rsplit_once('.') {
+        (s, &file_name[s.len()..])
+    } else {
+        (file_name, "")
+    };
+
+    for idx in 1..=999usize {
+        let candidate_name = if idx == 1 {
+            format!("{stem}.外部修改{ext}")
+        } else {
+            format!("{stem}.外部修改-{idx}{ext}")
+        };
+        let candidate_raw = match dir {
+            Some(d) => format!("{d}/{candidate_name}"),
+            None => candidate_name,
+        };
+        let candidate = WorkPath::new(candidate_raw)?;
+        if !work_root.exists_exact_case(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Conflict("无法为外部修改副本分配可用文件名。".into()))
+}

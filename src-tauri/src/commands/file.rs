@@ -11,7 +11,8 @@ use zembla_storage::{
     db::WorkDb,
     encoding::LineEnding,
     file_io::{
-        OpenedFile, convert_file_to_utf8, create_manuscript_for_outline, open_file, save_file,
+        ConflictResolution, OpenedFile, convert_file_to_utf8, create_manuscript_for_outline,
+        open_file, resolve_file_conflict, save_file,
     },
     work_fs::WorkRoot,
 };
@@ -276,4 +277,70 @@ pub async fn app_confirm_close(
         })?;
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolutionChoice {
+    KeepEditor,
+    UseDisk,
+    KeepBoth,
+}
+
+impl From<ConflictResolutionChoice> for ConflictResolution {
+    fn from(value: ConflictResolutionChoice) -> Self {
+        match value {
+            ConflictResolutionChoice::KeepEditor => Self::KeepEditor,
+            ConflictResolutionChoice::UseDisk => Self::UseDisk,
+            ConflictResolutionChoice::KeepBoth => Self::KeepBoth,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct FileConflictResolveResult {
+    pub file: FileOpenResult,
+    pub saved_copy_path: Option<String>,
+    pub saved_at: String,
+}
+
+/// 解决外部修改冲突（保留编辑器内容 / 采用磁盘内容 / 两边都保留）。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_resolve_conflict(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    path: String,
+    content: String,
+    resolution: ConflictResolutionChoice,
+) -> Result<FileConflictResolveResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    if !matches!(resolution, ConflictResolutionChoice::UseDisk) {
+        ensure_writable(read_only)?;
+    }
+    let target = WorkPath::new(path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
+
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        resolve_file_conflict(&root, &db, &manifest, &target, &content, resolution.into())
+    })
+    .await
+    .map_err(|e| {
+        AppError::new(ErrorCode::Internal, "处理外部修改冲突时发生错误。")
+            .with_detail(e.to_string())
+    })?
+    .map_err(AppError::from)?;
+
+    tracing::info!(
+        file_id = %outcome.opened.file_id,
+        path = %outcome.opened.path.as_str(),
+        ?resolution,
+        copy = ?outcome.saved_copy_path.as_ref().map(|p| p.as_str()),
+        "已解决外部修改冲突"
+    );
+
+    Ok(FileConflictResolveResult {
+        file: outcome.opened.into(),
+        saved_copy_path: outcome.saved_copy_path.map(|p| p.as_str().to_owned()),
+        saved_at: outcome.saved_at,
+    })
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { syntaxHighlighting } from "@codemirror/language";
-import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import { zhCN } from "../../i18n/zh-CN";
@@ -11,7 +11,7 @@ import {
   wikilinkExtension,
   zemblaSourceHighlight,
 } from "./markdown-source";
-import { registerEditorContentGetter, useEditorStore } from "./store";
+import { registerEditorContentGetter, registerSourceSearchOpener, useEditorStore } from "./store";
 
 const t = zhCN.editor;
 
@@ -72,6 +72,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
   const viewRef = useRef<EditorView | null>(null);
   const readOnlyCompartment = useRef(new Compartment());
   const topPaddingCompartment = useRef(new Compartment());
+  const lastLoadedSeqRef = useRef<number>(0);
 
   const initialContent = useEditorStore((s) => s.initialContent);
   const loadSeq = useEditorStore((s) => s.loadSeq);
@@ -80,6 +81,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
   const markDirtyFromEditor = useEditorStore((s) => s.markDirtyFromEditor);
   const setComposing = useEditorStore((s) => s.setComposing);
   const clearTransitionSnapshot = useEditorStore((s) => s.clearTransitionSnapshot);
+  const consumePendingSourceSearch = useEditorStore((s) => s.consumePendingSourceSearch);
 
   const isReadOnly = fileReadOnly || workReadOnly || initialContent === null;
 
@@ -127,11 +129,32 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
       parent: container,
     });
     viewRef.current = view;
+    lastLoadedSeqRef.current = loadSeq;
+    const openSearch = (withReplace: boolean) => {
+      openSearchPanel(view);
+      if (withReplace) {
+        requestAnimationFrame(() => {
+          const replaceInput = view.dom.querySelector<HTMLInputElement>(
+            '.cm-search input[name="replace"]',
+          );
+          replaceInput?.focus();
+          replaceInput?.select();
+        });
+      }
+    };
+
     registerEditorContentGetter(() => view.state.doc.toString());
+    registerSourceSearchOpener(openSearch);
     clearTransitionSnapshot();
+
+    const pending = consumePendingSourceSearch();
+    if (pending !== null) {
+      openSearch(pending === "replace");
+    }
 
     return () => {
       registerEditorContentGetter(null);
+      registerSourceSearchOpener(null);
       view.destroy();
       viewRef.current = null;
     };
@@ -141,7 +164,8 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || loadSeq === 0) return;
+    if (!view || loadSeq === 0 || lastLoadedSeqRef.current === loadSeq) return;
+    lastLoadedSeqRef.current = loadSeq;
     view.setState(createState(initialContent ?? "", isReadOnly, hasPropertiesHeader));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadSeq]);

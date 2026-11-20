@@ -15,6 +15,7 @@ pub mod naming;
 pub mod outline;
 pub mod path;
 pub mod tree;
+pub mod wordcount;
 pub mod work;
 
 pub use error::{Error, Result};

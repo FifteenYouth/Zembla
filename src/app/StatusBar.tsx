@@ -1,10 +1,11 @@
 import { zhCN } from "../i18n/zh-CN";
 import { useEditorStore } from "../features/editor/store";
+import { formatCountNumber } from "../features/editor/wordcount";
 
 const t = zhCN.statusbar;
 const te = zhCN.editor;
 
-/** 底部状态栏，高 26px。 */
+/** 底部状态栏，高 26px，使用等宽数字避免字数变化时抖动（见 05 第 5 节、07 第 3 节）。 */
 export function StatusBar({
   workTitle,
   selectedPath,
@@ -16,6 +17,7 @@ export function StatusBar({
   const encoding = useEditorStore((s) => s.encoding);
   const hasBom = useEditorStore((s) => s.hasBom);
   const lineEnding = useEditorStore((s) => s.lineEnding);
+  const wordCount = useEditorStore((s) => s.wordCount);
   const dirty = useEditorStore((s) => s.dirty);
   const saving = useEditorStore((s) => s.saving);
   const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
@@ -34,6 +36,11 @@ export function StatusBar({
             : t.ready
     : t.ready;
 
+  const wordCountText =
+    activePath && wordCount !== null
+      ? `${formatCountNumber(wordCount.chars)} ${t.wordCountUnit} · ${t.withPunctPrefix} ${formatCountNumber(wordCount.charsWithPunct)}`
+      : null;
+
   const formatBadge = activePath
     ? `${encoding}${hasBom ? ` ${te.bomLabel}` : ""} · ${lineEnding.toUpperCase()}`
     : null;
@@ -45,6 +52,11 @@ export function StatusBar({
         {selectedPath ? ` · ${selectedPath}` : ""}
       </span>
       <span className="flex shrink-0 items-center gap-3">
+        {wordCountText && (
+          <span data-testid="statusbar-wordcount" className="text-ink-soft">
+            {wordCountText}
+          </span>
+        )}
         {formatBadge && <span>{formatBadge}</span>}
         <span>{rightStatus}</span>
       </span>

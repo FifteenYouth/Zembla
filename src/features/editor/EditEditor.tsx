@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   defaultValueCtx,
   Editor,
+  editorViewCtx,
   editorViewOptionsCtx,
   prosePluginsCtx,
   remarkStringifyOptionsCtx,
@@ -13,13 +14,13 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { trailing } from "@milkdown/kit/plugin/trailing";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Plugin, PluginKey, type EditorState } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
-import type { EditorState } from "@milkdown/kit/prose/state";
-import { computeWikilinkRanges } from "./wikilink-decorations";
+import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { getMarkdown } from "@milkdown/kit/utils";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import { zhCN } from "../../i18n/zh-CN";
+import { FindBar } from "./FindBar";
 import {
   finalizeSerializedMarkdown,
   reassembleTocBody,
@@ -29,10 +30,97 @@ import {
   type SplitTocBody,
 } from "./markdown";
 import { registerEditorContentGetter, useEditorStore } from "./store";
+import { computeWikilinkRanges } from "./wikilink-decorations";
 
 const t = zhCN.editor;
 const wikilinkPluginKey = new PluginKey("zembla-wikilink-decorations");
+const searchPluginKey = new PluginKey<SearchPluginState>("zembla-edit-search");
 const imePluginKey = new PluginKey("zembla-ime-guard");
+
+interface SearchMatch {
+  from: number;
+  to: number;
+}
+
+interface SearchQueryPayload {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+}
+
+interface SearchPluginState extends SearchQueryPayload {
+  matches: SearchMatch[];
+  decorations: DecorationSet;
+}
+
+function findMatchesInDoc(doc: ProseNode, query: string, caseSensitive: boolean): SearchMatch[] {
+  if (!query) return [];
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const matches: SearchMatch[] = [];
+
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return true;
+    const haystack = caseSensitive ? node.text : node.text.toLowerCase();
+    let idx = 0;
+    while (idx <= haystack.length - needle.length) {
+      const found = haystack.indexOf(needle, idx);
+      if (found === -1) break;
+      matches.push({ from: pos + found, to: pos + found + needle.length });
+      idx = found + Math.max(1, needle.length);
+    }
+    return true;
+  });
+
+  return matches;
+}
+
+function buildSearchState(doc: ProseNode, payload: SearchQueryPayload): SearchPluginState {
+  const matches = findMatchesInDoc(doc, payload.query, payload.caseSensitive);
+  const clampedIndex =
+    matches.length === 0 ? 0 : ((payload.activeIndex % matches.length) + matches.length) % matches.length;
+  const decos = matches.map((m, idx) =>
+    Decoration.inline(m.from, m.to, {
+      class: idx === clampedIndex ? "zembla-search-match-active" : "zembla-search-match",
+    }),
+  );
+  return {
+    query: payload.query,
+    caseSensitive: payload.caseSensitive,
+    activeIndex: clampedIndex,
+    matches,
+    decorations: DecorationSet.create(doc, decos),
+  };
+}
+
+function createSearchPlugin(onMatchesUpdated: (count: number, activeIndex: number) => void): Plugin {
+  return new Plugin<SearchPluginState>({
+    key: searchPluginKey,
+    state: {
+      init(_, state) {
+        return buildSearchState(state.doc, { query: "", caseSensitive: false, activeIndex: 0 });
+      },
+      apply(tr, prev, _oldState, newState) {
+        const meta = tr.getMeta(searchPluginKey) as SearchQueryPayload | undefined;
+        if (meta) {
+          const next = buildSearchState(newState.doc, meta);
+          onMatchesUpdated(next.matches.length, next.activeIndex);
+          return next;
+        }
+        if (tr.docChanged && prev.query.length > 0) {
+          const next = buildSearchState(newState.doc, prev);
+          onMatchesUpdated(next.matches.length, next.activeIndex);
+          return next;
+        }
+        return prev;
+      },
+    },
+    props: {
+      decorations(state) {
+        return searchPluginKey.getState(state)?.decorations;
+      },
+    },
+  });
+}
 
 function buildWikilinkDecorations(state: EditorState): DecorationSet {
   const { doc, selection } = state;
@@ -126,10 +214,6 @@ interface EditEditorProps {
 
 /**
  * 编辑模式（Milkdown 7 @milkdown/kit + ProseMirror，不引入 Crepe）。
- *
- * 往返稳定性保证（docs/plan/05-编辑器.md 第 2 节）：
- * - 打开文件时保存原始正文 originalBody；若未产生任何用户编辑，切回源码或保存时直接返回原文本，不经序列化；
- * - 若文件含成对 `<!-- zembla:toc -->` 目录区块，自动拆出为受保护的结构化目录卡片，避免误删注释标记。
  */
 export function EditEditor({
   docKey,
@@ -153,6 +237,15 @@ export function EditEditor({
   const tocEntriesRef = useRef<EditableTocEntry[]>(tocEntries);
   const [editorReady, setEditorReady] = useState(false);
 
+  const [findQuery, setFindQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [matchCount, setMatchCount] = useState(0);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+
+  const findBarOpen = useEditorStore((s) => s.findBarOpen);
+  const findFocusSeq = useEditorStore((s) => s.findFocusSeq);
+  const closeFindBar = useEditorStore((s) => s.closeFindBar);
+  const openFindBar = useEditorStore((s) => s.openFindBar);
   const markDirtyFromEditor = useEditorStore((s) => s.markDirtyFromEditor);
   const setComposing = useEditorStore((s) => s.setComposing);
   const clearTransitionSnapshot = useEditorStore((s) => s.clearTransitionSnapshot);
@@ -175,7 +268,6 @@ export function EditEditor({
     tocEntriesRef.current = split.entries;
     setEditorReady(false);
 
-    // 挂载前先把安全 getter 注册为原文本，避免切模式初始化瞬间触发保存丢内容。
     registerEditorContentGetter(() => originalBodyRef.current);
 
     const editableRef = { current: !readOnly };
@@ -193,6 +285,10 @@ export function EditEditor({
             ...prev,
             createImePlugin(setComposing),
             createWikilinkPlugin(),
+            createSearchPlugin((count, idx) => {
+              setMatchCount(count);
+              setActiveMatchIndex(idx);
+            }),
           ]);
           ctx.get(listenerCtx).markdownUpdated((_ctx, markdown, prevMarkdown) => {
             if (!readyRef.current) return;
@@ -254,6 +350,39 @@ export function EditEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docKey, readOnly]);
 
+  // 同步查找条件到 ProseMirror 装饰并平滑滚动到当前高亮项。
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || !editorReady) return;
+    const effectiveQuery = findBarOpen ? findQuery : "";
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const tr = view.state.tr.setMeta(searchPluginKey, {
+        query: effectiveQuery,
+        caseSensitive,
+        activeIndex: activeMatchIndex,
+      } satisfies SearchQueryPayload);
+      view.dispatch(tr);
+
+      const searchState = searchPluginKey.getState(view.state);
+      const active = searchState?.matches[searchState.activeIndex];
+      if (active && effectiveQuery.length > 0) {
+        try {
+          const domInfo = view.domAtPos(active.from);
+          const el =
+            domInfo.node instanceof HTMLElement
+              ? domInfo.node
+              : domInfo.node.parentElement;
+          if (el && typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "center", behavior: "smooth" });
+          }
+        } catch {
+          // jsdom 或布局未就绪时静默忽略滚动。
+        }
+      }
+    });
+  }, [editorReady, findBarOpen, findQuery, caseSensitive, activeMatchIndex]);
+
   function handleTocOverviewChange(index: number, nextValue: string) {
     if (readOnly) return;
     tocDirtyRef.current = true;
@@ -264,82 +393,114 @@ export function EditEditor({
   }
 
   return (
-    <div
-      data-testid="edit-editor-milkdown"
-      className="min-h-0 flex-1 overflow-y-auto px-8 pb-20"
-      style={{ paddingTop: hasPropertiesHeader ? "24px" : "44px" }}
-    >
-      <div className="relative mx-auto max-w-[68ch]">
-        {!editorReady && transitionSnapshot !== null && (
-          <pre
-            aria-hidden="true"
-            className="pointer-events-none m-0 font-[family-name:var(--font-body-serif)] text-[17px] leading-[1.9] whitespace-pre-wrap text-ink/80"
-          >
-            {transitionSnapshot}
-          </pre>
-        )}
-
-        <div
-          ref={hostRef}
-          className={`zembla-prose ${paragraphIndent ? "zembla-indent" : ""} ${
-            editorReady ? "opacity-100" : "h-0 overflow-hidden opacity-0"
-          }`}
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {findBarOpen && (
+        <FindBar
+          query={findQuery}
+          caseSensitive={caseSensitive}
+          activeIndex={activeMatchIndex}
+          totalMatches={matchCount}
+          focusSeq={findFocusSeq}
+          onQueryChange={(next) => {
+            setFindQuery(next);
+            setActiveMatchIndex(0);
+          }}
+          onToggleCaseSensitive={() => {
+            setCaseSensitive((prev) => !prev);
+            setActiveMatchIndex(0);
+          }}
+          onNext={() => {
+            if (matchCount > 0) {
+              setActiveMatchIndex((prev) => (prev + 1) % matchCount);
+            }
+          }}
+          onPrev={() => {
+            if (matchCount > 0) {
+              setActiveMatchIndex((prev) => (prev - 1 + matchCount) % matchCount);
+            }
+          }}
+          onSwitchToReplace={() => openFindBar(true)}
+          onClose={closeFindBar}
         />
+      )}
 
-        {split.hasToc && (
-          <section
-            aria-label={t.tocProtectedHeading}
-            data-testid="outline-toc-protected"
-            className="mt-8 rounded-[8px] border border-line/90 bg-panel/65 px-5 py-4"
-          >
-            <div className="flex items-baseline justify-between gap-2 border-b border-line/70 pb-2">
-              <h3 className="font-[family-name:var(--font-serif)] text-[13.5px] font-semibold text-ink">
-                {t.tocProtectedHeading}
-              </h3>
-              <span className="text-[11px] text-ink-faint">{t.tocProtectedHint}</span>
-            </div>
+      <div
+        data-testid="edit-editor-milkdown"
+        className="min-h-0 flex-1 overflow-y-auto px-8 pb-20"
+        style={{ paddingTop: hasPropertiesHeader ? "24px" : "44px" }}
+      >
+        <div className="relative mx-auto max-w-[68ch]">
+          {!editorReady && transitionSnapshot !== null && (
+            <pre
+              aria-hidden="true"
+              className="pointer-events-none m-0 font-[family-name:var(--font-body-serif)] text-[17px] leading-[1.9] whitespace-pre-wrap text-ink/80"
+            >
+              {transitionSnapshot}
+            </pre>
+          )}
 
-            {tocEntries.length === 0 ? (
-              <p className="mt-3 text-[12.5px] text-ink-faint">{t.tocEmpty}</p>
-            ) : (
-              <ul className="m-0 mt-3 list-none space-y-4 p-0">
-                {tocEntries.map((entry, idx) => (
-                  <li key={`${idx}-${entry.rawTitle}`} className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-[family-name:var(--font-serif)] text-[14.5px] font-semibold text-ink">
-                        {entry.title}
-                      </span>
-                      {entry.unmatched && (
-                        <span className="rounded-[4px] bg-accent-soft px-1.5 py-[1px] text-[10.5px] text-accent">
-                          {t.tocUnmatchedBadge}
-                        </span>
-                      )}
-                    </div>
-                    <textarea
-                      aria-label={entry.title}
-                      value={entry.overview}
-                      readOnly={readOnly}
-                      rows={Math.max(2, entry.overview.split("\n").length)}
-                      placeholder={t.tocOverviewPlaceholder}
-                      onCompositionStart={() => setComposing(true)}
-                      onCompositionEnd={() => setComposing(false)}
-                      onChange={(e) => handleTocOverviewChange(idx, e.target.value)}
-                      className="selectable w-full resize-y rounded-[6px] border border-line/80 bg-bg px-3 py-2 font-[family-name:var(--font-body-serif)] text-[14.5px] leading-[1.75] text-ink placeholder:text-ink-faint focus:border-accent"
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
+          <div
+            ref={hostRef}
+            className={`zembla-prose ${paragraphIndent ? "zembla-indent" : ""} ${
+              editorReady ? "opacity-100" : "h-0 overflow-hidden opacity-0"
+            }`}
+          />
 
-            {split.afterToc.trim().length > 0 && (
-              <div className="mt-4 border-t border-line/70 pt-3">
-                <pre className="selectable m-0 font-[family-name:var(--font-body-serif)] text-[14px] leading-[1.75] whitespace-pre-wrap text-ink-soft">
-                  {split.afterToc.trim()}
-                </pre>
+          {split.hasToc && (
+            <section
+              aria-label={t.tocProtectedHeading}
+              data-testid="outline-toc-protected"
+              className="mt-8 rounded-[8px] border border-line/90 bg-panel/65 px-5 py-4"
+            >
+              <div className="flex items-baseline justify-between gap-2 border-b border-line/70 pb-2">
+                <h3 className="font-[family-name:var(--font-serif)] text-[13.5px] font-semibold text-ink">
+                  {t.tocProtectedHeading}
+                </h3>
+                <span className="text-[11px] text-ink-faint">{t.tocProtectedHint}</span>
               </div>
-            )}
-          </section>
-        )}
+
+              {tocEntries.length === 0 ? (
+                <p className="mt-3 text-[12.5px] text-ink-faint">{t.tocEmpty}</p>
+              ) : (
+                <ul className="m-0 mt-3 list-none space-y-4 p-0">
+                  {tocEntries.map((entry, idx) => (
+                    <li key={`${idx}-${entry.rawTitle}`} className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-[family-name:var(--font-serif)] text-[14.5px] font-semibold text-ink">
+                          {entry.title}
+                        </span>
+                        {entry.unmatched && (
+                          <span className="rounded-[4px] bg-accent-soft px-1.5 py-[1px] text-[10.5px] text-accent">
+                            {t.tocUnmatchedBadge}
+                          </span>
+                        )}
+                      </div>
+                      <textarea
+                        aria-label={entry.title}
+                        value={entry.overview}
+                        readOnly={readOnly}
+                        rows={Math.max(2, entry.overview.split("\n").length)}
+                        placeholder={t.tocOverviewPlaceholder}
+                        onCompositionStart={() => setComposing(true)}
+                        onCompositionEnd={() => setComposing(false)}
+                        onChange={(e) => handleTocOverviewChange(idx, e.target.value)}
+                        className="selectable w-full resize-y rounded-[6px] border border-line/80 bg-bg px-3 py-2 font-[family-name:var(--font-body-serif)] text-[14.5px] leading-[1.75] text-ink placeholder:text-ink-faint focus:border-accent"
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {split.afterToc.trim().length > 0 && (
+                <div className="mt-4 border-t border-line/70 pt-3">
+                  <pre className="selectable m-0 font-[family-name:var(--font-body-serif)] text-[14px] leading-[1.75] whitespace-pre-wrap text-ink-soft">
+                    {split.afterToc.trim()}
+                  </pre>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -26,6 +26,7 @@ zembla-llm-proxy = { path = "crates/llm-proxy" }
 # 字符规范化
 unicode-normalization = "0.1.26"
 caseless = "0.2.2"
+unicode-general-category = "1.1.0"
 
 # 序列化
 serde = { version = "1.0.229", features = ["derive"] }

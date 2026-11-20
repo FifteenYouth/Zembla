@@ -336,4 +336,72 @@
       transition-duration: 0.01ms !important;
     }
   }
+
+  /* 编辑模式查找高亮（T3.4） */
+  .zembla-prose .zembla-search-match {
+    background: rgba(196, 120, 74, 0.2);
+    border-radius: 2px;
+  }
+
+  .zembla-prose .zembla-search-match-active {
+    background: rgba(156, 74, 43, 0.38);
+    color: var(--color-ink);
+    border-radius: 2px;
+  }
+
+  /* 源码模式 CodeMirror 查找替换面板暖纸质感（T3.4） */
+  .cm-editor .cm-panel.cm-search {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    background: var(--color-panel);
+    border-bottom: 1px solid var(--color-line);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    color: var(--color-ink);
+  }
+
+  .cm-editor .cm-panel.cm-search input,
+  .cm-editor .cm-panel.cm-search button {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-line);
+    background: var(--color-bg);
+    color: var(--color-ink);
+    padding: 3px 8px;
+  }
+
+  .cm-editor .cm-panel.cm-search button {
+    background-image: none;
+    cursor: pointer;
+  }
+
+  .cm-editor .cm-panel.cm-search button:hover {
+    background: var(--color-bg-muted);
+  }
+
+  .cm-editor .cm-panel.cm-search input:focus {
+    outline: none;
+    border-color: var(--color-accent);
+  }
+
+  .cm-editor .cm-panel.cm-search label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--color-ink-soft);
+    font-size: 11.5px;
+  }
+
+  .cm-editor .cm-searchMatch {
+    background-color: rgba(196, 120, 74, 0.2);
+    border-radius: 2px;
+  }
+
+  .cm-editor .cm-searchMatch.cm-searchMatch-selected {
+    background-color: rgba(156, 74, 43, 0.38);
+  }
 }

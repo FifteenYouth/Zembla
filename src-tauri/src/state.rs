@@ -1,9 +1,9 @@
-//! 应用状态。
+//! 运行时共享状态。
 //!
-//! 见 `docs/plan/02-架构与工程约定.md` 第 4 节。第一版一个应用实例只开一个
+//! 阶段 0 先保留类型骨架，避免后面改命令签名。第一版保持单窗口、一个
 //! 窗口、一个作品。
 
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 
 /// 全局设置（阶段 5 起填充字段）。
 #[derive(Debug, Default)]
@@ -22,18 +22,17 @@ pub struct AppState {
 }
 
 /// 已打开的作品。
-///
-/// 字段在阶段 1（作品文件夹）逐个填上；现在先占位，避免之后改签名。
 #[derive(Debug)]
 pub struct OpenWork {
     /// 作品根目录的绝对路径。
     pub root: std::path::PathBuf,
 }
 
-/// 阶段 1 的作品会话及最近作品存储实例。
-#[derive(Debug, Default)]
+/// 作品会话、最近作品存储、文件监听及窗口关闭放行标志。
+#[derive(Default)]
 pub struct WorkServices {
-    pub manager: std::sync::Arc<std::sync::Mutex<zembla_storage::work_manager::WorkManager>>,
-    pub settings: std::sync::OnceLock<std::sync::Arc<zembla_storage::recent::SettingsStore>>,
+    pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
+    pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
+    pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,
     pub allow_close: std::sync::atomic::AtomicBool,
 }

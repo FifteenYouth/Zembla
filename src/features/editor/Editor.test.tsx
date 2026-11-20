@@ -11,6 +11,7 @@ const ipcMocks = vi.hoisted(() => ({
   saveFile: vi.fn(),
   createManuscriptFile: vi.fn(),
   convertFileToUtf8: vi.fn(),
+  resolveFileConflict: vi.fn(),
   confirmAppClose: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ vi.mock("../../ipc/client", async (importOriginal) => {
     saveFile: ipcMocks.saveFile,
     createManuscriptFile: ipcMocks.createManuscriptFile,
     convertFileToUtf8: ipcMocks.convertFileToUtf8,
+    resolveFileConflict: ipcMocks.resolveFileConflict,
     confirmAppClose: ipcMocks.confirmAppClose,
   };
 });
@@ -29,6 +31,7 @@ vi.mock("../../ipc/client", async (importOriginal) => {
 import { syntaxTree } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
+import { StatusBar } from "../../app/StatusBar";
 import { EditorPane } from "./EditorPane";
 import { computeWikilinkRanges } from "./wikilink-decorations";
 import { frontmatterExtension, wikilinkExtension, zemblaSourceHighlight } from "./markdown-source";
@@ -153,29 +156,17 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
     );
   });
 
-  it("displays conflict banner on CONFLICT and supports reloading disk version", async () => {
-    ipcMocks.openFile
-      .mockResolvedValueOnce({
-        file_id: "f1",
-        path: "正文/01-雨夜.md",
-        content: "旧版本",
-        base_hash: "hash-1",
-        encoding: "UTF-8",
-        has_bom: false,
-        line_ending: "lf",
-        read_only: false,
-      })
-      .mockResolvedValueOnce({
-        file_id: "f1",
-        path: "正文/01-雨夜.md",
-        content: "磁盘最新版本",
-        base_hash: "hash-disk",
-        encoding: "UTF-8",
-        has_bom: false,
-        line_ending: "lf",
-        read_only: false,
-      });
-
+  it("displays 3-option conflict dialog on CONFLICT and resolves keep_both / keep_editor / use_disk (T3.5)", async () => {
+    ipcMocks.openFile.mockResolvedValue({
+      file_id: "f1",
+      path: "正文/01-雨夜.md",
+      content: "旧版本",
+      base_hash: "hash-1",
+      encoding: "UTF-8",
+      has_bom: false,
+      line_ending: "lf",
+      read_only: false,
+    });
     ipcMocks.saveFile.mockRejectedValue(
       new AppErrorException({
         code: "CONFLICT",
@@ -183,6 +174,20 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
         detail: null,
       }),
     );
+    ipcMocks.resolveFileConflict.mockResolvedValue({
+      file: {
+        file_id: "f1",
+        path: "正文/01-雨夜.md",
+        content: "本地编辑",
+        base_hash: "hash-both",
+        encoding: "UTF-8",
+        has_bom: false,
+        line_ending: "lf",
+        read_only: false,
+      },
+      saved_copy_path: "正文/01-雨夜.外部修改.md",
+      saved_at: "2026-11-20T11:30:00Z",
+    });
 
     await act(async () => {
       root.render(<EditorPane />);
@@ -195,18 +200,93 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
       await useEditorStore.getState().saveCurrent("manual");
     });
 
-    expect(container.textContent).toContain("文件在磁盘上已被外部修改");
+    const dialog = container.querySelector('[data-testid="external-conflict-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("保留编辑器内容");
+    expect(dialog?.textContent).toContain("采用磁盘内容");
+    expect(dialog?.textContent).toContain("两边都保留");
 
-    const reloadBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("加载磁盘版本"),
+    const keepBothBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find((b) =>
+      b.textContent?.includes("两边都保留"),
     );
     await act(async () => {
-      reloadBtn?.click();
+      keepBothBtn?.click();
       await Promise.resolve();
     });
 
-    expect(useEditorStore.getState().baseHash).toBe("hash-disk");
-    expect(container.querySelector(".cm-content")?.textContent).toContain("磁盘最新版本");
+    expect(ipcMocks.resolveFileConflict).toHaveBeenCalledWith(
+      "正文/01-雨夜.md",
+      "本地编辑",
+      "keep_both",
+    );
+    expect(useEditorStore.getState().baseHash).toBe("hash-both");
+    expect(container.querySelector('[data-testid="external-change-notice"]')?.textContent).toContain(
+      "正文/01-雨夜.外部修改.md",
+    );
+  });
+
+  it("auto-reloads clean file on external modification and skips reload when hash is unchanged (T3.5)", async () => {
+    ipcMocks.openFile
+      .mockResolvedValueOnce({
+        file_id: "f1",
+        path: "正文/01-雨夜.md",
+        content: "原始文本",
+        base_hash: "hash-same",
+        encoding: "UTF-8",
+        has_bom: false,
+        line_ending: "lf",
+        read_only: false,
+      })
+      .mockResolvedValueOnce({
+        file_id: "f1",
+        path: "正文/01-雨夜.md",
+        content: "原始文本",
+        base_hash: "hash-same",
+        encoding: "UTF-8",
+        has_bom: false,
+        line_ending: "lf",
+        read_only: false,
+      })
+      .mockResolvedValueOnce({
+        file_id: "f1",
+        path: "正文/01-雨夜.md",
+        content: "外部更新后的文本",
+        base_hash: "hash-external",
+        encoding: "UTF-8",
+        has_bom: false,
+        line_ending: "lf",
+        read_only: false,
+      });
+
+    await act(async () => {
+      root.render(<EditorPane />);
+      await useEditorStore.getState().openTargetFile("正文/01-雨夜.md");
+    });
+
+    const seqBefore = useEditorStore.getState().loadSeq;
+    // 哈希未变（如系统触碰元数据）：绝不重载编辑器，避免光标跳动。
+    await act(async () => {
+      await useEditorStore.getState().handleExternalFileChanged("正文/01-雨夜.md", "modified");
+    });
+    expect(useEditorStore.getState().loadSeq).toBe(seqBefore);
+    expect(container.querySelector('[data-testid="external-change-notice"]')).toBeNull();
+
+    // 哈希确实变化且编辑器无未保存改动：自动重载并显示提示。
+    await act(async () => {
+      await useEditorStore.getState().handleExternalFileChanged("正文/01-雨夜.md", "modified");
+    });
+    expect(useEditorStore.getState().baseHash).toBe("hash-external");
+    expect(container.querySelector(".cm-content")?.textContent).toContain("外部更新后的文本");
+    expect(container.querySelector('[data-testid="external-change-notice"]')?.textContent).toContain(
+      "已自动重新加载",
+    );
+
+    // 若编辑器有未保存修改时再次收到外部事件：弹出三选项冲突框，不覆盖内存内容。
+    await act(async () => {
+      useEditorStore.getState().markDirtyFromEditor();
+      await useEditorStore.getState().handleExternalFileChanged("正文/01-雨夜.md", "modified");
+    });
+    expect(container.querySelector('[data-testid="external-conflict-dialog"]')).not.toBeNull();
   });
 
   it("shows read-only encoding banner for non-UTF-8 files and converts on click", async () => {
@@ -622,5 +702,111 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
       await useEditorStore.getState().saveCurrent("manual");
     });
     expect(ipcMocks.saveFile).toHaveBeenCalledWith("正文/01-抵达.md", prose, "hash-wiki-1", "manual");
+  });
+
+  it("computes debounced word count on StatusBar and skips counting during IME composition (T3.4)", async () => {
+    ipcMocks.openFile.mockResolvedValue({
+      file_id: "f-wc",
+      path: "正文/01-抵达.md",
+      content: "---\nstatus: done\n---\n\n# 抵达\n\n雨夜，林晚走进旧书店。",
+      base_hash: "hash-wc-1",
+      encoding: "UTF-8",
+      has_bom: false,
+      line_ending: "lf",
+      read_only: false,
+    });
+
+    await act(async () => {
+      root.render(
+        <>
+          <EditorPane />
+          <StatusBar workTitle="雨城" selectedPath="正文/01-抵达.md" />
+        </>,
+      );
+      await useEditorStore.getState().openTargetFile("正文/01-抵达.md");
+      await Promise.resolve();
+    });
+
+    // 抵达(2) + 雨夜林晚走进旧书店(9) = 11 字，含标点 13
+    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
+      "11 字 · 含标点 13",
+    );
+
+    // 组合输入期间改动不刷新字数；compositionend 后 300ms 刷新。
+    registerEditorContentGetter(() => "# 抵达\n\n雨夜，林晚走进旧书店，看见周伯。");
+    await act(async () => {
+      useEditorStore.getState().setComposing(true);
+      useEditorStore.getState().markDirtyFromEditor();
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
+      "11 字 · 含标点 13",
+    );
+
+    await act(async () => {
+      useEditorStore.getState().setComposing(false);
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
+      "15 字 · 含标点 18",
+    );
+  });
+
+  it("supports FindBar highlighting, navigation, and switching to Source Replace in Edit Mode (T3.4)", async () => {
+    vi.useRealTimers();
+    ipcMocks.openFile.mockResolvedValue({
+      file_id: "f-find",
+      path: "正文/02-旧书店.md",
+      content: "# 旧书店\n\n林晚推开门。灯下的林晚放下雨伞。",
+      base_hash: "hash-find-1",
+      encoding: "UTF-8",
+      has_bom: false,
+      line_ending: "lf",
+      read_only: false,
+    });
+
+    useEditorStore.setState({ editorMode: "edit" });
+    await act(async () => {
+      root.render(<EditorPane />);
+      await useEditorStore.getState().openTargetFile("正文/02-旧书店.md");
+      await new Promise((r) => setTimeout(r, 80));
+    });
+
+    await act(async () => {
+      useEditorStore.getState().openFindBar(false);
+      await Promise.resolve();
+    });
+
+    const findBar = container.querySelector('[data-testid="edit-find-bar"]');
+    expect(findBar).not.toBeNull();
+    const input = findBar?.querySelector<HTMLInputElement>("input");
+    expect(input).not.toBeNull();
+
+    await act(async () => {
+      if (input) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "林晚",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(container.querySelector('[data-testid="find-match-count"]')?.textContent).toBe("1 / 2");
+    expect(container.querySelectorAll(".zembla-search-match-active")).toHaveLength(1);
+    expect(container.querySelectorAll(".zembla-search-match")).toHaveLength(1);
+
+    // 点「替换」切到源码模式并自动打开 CodeMirror 查找替换面板。
+    const replaceBtn = Array.from(findBar?.querySelectorAll("button") ?? []).find((b) =>
+      b.textContent?.includes("替换"),
+    );
+    await act(async () => {
+      replaceBtn?.click();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    expect(useEditorStore.getState().editorMode).toBe("source");
+    expect(container.querySelector(".cm-panel.cm-search")).not.toBeNull();
   });
 });

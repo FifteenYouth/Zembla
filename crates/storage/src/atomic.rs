@@ -74,6 +74,7 @@ where
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let _self_write_guard = crate::watcher::global_self_write_registry().register(path);
     let (mut temp, file) = create_temp(parent, name)?;
     let mut file = file;
     file.write_all(bytes)?;

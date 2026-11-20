@@ -4,7 +4,9 @@ import {
   commands,
   type AffectedLinkFileInfo,
   type AppError,
+  type ConflictResolutionChoice,
   type ErrorCode,
+  type FileConflictResolveResult_Serialize,
   type FileLineEnding,
   type FileOpenResult_Serialize,
   type FileSaveResult,
@@ -32,6 +34,12 @@ const fileOpenResultSchema = z.object({
   has_bom: z.boolean(),
   line_ending: z.enum(["lf", "crlf"]),
   read_only: z.boolean(),
+});
+
+const fileConflictResolveResultSchema = z.object({
+  file: fileOpenResultSchema,
+  saved_copy_path: z.string().nullable(),
+  saved_at: z.string(),
 });
 
 const fileSaveResultSchema = z.object({
@@ -138,6 +146,15 @@ export const convertFileToUtf8 = async (path: string): Promise<FileOpenResult_Se
   return fileOpenResultSchema.parse(raw);
 };
 
+export const resolveFileConflict = async (
+  path: string,
+  content: string,
+  resolution: ConflictResolutionChoice,
+): Promise<FileConflictResolveResult_Serialize> => {
+  const raw = await call(() => commands.fileResolveConflict(path, content, resolution));
+  return fileConflictResolveResultSchema.parse(raw);
+};
+
 export const confirmAppClose = () => call(() => commands.appConfirmClose());
 
 export type WorkTree = WorkTreeInfo_Serialize;
@@ -151,8 +168,10 @@ export type LevelDef = LevelDefInfo;
 export type InsertLevelPreview = InsertLevelPreviewInfo_Serialize;
 export type RemoveLevelPreview = RemoveLevelPreviewInfo_Serialize;
 export type FileOpenResult = FileOpenResult_Serialize;
+export type FileConflictResolveResult = FileConflictResolveResult_Serialize;
 export type {
   AppError,
+  ConflictResolutionChoice,
   ErrorCode,
   FileLineEnding,
   FileSaveResult,

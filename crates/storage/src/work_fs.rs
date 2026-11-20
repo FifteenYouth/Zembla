@@ -214,6 +214,8 @@ impl WorkRoot {
             Err(e) => return Err(e.into()),
             Ok(_) => return Err(Error::AlreadyExists),
         }
+        let _from_guard = crate::watcher::global_self_write_registry().register(&from_target);
+        let _to_guard = crate::watcher::global_self_write_registry().register(&to_target);
         rename_with_retry(&from_target, &to_target)?;
         if let Err(err) = crate::atomic::sync_parent(&to_chain.path) {
             tracing::warn!(error = %err, path = %to, "重命名后同步目标父目录失败");
@@ -240,6 +242,7 @@ impl WorkRoot {
                 }
             }
         }
+        let _trash_guard = crate::watcher::global_self_write_registry().register(&target);
         trash::delete(&target).map_err(|err| Error::Io(io::Error::other(err.to_string())))?;
         Ok(())
     }

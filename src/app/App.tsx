@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { IndentIncrease, PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
+import { z } from "zod";
 import { TitleBar } from "./TitleBar";
 import { StatusBar } from "./StatusBar";
 import { Welcome } from "../features/welcome/Welcome";
@@ -20,6 +21,16 @@ import type { OutlineTreeNode } from "../ipc/client";
 const tw = zhCN.workspace;
 const tt = zhCN.tree;
 const te = zhCN.editor;
+
+const fsChangedPayloadSchema = z.object({
+  path: z.string(),
+  kind: z.enum(["created", "modified", "removed"]),
+});
+
+const fsRenamedPayloadSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+});
 
 function findOutlineNodeById(node: OutlineTreeNode, id: string): OutlineTreeNode | null {
   if (node.id === id) return node;
@@ -57,11 +68,14 @@ export function App() {
   const setEditorMode = useEditorStore((s) => s.setEditorMode);
   const toggleEditorMode = useEditorStore((s) => s.toggleEditorMode);
   const toggleParagraphIndent = useEditorStore((s) => s.toggleParagraphIndent);
+  const openFindBar = useEditorStore((s) => s.openFindBar);
   const openTargetFile = useEditorStore((s) => s.openTargetFile);
   const createAndOpenManuscript = useEditorStore((s) => s.createAndOpenManuscript);
   const saveCurrent = useEditorStore((s) => s.saveCurrent);
   const flushBeforeSwitchOrClose = useEditorStore((s) => s.flushBeforeSwitchOrClose);
   const clearEditor = useEditorStore((s) => s.clearEditor);
+  const handleExternalFileChanged = useEditorStore((s) => s.handleExternalFileChanged);
+  const handleExternalFileRenamed = useEditorStore((s) => s.handleExternalFileRenamed);
   const handleCloseRequested = useEditorStore((s) => s.handleCloseRequested);
   const cancelClosePrompt = useEditorStore((s) => s.cancelClosePrompt);
   const forceCloseWindow = useEditorStore((s) => s.forceCloseWindow);
@@ -91,6 +105,44 @@ export function App() {
 
   useEffect(() => {
     if (!work) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+    try {
+      void Promise.all([
+        listen("fs:changed", (event) => {
+          const parsed = fsChangedPayloadSchema.safeParse(event.payload);
+          if (!parsed.success) return;
+          void handleExternalFileChanged(parsed.data.path, parsed.data.kind);
+          void loadTree({ preserveSelection: true });
+        }),
+        listen("fs:renamed", (event) => {
+          const parsed = fsRenamedPayloadSchema.safeParse(event.payload);
+          if (!parsed.success) return;
+          handleExternalFileRenamed(parsed.data.from, parsed.data.to);
+          void loadTree({ preserveSelection: true });
+        }),
+      ])
+        .then((fns) => {
+          if (active) {
+            unlisteners.push(...fns);
+          } else {
+            fns.forEach((fn) => fn());
+          }
+        })
+        .catch(() => {
+          // 非 Tauri 环境忽略。
+        });
+    } catch {
+      // 非 Tauri 环境忽略。
+    }
+    return () => {
+      active = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [work, handleExternalFileChanged, handleExternalFileRenamed, loadTree]);
+
+  useEffect(() => {
+    if (!work) return;
     function onKeyDown(event: KeyboardEvent) {
       // 中文输入法组合期间绝不触发快捷键或保存，见 05 第 3 节。
       if (event.isComposing || event.keyCode === 229) return;
@@ -100,6 +152,12 @@ export function App() {
       } else if ((event.ctrlKey || event.metaKey) && event.key === "/") {
         event.preventDefault();
         toggleEditorMode();
+      } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        openFindBar(false);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "h") {
+        event.preventDefault();
+        openFindBar(true);
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void saveCurrent("manual");
@@ -107,7 +165,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [work, toggleSidebar, toggleEditorMode, saveCurrent]);
+  }, [work, toggleSidebar, toggleEditorMode, openFindBar, saveCurrent]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;

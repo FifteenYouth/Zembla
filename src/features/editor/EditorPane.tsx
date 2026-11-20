@@ -7,7 +7,7 @@ import { isMarkdownPath, useEditorStore } from "./store";
 const t = zhCN.editor;
 
 /**
- * 编辑器主容器：统一承载编码/冲突横幅、共享文档属性条，
+ * 编辑器主容器：统一承载编码/外部修改提示、共享文档属性条、三选项冲突对话框，
  * 并按当前模式互斥挂载 EditEditor（Milkdown）或 SourceEditor（CodeMirror 6）。
  */
 export function EditorPane() {
@@ -23,13 +23,15 @@ export function EditorPane() {
   const converting = useEditorStore((s) => s.converting);
   const error = useEditorStore((s) => s.error);
   const conflictMessage = useEditorStore((s) => s.conflictMessage);
+  const resolvingConflict = useEditorStore((s) => s.resolvingConflict);
+  const externalNotice = useEditorStore((s) => s.externalNotice);
   const editorMode = useEditorStore((s) => s.editorMode);
   const paragraphIndent = useEditorStore((s) => s.paragraphIndent);
 
   const updateStatusField = useEditorStore((s) => s.updateStatusField);
   const convertCurrentToUtf8 = useEditorStore((s) => s.convertCurrentToUtf8);
-  const reloadCurrentFile = useEditorStore((s) => s.reloadCurrentFile);
-  const dismissConflict = useEditorStore((s) => s.dismissConflict);
+  const resolveConflict = useEditorStore((s) => s.resolveConflict);
+  const dismissExternalNotice = useEditorStore((s) => s.dismissExternalNotice);
 
   const isReadOnly = fileReadOnly || workReadOnly || initialContent === null;
   const hasPropertiesHeader = Boolean(frontmatter && frontmatter.status !== "none");
@@ -71,30 +73,20 @@ export function EditorPane() {
         </div>
       )}
 
-      {conflictMessage && (
+      {externalNotice && (
         <div
-          role="alert"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-accent-soft px-6 py-2 text-[12.5px] text-ink"
+          role="status"
+          data-testid="external-change-notice"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-panel px-6 py-1.5 text-[12px] text-ink-soft"
         >
-          <span>
-            {t.conflictTitle}：{conflictMessage}
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={dismissConflict}
-              className="h-7 rounded-sm border border-line bg-bg px-2.5 text-[12px] text-ink hover:bg-bg-muted"
-            >
-              {t.conflictDismiss}
-            </button>
-            <button
-              type="button"
-              onClick={() => void reloadCurrentFile()}
-              className="h-7 rounded-sm bg-accent px-3 text-[12px] font-medium text-white hover:opacity-90"
-            >
-              {t.conflictReload}
-            </button>
-          </div>
+          <span className="truncate">{externalNotice}</span>
+          <button
+            type="button"
+            onClick={dismissExternalNotice}
+            className="shrink-0 rounded-sm px-2 py-0.5 text-[11.5px] text-ink hover:bg-bg-muted"
+          >
+            {t.dismissNotice}
+          </button>
         </div>
       )}
 
@@ -133,6 +125,64 @@ export function EditorPane() {
         />
       ) : (
         <SourceEditor hasPropertiesHeader={hasPropertiesHeader} />
+      )}
+
+      {conflictMessage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="external-conflict-dialog-title"
+          data-testid="external-conflict-dialog"
+        >
+          <div className="w-full max-w-[480px] rounded-[10px] border border-line bg-bg p-6 text-left shadow-pop">
+            <h2 id="external-conflict-dialog-title" className="text-[15px] font-semibold text-ink">
+              {t.conflictTitle}
+            </h2>
+            <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{t.conflictDesc}</p>
+            {activePath && (
+              <p className="mt-2 truncate rounded-sm bg-bg-subtle px-2.5 py-1.5 font-[family-name:var(--font-mono)] text-[11.5px] text-ink-soft">
+                {activePath}
+              </p>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={resolvingConflict || workReadOnly}
+                onClick={() => void resolveConflict("keep_both")}
+                className="flex items-center justify-between rounded-sm bg-accent px-3.5 py-2.5 text-left text-[12.5px] text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <span className="font-medium">{t.conflictKeepBoth}</span>
+                <span className="text-[11px] text-white/85">{t.conflictKeepBothHint}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={resolvingConflict || workReadOnly}
+                onClick={() => void resolveConflict("keep_editor")}
+                className="flex items-center justify-between rounded-sm border border-line bg-bg px-3.5 py-2.5 text-left text-[12.5px] text-ink hover:bg-bg-muted disabled:opacity-50"
+              >
+                <span className="font-medium">{t.conflictKeepEditor}</span>
+                <span className="text-[11px] text-ink-faint">{t.conflictKeepEditorHint}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={resolvingConflict}
+                onClick={() => void resolveConflict("use_disk")}
+                className="flex items-center justify-between rounded-sm border border-line bg-bg px-3.5 py-2.5 text-left text-[12.5px] text-ink hover:bg-bg-muted disabled:opacity-50"
+              >
+                <span className="font-medium">{t.conflictUseDisk}</span>
+                <span className="text-[11px] text-ink-faint">{t.conflictUseDiskHint}</span>
+              </button>
+            </div>
+
+            {resolvingConflict && (
+              <p className="mt-3 text-[12px] text-ink-faint">{t.conflictResolving}</p>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

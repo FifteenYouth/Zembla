@@ -227,6 +227,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::file::file_save,
             commands::file::file_create_manuscript,
             commands::file::file_convert_to_utf8,
+            commands::file::file_resolve_conflict,
             commands::file::app_confirm_close
         ])
         .events(tauri_specta::collect_events![])

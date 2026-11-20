@@ -53,7 +53,8 @@ pub async fn work_create(
 
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+use zembla_storage::watcher::{FsChangeKind, FsWatchEvent, WorkWatcher};
 use zembla_storage::{recent::SettingsStore, work_access::AccessError, work_manager::OpenedWork};
 
 #[derive(Debug, Serialize, Type)]
@@ -126,6 +127,62 @@ fn checked_path(path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct FsChangedPayload {
+    path: String,
+    kind: FsChangeKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FsRenamedPayload {
+    from: String,
+    to: String,
+}
+
+fn stop_work_watcher(services: &crate::state::WorkServices) {
+    if let Ok(mut guard) = services.watcher.lock() {
+        *guard = None;
+    }
+}
+
+fn restart_work_watcher(app: &tauri::AppHandle, services: &crate::state::WorkServices) {
+    stop_work_watcher(services);
+    let active_ctx = services.manager.lock().ok().and_then(|mgr| {
+        let session = mgr.active()?;
+        let root = mgr.active_path()?.clone();
+        Some((root, Arc::clone(session.db()), session.manifest().clone()))
+    });
+    let Some((root_path, db, manifest)) = active_ctx else {
+        return;
+    };
+
+    let app_handle = app.clone();
+    let manifest_arc = Arc::new(std::sync::Mutex::new(manifest));
+    match WorkWatcher::start(root_path, db, manifest_arc, move |events| {
+        for ev in events {
+            match ev {
+                FsWatchEvent::Changed { path, kind } => {
+                    let _ =
+                        app_handle.emit(crate::events::FS_CHANGED, FsChangedPayload { path, kind });
+                }
+                FsWatchEvent::Renamed { from, to } => {
+                    let _ =
+                        app_handle.emit(crate::events::FS_RENAMED, FsRenamedPayload { from, to });
+                }
+            }
+        }
+    }) {
+        Ok(watcher) => {
+            if let Ok(mut guard) = services.watcher.lock() {
+                *guard = Some(watcher);
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "启动作品文件监听失败");
+        }
+    }
+}
+
 /// 打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。
 #[tauri::command]
 #[specta::specta]
@@ -137,7 +194,7 @@ pub async fn work_open(
     checked_path(&path)?;
     let store = settings(&app, &services)?;
     let manager = Arc::clone(&services.manager);
-    tauri::async_runtime::spawn_blocking(move || {
+    let info = tauri::async_runtime::spawn_blocking(move || {
         let mut manager = manager
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
@@ -148,7 +205,10 @@ pub async fn work_open(
     .await
     .map_err(|e| {
         AppError::new(ErrorCode::Internal, "打开作品时发生错误。").with_detail(e.to_string())
-    })?
+    })??;
+
+    restart_work_watcher(&app, &services);
+    Ok(info)
 }
 
 /// 用户确认后把现有文件夹导入为作品，不改动原文件。
@@ -174,7 +234,7 @@ pub async fn work_import(
         .collect();
     let store = settings(&app, &services)?;
     let manager = Arc::clone(&services.manager);
-    tauri::async_runtime::spawn_blocking(move || {
+    let info = tauri::async_runtime::spawn_blocking(move || {
         let mut manager = manager
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
@@ -191,7 +251,10 @@ pub async fn work_import(
     .await
     .map_err(|e| {
         AppError::new(ErrorCode::Internal, "导入作品时发生错误。").with_detail(e.to_string())
-    })?
+    })??;
+
+    restart_work_watcher(&app, &services);
+    Ok(info)
 }
 
 /// 关闭作品，释放持有的文件锁。
@@ -200,6 +263,7 @@ pub async fn work_import(
 pub async fn work_close(
     services: tauri::State<'_, crate::state::WorkServices>,
 ) -> Result<(), AppError> {
+    stop_work_watcher(&services);
     services
         .manager
         .lock()

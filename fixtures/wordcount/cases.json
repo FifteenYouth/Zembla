@@ -1,0 +1,50 @@
+[
+  {
+    "name": "empty_and_whitespace",
+    "input": "   \t\n　\r\n  ",
+    "chars": 0,
+    "chars_with_punct": 0
+  },
+  {
+    "name": "chinese_prose_with_punctuation",
+    "input": "雨夜，林晚走进旧书店；门铃响了一声：“回来了？”",
+    "chars": 18,
+    "chars_with_punct": 24
+  },
+  {
+    "name": "english_and_numbers",
+    "input": "Hello, world! Chapter 12: rain-drop.",
+    "chars": 27,
+    "chars_with_punct": 32
+  },
+  {
+    "name": "emoji_unicode_scalars",
+    "input": "微火🔥与雨夜🌧️，一起写作😀！",
+    "chars": 13,
+    "chars_with_punct": 15
+  },
+  {
+    "name": "frontmatter_excluded",
+    "input": "---\nstatus: revising\npov: \"[[林晚]]\"\ncharacters: [\"[[林晚]]\", \"[[陈溯]]\"]\n---\n\n# 雨夜\n\n雨一直下。",
+    "chars": 6,
+    "chars_with_punct": 7
+  },
+  {
+    "name": "markdown_marks_wikilinks_and_images",
+    "input": "# 第一章 抵达\n\n> *斜体*、**加粗**、_下划线_、~~删除线~~ 与 `行内代码`。\n\n- 见[[林晚]]、[[人物/阿青]]、[[旧书店|旧铺子]]与[[雨夜#二]]。\n- 外部链接：[官网](https://example.com \"标题\")\n- 插图：![雨城街景](../资料/图片/street.png)\n\n---\n\n<!-- zembla:toc -->\n### 子节\n<!-- /zembla:toc -->",
+    "chars": 41,
+    "chars_with_punct": 50
+  },
+  {
+    "name": "fenced_code_and_table",
+    "input": "```rust\nlet a = 1;\n```\n\n| 人物 | 身份 |\n| --- | :---: |\n| [[林晚]] | 记者 |",
+    "chars": 14,
+    "chars_with_punct": 15
+  },
+  {
+    "name": "invalid_frontmatter_counted_as_body",
+    "input": "---\ntitle: [broken\n---\n\n正文。",
+    "chars": 13,
+    "chars_with_punct": 16
+  }
+]

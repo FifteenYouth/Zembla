@@ -21,6 +21,7 @@ pub mod path_inspection;
 pub mod recent;
 pub mod snapshots;
 pub mod tree;
+pub mod watcher;
 pub mod work;
 pub mod work_session;
 

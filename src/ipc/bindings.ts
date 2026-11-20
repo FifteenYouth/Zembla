@@ -56,6 +56,8 @@ export const commands = {
 	fileCreateManuscript: (outlinePath: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_manuscript", { outlinePath }, options),
 	/**  用户确认后将非 UTF-8 编码文件转为 UTF-8（转换前先保存原始字节快照）。 */
 	fileConvertToUtf8: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_convert_to_utf8", { path }, options),
+	/**  解决外部修改冲突（保留编辑器内容 / 采用磁盘内容 / 两边都保留）。 */
+	fileResolveConflict: (path: string, content: string, resolution: ConflictResolutionChoice, options?: InvokeOptions) => __TAURI_INVOKE<FileConflictResolveResult_Serialize>("file_resolve_conflict", { path, content, resolution }, options),
 	/**  前端完成关闭前保存（或用户确认放弃保存）后放行关闭主窗口。 */
 	appConfirmClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_confirm_close", undefined, options),
 };
@@ -88,6 +90,8 @@ export type AppError_Serialize = {
 	/**  技术细节，只进日志和「详情」折叠区。 */
 	detail: string | null,
 };
+
+export type ConflictResolutionChoice = "keep_editor" | "use_disk" | "keep_both";
 
 /**
  *  错误码。
@@ -127,6 +131,20 @@ export type ErrorCode =
 "CANCELLED" | 
 /**  内部错误。 */
 "INTERNAL";
+
+export type FileConflictResolveResult = FileConflictResolveResult_Serialize | FileConflictResolveResult_Deserialize;
+
+export type FileConflictResolveResult_Deserialize = {
+	file: FileOpenResult_Deserialize,
+	saved_copy_path?: string | null,
+	saved_at: string,
+};
+
+export type FileConflictResolveResult_Serialize = {
+	file: FileOpenResult_Serialize,
+	saved_copy_path: string | null,
+	saved_at: string,
+};
 
 export type FileLineEnding = "lf" | "crlf";
 
