@@ -24,11 +24,12 @@ impl NodeStatus {
     }
 }
 
-/// 从文件头部提取的轻量 frontmatter 摘要，用于构建文件树。
+/// 从文件头部提取的轻量 frontmatter 摘要，用于构建文件树与链接别名索引。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrontmatterSummary {
     pub title: Option<String>,
     pub status: Option<NodeStatus>,
+    pub aliases: Vec<String>,
 }
 
 /// 从 Markdown 文件头部安全提取 `title` 与 `status`。
@@ -80,7 +81,119 @@ pub fn extract_frontmatter_summary(head: &str) -> FrontmatterSummary {
         .and_then(|v| v.as_str())
         .and_then(NodeStatus::parse);
 
-    FrontmatterSummary { title, status }
+    let aliases = match mapping.get(yaml_serde::Value::String("aliases".into())) {
+        Some(yaml_serde::Value::Sequence(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        Some(yaml_serde::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_owned()]
+            }
+        }
+        _ => Vec::new(),
+    };
+
+    FrontmatterSummary {
+        title,
+        status,
+        aliases,
+    }
+}
+
+/// 若文档含有效 YAML frontmatter 且已有 `title`，或 `new_title` 经 Windows 文件名安全化后发生变化，
+/// 则更新/写入 `title` 字段并保持其余内容、BOM 与换行风格不变。
+pub fn update_frontmatter_title(input: &str, new_title: &str) -> Option<String> {
+    let needs_title_for_sanitization = crate::naming::to_file_stem(new_title) != new_title;
+    let (has_bom, body) = match input.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, input),
+    };
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = body
+        .split_terminator('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let has_trailing_newline = body.ends_with('\n');
+
+    let has_valid_fm = lines
+        .first()
+        .is_some_and(|l| l.trim_end_matches([' ', '\t']) == "---");
+    let close_idx = if has_valid_fm {
+        lines.iter().enumerate().skip(1).find_map(|(i, l)| {
+            let t = l.trim_end_matches([' ', '\t']);
+            (t == "---" || t == "...").then_some(i)
+        })
+    } else {
+        None
+    };
+
+    let escaped = new_title.replace('\\', "\\\\").replace('"', "\\\"");
+    let replacement_line = format!("title: \"{escaped}\"");
+
+    if let Some(close_idx) = close_idx {
+        let yaml = lines[1..close_idx].join("\n");
+        if let Ok(doc) = yaml_serde::from_str::<yaml_serde::Value>(&yaml)
+            && let Some(mapping) = doc.as_mapping()
+        {
+            let title_key = yaml_serde::Value::String("title".into());
+            let existing_title = mapping
+                .get(&title_key)
+                .and_then(|v| v.as_str())
+                .map(str::trim);
+            let mut new_lines: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
+
+            if let Some(cur) = existing_title {
+                if cur == new_title {
+                    return None;
+                }
+                let mut replaced = false;
+                for line in new_lines.iter_mut().take(close_idx).skip(1) {
+                    if let Some(after) = line.strip_prefix("title:")
+                        && (after.is_empty() || after.starts_with(' ') || after.starts_with('\t'))
+                    {
+                        *line = replacement_line.clone();
+                        replaced = true;
+                        break;
+                    }
+                }
+                if !replaced {
+                    new_lines.insert(close_idx, replacement_line);
+                }
+            } else if needs_title_for_sanitization {
+                new_lines.insert(close_idx, replacement_line);
+            } else {
+                return None;
+            }
+
+            let mut out = String::new();
+            if has_bom {
+                out.push('\u{feff}');
+            }
+            out.push_str(&new_lines.join(eol));
+            if has_trailing_newline {
+                out.push_str(eol);
+            }
+            return Some(out);
+        }
+    }
+
+    if !needs_title_for_sanitization {
+        return None;
+    }
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+    out.push_str(&format!("---{eol}{replacement_line}{eol}---{eol}{eol}"));
+    out.push_str(body);
+    Some(out)
 }
 
 /// 从去掉扩展名的文件名提取基础显示名与可选编号。

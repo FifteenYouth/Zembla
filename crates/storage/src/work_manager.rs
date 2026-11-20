@@ -91,6 +91,10 @@ impl WorkManager {
         self.active.as_ref()
     }
 
+    pub fn active_mut(&mut self) -> Option<&mut WorkSession> {
+        self.active.as_mut()
+    }
+
     pub fn active_path(&self) -> Option<&PathBuf> {
         self.active_path.as_ref()
     }

@@ -15,10 +15,13 @@ import type {
   WorkLevelInput,
 } from "../../ipc/bindings";
 
+import {
+  HIERARCHY_TEMPLATES,
+  type TemplateKey,
+} from "../preference/templates";
+
 const t = zhCN.welcome;
-const defaultLevels: WorkLevelInput[] = [
-  { key: "chapter", name: "章", numbering: "global", style: "chinese" },
-];
+const defaultImportLevels: WorkLevelInput[] = HIERARCHY_TEMPLATES.volume_chapter;
 type Pending = { kind: "import" | "create"; path: string };
 const button =
   "h-8 rounded-sm border border-line bg-bg px-3 text-[13px] text-ink hover:bg-bg-muted disabled:opacity-50";
@@ -48,6 +51,8 @@ export function Welcome({
   const [recent, setRecent] = useState<RecentWorkInfo[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [title, setTitle] = useState("");
+  const [creationType, setCreationType] = useState<"template" | "blank">("template");
+  const [selectedTemplate, setSelectedTemplate] = useState<TemplateKey>("volume_chapter");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -126,13 +131,11 @@ export function Welcome({
     let created = false;
     try {
       if (pending.kind === "import") {
-        opened(await importWork(pending.path, title.trim(), defaultLevels));
+        opened(await importWork(pending.path, title.trim(), defaultImportLevels));
       } else {
-        const path = await createWork(
-          pending.path,
-          title.trim(),
-          defaultLevels,
-        );
+        const levels =
+          creationType === "blank" ? [] : HIERARCHY_TEMPLATES[selectedTemplate];
+        const path = await createWork(pending.path, title.trim(), levels);
         created = true;
         opened(await openWork(path));
       }
@@ -276,6 +279,69 @@ export function Welcome({
               disabled={busy}
               className="mt-1 h-9 w-full rounded-sm border border-line bg-bg px-2 text-ink"
             />
+            {pending.kind === "create" && (
+              <div className="mt-4">
+                <span className="block text-ink-soft">{t.creationType}</span>
+                <div className="mt-1.5 flex gap-4 text-[13px]">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="creation-type"
+                      value="template"
+                      checked={creationType === "template"}
+                      onChange={() => setCreationType("template")}
+                      disabled={busy}
+                    />
+                    <span>{t.templateCreation}</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="creation-type"
+                      value="blank"
+                      checked={creationType === "blank"}
+                      onChange={() => setCreationType("blank")}
+                      disabled={busy}
+                    />
+                    <span>{t.blankCreation}</span>
+                  </label>
+                </div>
+                {creationType === "template" ? (
+                  <div className="mt-3">
+                    <label
+                      className="block text-xs text-ink-soft"
+                      htmlFor="template-select"
+                    >
+                      {t.templateLabel}
+                    </label>
+                    <select
+                      id="template-select"
+                      value={selectedTemplate}
+                      onChange={(e) =>
+                        setSelectedTemplate(e.target.value as TemplateKey)
+                      }
+                      disabled={busy}
+                      className="mt-1 h-8 w-full rounded-sm border border-line bg-bg px-2 text-[13px] text-ink"
+                    >
+                      <option value="volume_act_chapter">
+                        {t.templates.volume_act_chapter}
+                      </option>
+                      <option value="volume_chapter">
+                        {t.templates.volume_chapter}
+                      </option>
+                      <option value="part_act_chapter">
+                        {t.templates.part_act_chapter}
+                      </option>
+                      <option value="chapter_only">
+                        {t.templates.chapter_only}
+                      </option>
+                    </select>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-ink-faint">{t.blankHint}</p>
+                )}
+              </div>
+            )}
             {error && (
               <p role="alert" className="mt-2 text-danger">
                 {error}

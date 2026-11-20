@@ -32,6 +32,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     for entry in fs::read_dir(src).unwrap() {
         let entry = entry.unwrap();
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".zembla")
+        {
+            continue;
+        }
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {

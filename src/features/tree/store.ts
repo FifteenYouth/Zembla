@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import {
+  createTreeNode,
+  deleteTreeNode,
+  executeInsertLevel,
+  executeRemoveLevel,
   listWorkTree,
+  moveTreeNode,
+  renameTreeNode,
+  reorderTreeNodes,
+  updateHierarchyLevels,
+  type LevelDefInput,
   type OutlineTreeNode,
   type ResourceTreeNode,
   type TreeNodeStatus,
@@ -9,11 +18,11 @@ import {
 import { zhCN } from "../../i18n/zh-CN";
 
 export type SelectedTarget = "outline" | "manuscript" | "file";
-export type SidebarTab = "after" | "before" | "forge";
+export type SidebarTab = "after" | "before" | "clips" | "forge" | "preference";
 
-export const DEFAULT_SIDEBAR_WIDTH = 248;
+export const DEFAULT_SIDEBAR_WIDTH = 264;
 export const MIN_SIDEBAR_WIDTH = 200;
-export const MAX_SIDEBAR_WIDTH = 360;
+export const MAX_SIDEBAR_WIDTH = 380;
 
 export function clampSidebarWidth(width: number): number {
   return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
@@ -22,7 +31,9 @@ export function clampSidebarWidth(width: number): number {
 interface TreeState {
   tree: WorkTree | null;
   loading: boolean;
+  mutating: boolean;
   error: string;
+  notice: string;
   activeTab: SidebarTab;
   expandedIds: Record<string, boolean>;
   collapsedSections: Record<string, boolean>;
@@ -33,9 +44,10 @@ interface TreeState {
   selectedStatus: TreeNodeStatus | null;
   sidebarVisible: boolean;
   sidebarWidth: number;
-  loadTree: () => Promise<void>;
+  loadTree: (opts?: { preserveSelection?: boolean }) => Promise<void>;
   setTree: (tree: WorkTree) => void;
   clearTree: () => void;
+  clearNotice: () => void;
   setActiveTab: (tab: SidebarTab) => void;
   toggleExpand: (id: string) => void;
   setExpanded: (id: string, expanded: boolean) => void;
@@ -44,6 +56,18 @@ interface TreeState {
   selectResourceNode: (node: ResourceTreeNode) => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
+  createNode: (parentPath: string | null, group: string, displayName: string) => Promise<void>;
+  renameNode: (path: string, newDisplayName: string) => Promise<void>;
+  deleteNode: (path: string) => Promise<void>;
+  reorderNodes: (parentPath: string | null, orderedPaths: string[]) => Promise<void>;
+  moveNode: (path: string, targetParentPath: string | null) => Promise<void>;
+  updateLevels: (levels: LevelDefInput[]) => Promise<void>;
+  insertLevel: (
+    insertIndex: number,
+    newLevel: LevelDefInput,
+    defaultContainerName: string,
+  ) => Promise<void>;
+  removeLevel: (removeIndex: number) => Promise<void>;
 }
 
 function defaultExpandedForTree(tree: WorkTree): Record<string, boolean> {
@@ -72,10 +96,37 @@ function findFirstChapter(node: OutlineTreeNode): OutlineTreeNode | null {
   return null;
 }
 
-export const useTreeStore = create<TreeState>((set) => ({
+function findOutlineNodeByPath(node: OutlineTreeNode, path: string): OutlineTreeNode | null {
+  if (node.outline_path === path || node.manuscript_path === path) {
+    return node;
+  }
+  for (const child of node.children) {
+    const found = findOutlineNodeByPath(child, path);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findResourceNodeByPath(
+  nodes: readonly ResourceTreeNode[],
+  path: string,
+): ResourceTreeNode | null {
+  for (const item of nodes) {
+    if (item.path === path) return item;
+    if (item.children.length > 0) {
+      const found = findResourceNodeByPath(item.children, path);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export const useTreeStore = create<TreeState>((set, get) => ({
   tree: null,
   loading: false,
+  mutating: false,
   error: "",
+  notice: "",
   activeTab: "after",
   expandedIds: {},
   collapsedSections: {},
@@ -108,11 +159,42 @@ export const useTreeStore = create<TreeState>((set) => ({
     });
   },
 
-  loadTree: async () => {
+  loadTree: async (opts) => {
     set({ loading: true, error: "" });
     try {
       const tree = await listWorkTree();
-      useTreeStore.getState().setTree(tree);
+      if (opts?.preserveSelection) {
+        const currentId = get().selectedNodeId;
+        const currentTarget = get().selectedTarget;
+        const matched =
+          currentId && currentTarget !== "file"
+            ? (function findById(node: OutlineTreeNode): OutlineTreeNode | null {
+                if (node.id === currentId) return node;
+                for (const child of node.children) {
+                  const found = findById(child);
+                  if (found) return found;
+                }
+                return null;
+              })(tree.outline_root)
+            : null;
+        if (matched) {
+          const resolvedTarget: SelectedTarget =
+            matched.kind === "chapter" && currentTarget === "manuscript" ? "manuscript" : "outline";
+          const nextPath =
+            resolvedTarget === "manuscript" ? matched.manuscript_path : matched.outline_path;
+          set({
+            tree,
+            loading: false,
+            error: "",
+            selectedLabel: matched.label,
+            selectedPath: nextPath,
+            selectedTarget: resolvedTarget,
+            selectedStatus: matched.status,
+          });
+          return;
+        }
+      }
+      get().setTree(tree);
     } catch (err) {
       const msg = err instanceof Error ? err.message : zhCN.tree.loadFailed;
       set({ loading: false, error: msg });
@@ -123,7 +205,9 @@ export const useTreeStore = create<TreeState>((set) => ({
     set({
       tree: null,
       loading: false,
+      mutating: false,
       error: "",
+      notice: "",
       expandedIds: {},
       collapsedSections: {},
       selectedNodeId: null,
@@ -132,6 +216,8 @@ export const useTreeStore = create<TreeState>((set) => ({
       selectedTarget: "manuscript",
       selectedStatus: null,
     }),
+
+  clearNotice: () => set({ notice: "" }),
 
   setActiveTab: (activeTab) => set({ activeTab }),
 
@@ -199,4 +285,184 @@ export const useTreeStore = create<TreeState>((set) => ({
   toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
 
   setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
+
+  createNode: async (parentPath, group, displayName) => {
+    set({ mutating: true, error: "" });
+    try {
+      const res = await createTreeNode(parentPath, group, displayName);
+      const nextNotice = res.path_length_warning ? zhCN.tree.dialog.pathTooLong : "";
+      const outlineMatch = findOutlineNodeByPath(res.tree.outline_root, res.target_path);
+      if (outlineMatch) {
+        set((state) => ({
+          tree: res.tree,
+          mutating: false,
+          notice: nextNotice,
+          selectedNodeId: outlineMatch.id,
+          selectedLabel: outlineMatch.label,
+          selectedPath:
+            outlineMatch.kind === "chapter" ? outlineMatch.outline_path : outlineMatch.outline_path,
+          selectedTarget: "outline",
+          selectedStatus: outlineMatch.status,
+          expandedIds: {
+            ...state.expandedIds,
+            [`outline:${res.tree.outline_root.id}`]: true,
+            [`outline:${outlineMatch.id}`]: true,
+          },
+        }));
+        return;
+      }
+      for (const grp of res.tree.groups) {
+        const found = findResourceNodeByPath(grp.items, res.target_path);
+        if (found) {
+          set({
+            tree: res.tree,
+            mutating: false,
+            notice: nextNotice,
+            selectedNodeId: found.id,
+            selectedLabel: found.label,
+            selectedPath: found.path,
+            selectedTarget: "file",
+            selectedStatus: found.status,
+          });
+          return;
+        }
+      }
+      set({ tree: res.tree, mutating: false, notice: nextNotice });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  renameNode: async (path, newDisplayName) => {
+    set({ mutating: true, error: "" });
+    try {
+      const res = await renameTreeNode(path, newDisplayName);
+      const nextNotice = res.path_length_warning ? zhCN.tree.dialog.pathTooLong : "";
+      const prevTarget = get().selectedTarget;
+      const outlineMatch = findOutlineNodeByPath(res.tree.outline_root, res.target_path);
+      if (outlineMatch) {
+        const target =
+          outlineMatch.kind === "chapter" && prevTarget === "manuscript" ? "manuscript" : "outline";
+        set({
+          tree: res.tree,
+          mutating: false,
+          notice: nextNotice,
+          selectedNodeId: outlineMatch.id,
+          selectedLabel: outlineMatch.label,
+          selectedPath:
+            target === "manuscript" ? outlineMatch.manuscript_path : outlineMatch.outline_path,
+          selectedTarget: target,
+          selectedStatus: outlineMatch.status,
+        });
+        return;
+      }
+      for (const grp of res.tree.groups) {
+        const found = findResourceNodeByPath(grp.items, res.target_path);
+        if (found) {
+          set({
+            tree: res.tree,
+            mutating: false,
+            notice: nextNotice,
+            selectedNodeId: found.id,
+            selectedLabel: found.label,
+            selectedPath: found.path,
+            selectedTarget: "file",
+            selectedStatus: found.status,
+          });
+          return;
+        }
+      }
+      set({ tree: res.tree, mutating: false, notice: nextNotice });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  deleteNode: async (path) => {
+    set({ mutating: true, error: "" });
+    try {
+      const nextTree = await deleteTreeNode(path);
+      set((state) => {
+        const stillExists =
+          state.selectedPath !== null &&
+          (findOutlineNodeByPath(nextTree.outline_root, state.selectedPath) !== null ||
+            nextTree.groups.some(
+              (g) => findResourceNodeByPath(g.items, state.selectedPath ?? "") !== null,
+            ));
+        return {
+          tree: nextTree,
+          mutating: false,
+          ...(stillExists
+            ? {}
+            : {
+                selectedNodeId: null,
+                selectedLabel: null,
+                selectedPath: null,
+                selectedStatus: null,
+              }),
+        };
+      });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  reorderNodes: async (parentPath, orderedPaths) => {
+    set({ mutating: true, error: "" });
+    try {
+      const nextTree = await reorderTreeNodes(parentPath, orderedPaths);
+      set({ tree: nextTree, mutating: false });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : zhCN.tree.dialog.actionFailed;
+      set({ mutating: false, error: msg });
+      throw err;
+    }
+  },
+
+  moveNode: async (path, targetParentPath) => {
+    set({ mutating: true, error: "" });
+    try {
+      const res = await moveTreeNode(path, targetParentPath);
+      set({ tree: res.tree, mutating: false, notice: zhCN.preference.moveSuccess });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  updateLevels: async (levels) => {
+    set({ mutating: true, error: "" });
+    try {
+      const nextTree = await updateHierarchyLevels(levels);
+      set({ tree: nextTree, mutating: false, notice: zhCN.preference.applyTemplateSuccess });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  insertLevel: async (insertIndex, newLevel, defaultContainerName) => {
+    set({ mutating: true, error: "" });
+    try {
+      const nextTree = await executeInsertLevel(insertIndex, newLevel, defaultContainerName);
+      set({ tree: nextTree, mutating: false });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
+
+  removeLevel: async (removeIndex) => {
+    set({ mutating: true, error: "" });
+    try {
+      const nextTree = await executeRemoveLevel(removeIndex);
+      set({ tree: nextTree, mutating: false });
+    } catch (err) {
+      set({ mutating: false });
+      throw err;
+    }
+  },
 }));

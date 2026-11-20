@@ -10,6 +10,7 @@
 #![allow(unused_crate_dependencies)]
 
 pub mod error;
+pub mod links;
 pub mod naming;
 pub mod outline;
 pub mod path;

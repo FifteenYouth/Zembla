@@ -67,9 +67,10 @@ pub struct ResourceGroup {
 }
 
 /// 完整作品文件树数据。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkTree {
     pub work_title: String,
+    pub levels: Vec<LevelDef>,
     pub outline_root: OutlineTreeNode,
     pub groups: Vec<ResourceGroup>,
 }
@@ -152,6 +153,7 @@ pub fn build_work_tree(work_root: &WorkRoot, db: &WorkDb, manifest: &Manifest) -
 
     Ok(WorkTree {
         work_title: manifest.title.clone(),
+        levels: manifest.levels.clone(),
         outline_root,
         groups,
     })

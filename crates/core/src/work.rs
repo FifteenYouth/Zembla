@@ -199,10 +199,10 @@ fn is_under_group(path: &str, group: &str) -> bool {
         && path_segments[..group_segments.len()] == group_segments[..]
 }
 
-/// 校验新建时的层级定义，禁止空层级、重复或非小写英文 key。
+/// 校验层级定义，允许合法的空层级（空白作品状态）；非空时禁止重复或非小写英文 key、空名称或非法编号方式。
 pub fn validate_levels(levels: &[LevelDef]) -> crate::Result<()> {
     if levels.is_empty() {
-        return Err(crate::Error::Validate("至少需要一个大纲层级".into()));
+        return Ok(());
     }
     let mut keys = std::collections::HashSet::new();
     for level in levels {
@@ -259,7 +259,7 @@ mod tests {
     }
     #[test]
     fn validates_levels() {
-        assert!(validate_levels(&[]).is_err());
+        assert!(validate_levels(&[]).is_ok());
         assert!(validate_levels(&[level()]).is_ok());
         assert!(validate_levels(&[level(), level()]).is_err());
         let mut invalid = level();

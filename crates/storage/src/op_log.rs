@@ -87,6 +87,7 @@ pub enum StepKind {
     CreateFile,
     CreateDir,
     DeleteFile,
+    DeleteDir,
 }
 
 impl StepKind {
@@ -97,6 +98,7 @@ impl StepKind {
             Self::CreateFile => "create_file",
             Self::CreateDir => "create_dir",
             Self::DeleteFile => "delete_file",
+            Self::DeleteDir => "delete_dir",
         }
     }
 
@@ -107,6 +109,7 @@ impl StepKind {
             "create_file" => Ok(Self::CreateFile),
             "create_dir" => Ok(Self::CreateDir),
             "delete_file" => Ok(Self::DeleteFile),
+            "delete_dir" => Ok(Self::DeleteDir),
             other => Err(Error::DbState(format!("未知的操作步骤类型：{other}"))),
         }
     }
@@ -170,6 +173,9 @@ pub enum PlannedStep {
         path: WorkPath,
     },
     DeleteFile {
+        path: WorkPath,
+    },
+    DeleteDir {
         path: WorkPath,
     },
 }
@@ -388,6 +394,9 @@ fn prepare_op(
             path: WorkPath,
             prev_bytes: Vec<u8>,
         },
+        DeleteDir {
+            path: WorkPath,
+        },
     }
 
     let mut payloads = Vec::with_capacity(plan.steps.len());
@@ -430,6 +439,9 @@ fn prepare_op(
                     path: path.clone(),
                     prev_bytes,
                 });
+            }
+            PlannedStep::DeleteDir { path } => {
+                payloads.push(StepPayload::DeleteDir { path: path.clone() });
             }
         }
     }
@@ -537,6 +549,17 @@ fn prepare_op(
                         next_bytes: None,
                     }
                 }
+                StepPayload::DeleteDir { path } => PreparedStep {
+                    id: step_id,
+                    seq,
+                    kind: StepKind::DeleteDir,
+                    file_id: None,
+                    src_path: None,
+                    dst_path: path,
+                    prev_hash: None,
+                    next_hash: None,
+                    next_bytes: None,
+                },
             };
 
             insert_step.execute(params![
@@ -683,6 +706,11 @@ fn execute_single_step(work_root: &WorkRoot, db: &WorkDb, step: &PreparedStep) -
                 Ok(())
             })?;
         }
+        StepKind::DeleteDir => {
+            update_step_status(db, &step.id, StepStatus::Running)?;
+            work_root.trash_entry(&step.dst_path)?;
+            update_step_status(db, &step.id, StepStatus::Done)?;
+        }
     }
 
     Ok(())
@@ -777,7 +805,13 @@ fn rollback_single_step(work_root: &WorkRoot, db: &WorkDb, step: &StoredStep) ->
             let dst = WorkPath::new(&step.dst_path)?;
             if let Some(prev_hash) = step.prev_hash.as_deref() {
                 let prev_bytes = db.with_conn(|conn| load_blob(conn, prev_hash))?;
-                work_root.write(&dst, &prev_bytes)?;
+                let already_matches = work_root.exists_exact_case(&dst)?
+                    && work_root
+                        .read(&dst)
+                        .is_ok_and(|cur| blake3::hash(&cur).to_hex().as_str() == prev_hash);
+                if !already_matches {
+                    work_root.write(&dst, &prev_bytes)?;
+                }
                 let mtime_ns = work_root.modified_ns(&dst)?;
                 db.with_conn(|conn| {
                     let tx = conn.transaction()?;
@@ -858,6 +892,11 @@ fn rollback_single_step(work_root: &WorkRoot, db: &WorkDb, step: &StoredStep) ->
                 tx.commit()?;
                 Ok(())
             })?;
+        }
+        StepKind::DeleteDir => {
+            let dst = WorkPath::new(&step.dst_path)?;
+            work_root.create_dir_all(&dst)?;
+            update_step_status(db, &step.id, StepStatus::RolledBack)?;
         }
     }
 

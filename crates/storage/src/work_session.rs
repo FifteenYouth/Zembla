@@ -75,6 +75,9 @@ impl WorkSession {
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
+    pub fn set_manifest(&mut self, manifest: Manifest) {
+        self.manifest = manifest;
+    }
     pub fn read_only(&self) -> bool {
         self.read_only
     }

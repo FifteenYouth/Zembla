@@ -144,10 +144,41 @@ describe("作品交互", () => {
     expect(mocks.createWork).toHaveBeenCalledWith(
       "D:\\作品",
       sample.title,
-      expect.any(Array),
+      expect.arrayContaining([
+        expect.objectContaining({ key: "volume" }),
+        expect.objectContaining({ key: "chapter" }),
+      ]),
     );
     expect(mocks.openWork).toHaveBeenCalledWith(sample.path);
     expect(node.textContent).toContain("作品已打开");
+  });
+  it("新建作品（空白创建）传递空层级数组", async () => {
+    mocks.select.mockResolvedValue("D:\\作品");
+    mocks.createWork.mockResolvedValue(sample.path);
+    mocks.openWork.mockResolvedValue(sample);
+    await click("新建作品");
+    const input = node.querySelector("#work-title") as HTMLInputElement;
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    await act(async () => {
+      setter?.call(input, "空白作品");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+    const blankRadio = Array.from(node.querySelectorAll("input[type=radio]")).find(
+      (el) => (el as HTMLInputElement).value === "blank",
+    ) as HTMLInputElement | undefined;
+    expect(blankRadio).toBeDefined();
+    await act(async () => {
+      blankRadio?.click();
+      await Promise.resolve();
+    });
+    await click("创建并打开");
+    expect(mocks.createWork).toHaveBeenCalledWith("D:\\作品", "空白作品", []);
+    expect(mocks.openWork).toHaveBeenCalledWith(sample.path);
   });
   it("取消选择文件夹时不请求打开", async () => {
     mocks.select.mockResolvedValue(null);

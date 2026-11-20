@@ -101,7 +101,7 @@ fn set_hidden(_path: &Path) -> io::Result<()> {
 }
 
 /// UNIX 秒转 UTC RFC3339。使用公历日算法，时间早于纪元时拒绝创建。
-pub(crate) fn current_utc() -> Result<String> {
+pub fn current_utc() -> Result<String> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::InvalidPath("系统时间不正确，请检查电脑的日期和时间".into()))?
@@ -187,8 +187,15 @@ mod tests {
     #[test]
     fn rejects_invalid_input_before_creating_directory() {
         let temp = tempfile::tempdir().unwrap();
+        let invalid_level = LevelDef {
+            key: "".into(),
+            name: "章".into(),
+            numbering: "global".into(),
+            style: "chinese".into(),
+            extra: Map::new(),
+        };
         assert!(create_work(temp.path(), "  ", vec![level()]).is_err());
-        assert!(create_work(temp.path(), "新作品", vec![]).is_err());
+        assert!(create_work(temp.path(), "新作品", vec![invalid_level]).is_err());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
     #[test]
