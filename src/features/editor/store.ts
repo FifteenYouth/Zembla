@@ -355,16 +355,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   openTargetFile: async (path) => {
-    clearAutoSaveTimer();
-    clearWordCountSchedule();
     const current = get();
     if (current.activePath === path && current.baseHash !== null && !current.error) {
       return;
     }
 
-    if (current.dirty && current.activePath && !current.fileReadOnly && !current.workReadOnly) {
-      await get().flushBeforeSwitchOrClose();
+    if (current.activePath) {
+      const saved = await get().flushBeforeSwitchOrClose();
+      if (!saved || get().dirty || get().composing) return;
     }
+    clearAutoSaveTimer();
+    clearWordCountSchedule();
 
     if (!path) {
       latestOpenToken += 1;

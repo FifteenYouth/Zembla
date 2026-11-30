@@ -48,6 +48,8 @@ export const commands = {
 	hierarchyPreviewRemoveLevel: (removeIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<RemoveLevelPreviewInfo_Serialize>("hierarchy_preview_remove_level", { removeIndex }, options),
 	/**  执行删除全书某个中间层级操作，更新作品结构与文件树。 */
 	hierarchyExecuteRemoveLevel: (removeIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("hierarchy_execute_remove_level", { removeIndex }, options),
+	/**  列出作品一级内容目录及其中的文件。 */
+	fileListFolders: (options?: InvokeOptions) => __TAURI_INVOKE<WorkFolderInfo[]>("file_list_folders", undefined, options),
 	/**  打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。 */
 	fileOpen: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_open", { path }, options),
 	/**  校验 `base_hash` 后保存文件（未改动不重写磁盘，保留 BOM 与换行风格，并按策略建立快照）。 */
@@ -409,6 +411,11 @@ export type TreeMutationResult_Serialize = {
 };
 
 export type TreeNodeStatus = "draft" | "revising" | "done";
+
+export type WorkFolderInfo = {
+	id: string,
+	files: string[],
+};
 
 export type WorkInfo = {
 	id: string,

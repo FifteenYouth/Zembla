@@ -89,6 +89,14 @@ export const createWork = (parentDir: string, title: string, levels: WorkLevelIn
   call(() => commands.workCreate(parentDir, title, levels));
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
+const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
+const workFoldersSchema = z.array(z.object({ id: workFolderIdSchema, files: z.array(z.string()) }));
+
+export type WorkFolderId = z.infer<typeof workFolderIdSchema>;
+export type WorkFolder = z.infer<typeof workFoldersSchema>[number];
+export const listWorkFolders = async (): Promise<WorkFolder[]> =>
+  workFoldersSchema.parse(await call(() => commands.fileListFolders()));
+
 export const listWorkTree = () => call(() => commands.treeList());
 export const previewTreeImpact = (path: string) => call(() => commands.treePreviewImpact(path));
 export const createTreeNode = (parentPath: string | null, group: string, displayName: string) =>

@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IndentIncrease, PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
 import { TitleBar } from "./TitleBar";
 import { StatusBar } from "./StatusBar";
 import { Welcome } from "../features/welcome/Welcome";
-import { FileTree } from "../features/tree/FileTree";
-import { useTreeStore } from "../features/tree/store";
 import { EditorPane } from "../features/editor/EditorPane";
 import {
   isMarkdownPath,
@@ -16,10 +14,10 @@ import {
 import { zhCN } from "../i18n/zh-CN";
 import { closeWork } from "../ipc/client";
 import type { WorkInfo } from "../ipc/bindings";
-import type { OutlineTreeNode } from "../ipc/client";
+import { FolderNavigation } from "../features/workspace/FolderNavigation";
 
 const tw = zhCN.workspace;
-const tt = zhCN.tree;
+const tf = zhCN.workFolders;
 const te = zhCN.editor;
 
 const fsChangedPayloadSchema = z.object({
@@ -32,30 +30,15 @@ const fsRenamedPayloadSchema = z.object({
   to: z.string(),
 });
 
-function findOutlineNodeById(node: OutlineTreeNode, id: string): OutlineTreeNode | null {
-  if (node.id === id) return node;
-  for (const child of node.children) {
-    const found = findOutlineNodeById(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-/** 应用外壳：未打开作品时显示欢迎页，打开后显示左侧文件树与编辑/源码双模式编辑器。 */
 export function App() {
   const [work, setWork] = useState<WorkInfo | null>(null);
   const [closing, setClosing] = useState(false);
 
-  const tree = useTreeStore((s) => s.tree);
-  const selectedNodeId = useTreeStore((s) => s.selectedNodeId);
-  const selectedLabel = useTreeStore((s) => s.selectedLabel);
-  const selectedPath = useTreeStore((s) => s.selectedPath);
-  const selectedTarget = useTreeStore((s) => s.selectedTarget);
-  const selectedStatus = useTreeStore((s) => s.selectedStatus);
-  const sidebarVisible = useTreeStore((s) => s.sidebarVisible);
-  const loadTree = useTreeStore((s) => s.loadTree);
-  const clearTree = useTreeStore((s) => s.clearTree);
-  const toggleSidebar = useTreeStore((s) => s.toggleSidebar);
+  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [folderRevision, setFolderRevision] = useState(0);
+  const switchingFile = useRef(false);
+  const selectedPath = useEditorStore((s) => s.activePath);
+  const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
 
   const dirty = useEditorStore((s) => s.dirty);
   const saving = useEditorStore((s) => s.saving);
@@ -70,7 +53,6 @@ export function App() {
   const toggleParagraphIndent = useEditorStore((s) => s.toggleParagraphIndent);
   const openFindBar = useEditorStore((s) => s.openFindBar);
   const openTargetFile = useEditorStore((s) => s.openTargetFile);
-  const createAndOpenManuscript = useEditorStore((s) => s.createAndOpenManuscript);
   const saveCurrent = useEditorStore((s) => s.saveCurrent);
   const flushBeforeSwitchOrClose = useEditorStore((s) => s.flushBeforeSwitchOrClose);
   const clearEditor = useEditorStore((s) => s.clearEditor);
@@ -82,26 +64,14 @@ export function App() {
 
   useEffect(() => {
     setWorkReadOnly(work?.read_only ?? false);
-    if (work) {
-      void loadTree();
-    } else {
-      clearTree();
-      clearEditor();
-    }
-  }, [work, loadTree, clearTree, clearEditor, setWorkReadOnly]);
+    if (!work) clearEditor();
+  }, [work, clearEditor, setWorkReadOnly]);
 
   useEffect(() => {
     if (!work) return;
-    registerFrontmatterSavedListener(() => {
-      void loadTree({ preserveSelection: true });
-    });
+    registerFrontmatterSavedListener(() => setFolderRevision((revision) => revision + 1));
     return () => registerFrontmatterSavedListener(null);
-  }, [work, loadTree]);
-
-  useEffect(() => {
-    if (!work) return;
-    void openTargetFile(selectedPath);
-  }, [work, selectedPath, openTargetFile]);
+  }, [work]);
 
   useEffect(() => {
     if (!work) return;
@@ -113,13 +83,13 @@ export function App() {
           const parsed = fsChangedPayloadSchema.safeParse(event.payload);
           if (!parsed.success) return;
           void handleExternalFileChanged(parsed.data.path, parsed.data.kind);
-          void loadTree({ preserveSelection: true });
+          setFolderRevision((revision) => revision + 1);
         }),
         listen("fs:renamed", (event) => {
           const parsed = fsRenamedPayloadSchema.safeParse(event.payload);
           if (!parsed.success) return;
           handleExternalFileRenamed(parsed.data.from, parsed.data.to);
-          void loadTree({ preserveSelection: true });
+          setFolderRevision((revision) => revision + 1);
         }),
       ])
         .then((fns) => {
@@ -139,7 +109,7 @@ export function App() {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [work, handleExternalFileChanged, handleExternalFileRenamed, loadTree]);
+  }, [work, handleExternalFileChanged, handleExternalFileRenamed]);
 
   useEffect(() => {
     if (!work) return;
@@ -148,11 +118,15 @@ export function App() {
       if (event.isComposing || event.keyCode === 229) return;
       if ((event.ctrlKey || event.metaKey) && event.key === "\\") {
         event.preventDefault();
-        toggleSidebar();
+        setSidebarVisible((visible) => !visible);
       } else if ((event.ctrlKey || event.metaKey) && event.key === "/") {
         event.preventDefault();
         toggleEditorMode();
-      } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f") {
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f"
+      ) {
         event.preventDefault();
         openFindBar(false);
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "h") {
@@ -165,7 +139,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [work, toggleSidebar, toggleEditorMode, openFindBar, saveCurrent]);
+  }, [work, toggleEditorMode, openFindBar, saveCurrent]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -194,35 +168,36 @@ export function App() {
   }, [handleCloseRequested]);
 
   async function onCloseWork() {
-    if (closing) return;
+    if (closing || switchingFile.current) return;
+    switchingFile.current = true;
     setClosing(true);
     try {
-      await flushBeforeSwitchOrClose();
-      await closeWork();
+      const saved = await flushBeforeSwitchOrClose();
+      if (!saved || useEditorStore.getState().dirty) return;
+      setWorkReadOnly(true);
+      try {
+        await closeWork();
+      } catch (error) {
+        setWorkReadOnly(work?.read_only ?? false);
+        throw error;
+      }
       clearEditor();
-      clearTree();
       setWork(null);
     } finally {
+      switchingFile.current = false;
       setClosing(false);
     }
   }
 
-  async function onCreateManuscript() {
-    if (!tree || !selectedNodeId) return;
-    const node = findOutlineNodeById(tree.outline_root, selectedNodeId);
-    if (!node?.outline_path) return;
-    const opened = await createAndOpenManuscript(node.outline_path);
-    if (opened) {
-      await loadTree({ preserveSelection: true });
+  async function onOpenFile(path: string) {
+    if (switchingFile.current) return;
+    switchingFile.current = true;
+    try {
+      await openTargetFile(path);
+    } finally {
+      switchingFile.current = false;
     }
   }
-
-  const viewLabel =
-    selectedTarget === "outline"
-      ? tw.outlineView
-      : selectedTarget === "manuscript"
-        ? tw.manuscriptView
-        : tw.fileView;
 
   const canSwitchMode = isMarkdownPath(selectedPath);
   const effectiveMode = canSwitchMode ? editorMode : "source";
@@ -245,36 +220,33 @@ export function App() {
 
       {work ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <FileTree />
+          <FolderNavigation
+            activePath={selectedPath}
+            visible={sidebarVisible}
+            revision={folderRevision}
+            onOpen={onOpenFile}
+          />
           <main className="flex min-w-0 flex-1 flex-col bg-bg">
             <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-6 text-[12px] text-ink-soft">
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
-                  title={tt.toggleSidebar}
-                  aria-label={tt.toggleSidebar}
+                  title={tf.toggle}
+                  aria-label={tf.toggle}
                   aria-pressed={sidebarVisible}
-                  onClick={toggleSidebar}
+                  onClick={() => setSidebarVisible((visible) => !visible)}
                   className="flex h-6 w-6 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink"
                 >
                   <PanelLeft size={15} strokeWidth={1.5} />
                 </button>
                 <span className="truncate font-medium text-ink">{selectedLabel ?? work.title}</span>
-                {selectedLabel && (
-                  <span className="rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[11px] text-ink-soft">
-                    {viewLabel}
-                  </span>
-                )}
-                {selectedStatus && (
-                  <span className="text-[11px] text-ink-faint">
-                    {tt.statusLabels[selectedStatus]}
-                  </span>
-                )}
                 {work.read_only && <span className="text-[11px] text-accent">{tw.readonly}</span>}
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                {saveIndicator && <span className="text-[11px] text-ink-faint">{saveIndicator}</span>}
+                {saveIndicator && (
+                  <span className="text-[11px] text-ink-faint">{saveIndicator}</span>
+                )}
 
                 {selectedPath && effectiveMode === "edit" && (
                   <button
@@ -352,30 +324,8 @@ export function App() {
             {selectedPath ? (
               <EditorPane />
             ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-8 py-12">
-                <div className="w-full max-w-[68ch] text-left">
-                  {selectedLabel ? (
-                    <>
-                      <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
-                        {selectedLabel}
-                      </h1>
-                      <p className="mt-2 text-[13px] text-ink-soft">
-                        {selectedTarget === "manuscript" ? tw.missingManuscript : tw.missingOutline}
-                      </p>
-                      {selectedTarget === "manuscript" && !work.read_only && (
-                        <button
-                          type="button"
-                          onClick={() => void onCreateManuscript()}
-                          className="mt-4 h-8 rounded-sm bg-accent px-3.5 text-[12.5px] font-medium text-white hover:opacity-90"
-                        >
-                          {tw.createManuscript}
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <p className="text-[13px] text-ink-soft">{tw.selectPrompt}</p>
-                  )}
-                </div>
+              <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
+                <p className="text-[13px] text-ink-soft">{tf.selectPrompt}</p>
               </div>
             )}
           </main>

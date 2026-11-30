@@ -47,6 +47,23 @@ export const zhCN = {
     parentChoose: "选择新作品的保存位置",
     pathLabel: "位置",
   },
+  workFolders: {
+    navigation: "作品目录",
+    folders: {
+      outline: "大纲",
+      manuscript: "正文",
+      entry: "设定",
+      material: "资料",
+      guide: "指南",
+      board: "工作台",
+    },
+    toggle: "显示或隐藏作品目录",
+    loading: "正在读取文件…",
+    loadFailed: "读取作品目录失败。",
+    empty: "这个目录还没有文件。",
+    retry: "重试",
+    selectPrompt: "从左侧选择一份文稿。",
+  },
   tree: {
     searchPlaceholder: "搜索",
     searchShortcut: "Ctrl+P",

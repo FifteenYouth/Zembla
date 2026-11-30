@@ -115,6 +115,39 @@ fn ensure_writable(read_only: bool) -> Result<(), AppError> {
     Ok(())
 }
 
+#[derive(Debug, Serialize, Type)]
+pub struct WorkFolderInfo {
+    pub id: String,
+    pub files: Vec<String>,
+}
+
+/// 列出作品一级内容目录及其中的文件。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_list_folders(
+    services: tauri::State<'_, crate::state::WorkServices>,
+) -> Result<Vec<WorkFolderInfo>, AppError> {
+    let (_, db, manifest, _) = active_work_context(&services)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let folders = zembla_storage::work_folders::list_folders(&db, &manifest.groups)?;
+        Ok(folders
+            .into_iter()
+            .map(|folder| WorkFolderInfo {
+                id: folder.kind.as_str().to_owned(),
+                files: folder
+                    .files
+                    .into_iter()
+                    .map(|path| path.to_string())
+                    .collect(),
+            })
+            .collect())
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "读取作品目录时发生错误。").with_detail(err.to_string())
+    })?
+}
+
 /// 打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。
 #[tauri::command]
 #[specta::specta]

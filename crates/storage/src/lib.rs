@@ -23,6 +23,7 @@ pub mod snapshots;
 pub mod tree;
 pub mod watcher;
 pub mod work;
+pub mod work_folders;
 pub mod work_session;
 
 pub use atomic::atomic_write;
