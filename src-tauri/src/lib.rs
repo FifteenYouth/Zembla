@@ -224,6 +224,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::tree::hierarchy_preview_remove_level,
             commands::tree::hierarchy_execute_remove_level,
             commands::file::file_list_folders,
+            commands::file::file_create_draft,
             commands::file::file_open,
             commands::file::file_save,
             commands::file::file_create_manuscript,

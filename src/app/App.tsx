@@ -12,7 +12,7 @@ import {
   useEditorStore,
 } from "../features/editor/store";
 import { zhCN } from "../i18n/zh-CN";
-import { closeWork } from "../ipc/client";
+import { closeWork, createWorkDraft, type WorkFolderId } from "../ipc/client";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 
@@ -36,6 +36,7 @@ export function App() {
 
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [folderRevision, setFolderRevision] = useState(0);
+  const [draftNotice, setDraftNotice] = useState("");
   const switchingFile = useRef(false);
   const selectedPath = useEditorStore((s) => s.activePath);
   const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
@@ -174,14 +175,14 @@ export function App() {
     try {
       const saved = await flushBeforeSwitchOrClose();
       if (!saved || useEditorStore.getState().dirty) return;
-      setWorkReadOnly(true);
       try {
         await closeWork();
       } catch (error) {
-        setWorkReadOnly(work?.read_only ?? false);
-        throw error;
+        setDraftNotice(error instanceof Error ? error.message : zhCN.welcome.unknownError);
+        return;
       }
       clearEditor();
+      setDraftNotice("");
       setWork(null);
     } finally {
       switchingFile.current = false;
@@ -192,8 +193,27 @@ export function App() {
   async function onOpenFile(path: string) {
     if (switchingFile.current) return;
     switchingFile.current = true;
+    setDraftNotice("");
     try {
       await openTargetFile(path);
+    } finally {
+      switchingFile.current = false;
+    }
+  }
+
+  async function onCreateDraft(folder: WorkFolderId, title: string) {
+    if (switchingFile.current) throw new Error(tf.createFailed);
+    switchingFile.current = true;
+    setDraftNotice("");
+    try {
+      const saved = await flushBeforeSwitchOrClose();
+      if (!saved || useEditorStore.getState().dirty) throw new Error(tf.saveBeforeCreate);
+      const draft = await createWorkDraft(folder, title);
+      setFolderRevision((revision) => revision + 1);
+      await openTargetFile(draft.path, draft);
+      if (useEditorStore.getState().activePath !== draft.path) {
+        setDraftNotice(tf.draftCreated);
+      }
     } finally {
       switchingFile.current = false;
     }
@@ -224,7 +244,9 @@ export function App() {
             activePath={selectedPath}
             visible={sidebarVisible}
             revision={folderRevision}
+            readOnly={work.read_only || closing}
             onOpen={onOpenFile}
+            onCreate={onCreateDraft}
           />
           <main className="flex min-w-0 flex-1 flex-col bg-bg">
             <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-6 text-[12px] text-ink-soft">
@@ -321,8 +343,18 @@ export function App() {
               </div>
             </div>
 
+            {draftNotice && (
+              <p
+                role="status"
+                className="shrink-0 border-b border-line px-6 py-2 text-[12px] text-ink-soft"
+              >
+                {draftNotice}
+              </p>
+            )}
             {selectedPath ? (
-              <EditorPane />
+              <div inert={closing} className="flex min-h-0 flex-1 flex-col">
+                <EditorPane />
+              </div>
             ) : (
               <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
                 <p className="text-[13px] text-ink-soft">{tf.selectPrompt}</p>

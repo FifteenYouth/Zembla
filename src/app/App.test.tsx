@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   openWork: vi.fn(),
   recentWorks: vi.fn(),
   listWorkFolders: vi.fn(),
+  createWorkDraft: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   openWork: mocks.openWork,
   recentWorks: mocks.recentWorks,
   listWorkFolders: mocks.listWorkFolders,
+  createWorkDraft: mocks.createWorkDraft,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -144,6 +146,33 @@ describe("一级目录导航", () => {
     ).toBe("true");
     expect(container.querySelector(`button[aria-label="${newDraft}"]`)).not.toBeNull();
     expect(mocks.openFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("从正文目录创建独立文稿并立即打开", async () => {
+    const path = "正文/新稿.md";
+    mocks.createWorkDraft.mockResolvedValue({
+      file_id: "new-draft",
+      path,
+      content: "",
+      base_hash: "empty-hash",
+      encoding: "UTF-8",
+      has_bom: false,
+      line_ending: "lf",
+      read_only: false,
+    });
+    await click("正文");
+    await click("新建文稿");
+    const input = container.querySelector<HTMLInputElement>("#draft-title");
+    expect(input).not.toBeNull();
+    const valueProperty = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    await actAndFlush(() => {
+      valueProperty?.set?.call(input, "新稿");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("创建");
+    expect(mocks.createWorkDraft).toHaveBeenCalledWith("manuscript", "新稿");
+    expect(useEditorStore.getState().activePath).toBe(path);
+    expect(mocks.openFile).not.toHaveBeenCalled();
   });
 
   it("上一份文稿保存失败时保留编辑内容和当前路径", async () => {

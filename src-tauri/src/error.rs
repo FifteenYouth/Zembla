@@ -99,7 +99,8 @@ impl From<zembla_storage::Error> for AppError {
     fn from(err: zembla_storage::Error) -> Self {
         let code = match &err {
             zembla_storage::Error::Io(_)
-            | zembla_storage::Error::DirectorySyncAfterReplace { .. } => ErrorCode::Io,
+            | zembla_storage::Error::DirectorySyncAfterReplace { .. }
+            | zembla_storage::Error::DraftCreated { .. } => ErrorCode::Io,
             zembla_storage::Error::AlreadyExists => ErrorCode::AlreadyExists,
             zembla_storage::Error::Core(e) => match e {
                 zembla_core::Error::InvalidPath(_) => ErrorCode::InvalidPath,

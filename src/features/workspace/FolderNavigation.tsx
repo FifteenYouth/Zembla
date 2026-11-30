@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { FileText, Folder } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { FileText, Folder, Plus } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import { listWorkFolders, type WorkFolder, type WorkFolderId } from "../../ipc/client";
 
@@ -9,11 +9,12 @@ interface FolderNavigationProps {
   activePath: string | null;
   visible: boolean;
   revision: number;
+  readOnly: boolean;
   onOpen: (path: string) => Promise<void>;
+  onCreate: (folder: WorkFolderId, title: string) => Promise<void>;
 }
 
-export function FolderNavigation({ activePath, visible, revision, onOpen }: FolderNavigationProps) {
-  const [selected, setSelected] = useState<WorkFolderId>("outline");
+function useWorkFolders(revision: number) {
   const [folders, setFolders] = useState<WorkFolder[] | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -36,7 +37,39 @@ export function FolderNavigation({ activePath, visible, revision, onOpen }: Fold
     };
   }, [revision, retry]);
 
+  return { folders, error, retry: () => setRetry((n) => n + 1) };
+}
+
+export function FolderNavigation({
+  activePath,
+  visible,
+  revision,
+  readOnly,
+  onOpen,
+  onCreate,
+}: FolderNavigationProps) {
+  const [selected, setSelected] = useState<WorkFolderId>("outline");
+  const [draftTitle, setDraftTitle] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const { folders, error, retry } = useWorkFolders(revision);
   const files = folders?.find((folder) => folder.id === selected)?.files ?? [];
+
+  async function submitDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = draftTitle?.trim();
+    if (!title || creating || readOnly) return;
+    setCreating(true);
+    setCreateError("");
+    try {
+      await onCreate(selected, title);
+      setDraftTitle(null);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : t.createFailed);
+    } finally {
+      setCreating(false);
+    }
+  }
 
   if (!visible) return null;
 
@@ -48,9 +81,13 @@ export function FolderNavigation({ activePath, visible, revision, onOpen }: Fold
             key={id}
             type="button"
             aria-pressed={id === selected}
+            disabled={creating}
             onClick={() => {
               const folder = folders?.find((item) => item.id === id);
-              if (folder) setSelected(folder.id);
+              if (!folder) return;
+              setSelected(folder.id);
+              setDraftTitle(null);
+              setCreateError("");
             }}
             className={`flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[13px] ${
               id === selected
@@ -63,17 +100,65 @@ export function FolderNavigation({ activePath, visible, revision, onOpen }: Fold
           </button>
         ))}
       </nav>
+      {!readOnly && folders && (
+        <div className="border-b border-line px-3 py-2">
+          {draftTitle === null ? (
+            <button
+              type="button"
+              onClick={() => setDraftTitle("")}
+              className="flex items-center gap-2 rounded-sm px-2 py-1 text-[13px] text-accent hover:bg-row-hover"
+            >
+              <Plus aria-hidden="true" size={14} strokeWidth={1.5} />
+              {t.create}
+            </button>
+          ) : (
+            <form onSubmit={(event) => void submitDraft(event)}>
+              <label htmlFor="draft-title" className="block text-[12px] text-ink-soft">
+                {t.draftTitle}
+              </label>
+              <input
+                id="draft-title"
+                value={draftTitle}
+                disabled={creating}
+                onChange={(event) => setDraftTitle(event.target.value)}
+                className="mt-1 h-8 w-full rounded-sm border border-line bg-bg px-2 text-[13px] text-ink"
+              />
+              {createError && (
+                <p role="alert" className="mt-2 text-[12px] text-danger">
+                  {createError}
+                </p>
+              )}
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => {
+                    setDraftTitle(null);
+                    setCreateError("");
+                  }}
+                  className="h-7 rounded-sm px-2 text-[12px] text-ink-soft hover:bg-row-hover"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating || !draftTitle.trim()}
+                  className="h-7 rounded-sm bg-accent px-3 text-[12px] text-white disabled:opacity-50"
+                >
+                  {t.confirmCreate}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {error ? (
           <div className="px-2 py-1 text-[12px]">
             <p role="alert" className="text-danger">
               {error}
             </p>
-            <button
-              type="button"
-              className="mt-2 text-accent"
-              onClick={() => setRetry((n) => n + 1)}
-            >
+            <button type="button" className="mt-2 text-accent" onClick={retry}>
               {t.retry}
             </button>
           </div>

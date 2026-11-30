@@ -50,6 +50,8 @@ export const commands = {
 	hierarchyExecuteRemoveLevel: (removeIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("hierarchy_execute_remove_level", { removeIndex }, options),
 	/**  列出作品一级内容目录及其中的文件。 */
 	fileListFolders: (options?: InvokeOptions) => __TAURI_INVOKE<WorkFolderInfo[]>("file_list_folders", undefined, options),
+	/**  在一级内容目录创建空白 Markdown 文稿。 */
+	fileCreateDraft: (folder: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_draft", { folder, title }, options),
 	/**  打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。 */
 	fileOpen: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_open", { path }, options),
 	/**  校验 `base_hash` 后保存文件（未改动不重写磁盘，保留 BOM 与换行风格，并按策略建立快照）。 */

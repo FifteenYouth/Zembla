@@ -142,7 +142,7 @@ interface EditorState {
   openFindBar: (withReplace?: boolean) => void;
   closeFindBar: () => void;
   consumePendingSourceSearch: () => "find" | "replace" | null;
-  openTargetFile: (path: string | null) => Promise<void>;
+  openTargetFile: (path: string | null, draft?: FileOpenResult) => Promise<void>;
   createAndOpenManuscript: (outlinePath: string) => Promise<FileOpenResult | null>;
   convertCurrentToUtf8: () => Promise<void>;
   reloadCurrentFile: () => Promise<void>;
@@ -354,7 +354,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
 
-  openTargetFile: async (path) => {
+  openTargetFile: async (path, draft) => {
     const current = get();
     if (current.activePath === path && current.baseHash !== null && !current.error) {
       return;
@@ -398,7 +398,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
 
     try {
-      const opened = await openFile(path);
+      const opened = draft ?? (await openFile(path));
       if (token !== latestOpenToken) {
         return;
       }

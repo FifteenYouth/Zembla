@@ -534,6 +534,7 @@ struct PreparedDiskFile {
 
 /// 扫描作品根目录并同步 `files` 与 `links` 表；只读磁盘，不修改任何作品文件。
 pub fn scan_work(work_root: &WorkRoot, db: &WorkDb, manifest: &Manifest) -> Result<ScanReport> {
+    let _scan = db.lock_scan()?;
     let (disk_files, walk_summary) = work_root.walk_files()?;
     let prepared: Vec<PreparedDiskFile> = disk_files
         .into_iter()

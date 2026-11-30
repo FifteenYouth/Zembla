@@ -148,6 +148,36 @@ pub async fn file_list_folders(
     })?
 }
 
+/// 在一级内容目录创建空白 Markdown 文稿。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_create_draft(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    folder: String,
+    title: String,
+) -> Result<FileOpenResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let kind = zembla_core::work::FileKind::parse(&folder)
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, "请选择作品内容目录。"))?;
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        zembla_storage::work_folders::create_draft(&root, &db, &manifest, kind, &title)
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "新建文稿时发生错误。").with_detail(err.to_string())
+    })?
+    .map_err(|err| match err {
+        zembla_storage::Error::AlreadyExists => AppError::new(
+            ErrorCode::AlreadyExists,
+            "当前目录已有同名文件，请换一个名字。",
+        ),
+        other => AppError::from(other),
+    })?;
+    Ok(opened.into())
+}
+
 /// 打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。
 #[tauri::command]
 #[specta::specta]

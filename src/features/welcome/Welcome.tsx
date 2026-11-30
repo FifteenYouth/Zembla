@@ -9,19 +9,9 @@ import {
   openWork,
   recentWorks,
 } from "../../ipc/client";
-import type {
-  RecentWorkInfo,
-  WorkInfo,
-  WorkLevelInput,
-} from "../../ipc/bindings";
-
-import {
-  HIERARCHY_TEMPLATES,
-  type TemplateKey,
-} from "../preference/templates";
+import type { RecentWorkInfo, WorkInfo } from "../../ipc/bindings";
 
 const t = zhCN.welcome;
-const defaultImportLevels: WorkLevelInput[] = HIERARCHY_TEMPLATES.volume_chapter;
 type Pending = { kind: "import" | "create"; path: string };
 const button =
   "h-8 rounded-sm border border-line bg-bg px-3 text-[13px] text-ink hover:bg-bg-muted disabled:opacity-50";
@@ -40,7 +30,7 @@ function folderName(path: string): string {
   );
 }
 
-/** 打开、创建与导入作品；正文编辑器尚未接入。 */
+/** 打开、创建与导入作品。 */
 export function Welcome({
   work,
   onWorkChange,
@@ -51,8 +41,6 @@ export function Welcome({
   const [recent, setRecent] = useState<RecentWorkInfo[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [title, setTitle] = useState("");
-  const [creationType, setCreationType] = useState<"template" | "blank">("template");
-  const [selectedTemplate, setSelectedTemplate] = useState<TemplateKey>("volume_chapter");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -131,11 +119,9 @@ export function Welcome({
     let created = false;
     try {
       if (pending.kind === "import") {
-        opened(await importWork(pending.path, title.trim(), defaultImportLevels));
+        opened(await importWork(pending.path, title.trim()));
       } else {
-        const levels =
-          creationType === "blank" ? [] : HIERARCHY_TEMPLATES[selectedTemplate];
-        const path = await createWork(pending.path, title.trim(), levels);
+        const path = await createWork(pending.path, title.trim());
         created = true;
         opened(await openWork(path));
       }
@@ -173,16 +159,9 @@ export function Welcome({
             {work.read_only ? ` · ${t.readonly}` : ""}
           </p>
           <h1 className="text-[18px] font-medium text-ink">{work.title}</h1>
-          <p className="selectable max-w-xl break-all text-ink-faint">
-            {work.path}
-          </p>
+          <p className="selectable max-w-xl break-all text-ink-faint">{work.path}</p>
           <p className="text-ink-soft">{t.workspacePending}</p>
-          <button
-            type="button"
-            className={button}
-            disabled={busy}
-            onClick={() => void close()}
-          >
+          <button type="button" className={button} disabled={busy} onClick={() => void close()}>
             {t.closeWork}
           </button>
         </>
@@ -208,10 +187,7 @@ export function Welcome({
               {t.createWork}
             </button>
           </div>
-          <section
-            className="mt-4 w-full max-w-lg text-left"
-            aria-label={t.recent}
-          >
+          <section className="mt-4 w-full max-w-lg text-left" aria-label={t.recent}>
             <h2 className="mb-2 font-medium text-ink-soft">{t.recent}</h2>
             {recent.length === 0 ? (
               <p className="text-ink-faint">{t.noRecent}</p>
@@ -262,9 +238,7 @@ export function Welcome({
               {pending.kind === "import" ? t.importHeading : t.createHeading}
             </h2>
             <p className="mt-2 text-ink-soft">
-              {pending.kind === "import"
-                ? t.importDescription
-                : t.createDescription}
+              {pending.kind === "import" ? t.importDescription : t.createDescription}
             </p>
             <p className="selectable mt-3 break-all text-[11px] text-ink-faint">
               {t.pathLabel}：{pending.path}
@@ -279,69 +253,6 @@ export function Welcome({
               disabled={busy}
               className="mt-1 h-9 w-full rounded-sm border border-line bg-bg px-2 text-ink"
             />
-            {pending.kind === "create" && (
-              <div className="mt-4">
-                <span className="block text-ink-soft">{t.creationType}</span>
-                <div className="mt-1.5 flex gap-4 text-[13px]">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="creation-type"
-                      value="template"
-                      checked={creationType === "template"}
-                      onChange={() => setCreationType("template")}
-                      disabled={busy}
-                    />
-                    <span>{t.templateCreation}</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="creation-type"
-                      value="blank"
-                      checked={creationType === "blank"}
-                      onChange={() => setCreationType("blank")}
-                      disabled={busy}
-                    />
-                    <span>{t.blankCreation}</span>
-                  </label>
-                </div>
-                {creationType === "template" ? (
-                  <div className="mt-3">
-                    <label
-                      className="block text-xs text-ink-soft"
-                      htmlFor="template-select"
-                    >
-                      {t.templateLabel}
-                    </label>
-                    <select
-                      id="template-select"
-                      value={selectedTemplate}
-                      onChange={(e) =>
-                        setSelectedTemplate(e.target.value as TemplateKey)
-                      }
-                      disabled={busy}
-                      className="mt-1 h-8 w-full rounded-sm border border-line bg-bg px-2 text-[13px] text-ink"
-                    >
-                      <option value="volume_act_chapter">
-                        {t.templates.volume_act_chapter}
-                      </option>
-                      <option value="volume_chapter">
-                        {t.templates.volume_chapter}
-                      </option>
-                      <option value="part_act_chapter">
-                        {t.templates.part_act_chapter}
-                      </option>
-                      <option value="chapter_only">
-                        {t.templates.chapter_only}
-                      </option>
-                    </select>
-                  </div>
-                ) : (
-                  <p className="mt-2 text-xs text-ink-faint">{t.blankHint}</p>
-                )}
-              </div>
-            )}
             {error && (
               <p role="alert" className="mt-2 text-danger">
                 {error}
@@ -359,11 +270,7 @@ export function Welcome({
               >
                 {t.cancel}
               </button>
-              <button
-                type="submit"
-                className={primary}
-                disabled={busy || !title.trim()}
-              >
+              <button type="submit" className={primary} disabled={busy || !title.trim()}>
                 {pending.kind === "import" ? t.confirmImport : t.confirmCreate}
               </button>
             </div>

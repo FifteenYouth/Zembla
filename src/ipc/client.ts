@@ -83,10 +83,10 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 
 export const ping = (name: string) => call(() => commands.ping(name));
 export const openWork = (path: string) => call(() => commands.workOpen(path));
-export const importWork = (path: string, title: string, levels: WorkLevelInput[]) =>
-  call(() => commands.workImport(path, title, levels));
-export const createWork = (parentDir: string, title: string, levels: WorkLevelInput[]) =>
-  call(() => commands.workCreate(parentDir, title, levels));
+export const importWork = (path: string, title: string) =>
+  call(() => commands.workImport(path, title, []));
+export const createWork = (parentDir: string, title: string) =>
+  call(() => commands.workCreate(parentDir, title, []));
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
@@ -96,6 +96,8 @@ export type WorkFolderId = z.infer<typeof workFolderIdSchema>;
 export type WorkFolder = z.infer<typeof workFoldersSchema>[number];
 export const listWorkFolders = async (): Promise<WorkFolder[]> =>
   workFoldersSchema.parse(await call(() => commands.fileListFolders()));
+export const createWorkDraft = async (folder: WorkFolderId, title: string) =>
+  fileOpenResultSchema.parse(await call(() => commands.fileCreateDraft(folder, title)));
 
 export const listWorkTree = () => call(() => commands.treeList());
 export const previewTreeImpact = (path: string) => call(() => commands.treePreviewImpact(path));

@@ -20,6 +20,7 @@ pub const LATEST_SCHEMA_VERSION: i32 = 2;
 #[derive(Debug)]
 pub struct WorkDb {
     conn: Mutex<Connection>,
+    scan: Mutex<()>,
 }
 
 impl WorkDb {
@@ -33,6 +34,7 @@ impl WorkDb {
         apply_migrations(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            scan: Mutex::new(()),
         })
     }
 
@@ -43,6 +45,7 @@ impl WorkDb {
         apply_migrations(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            scan: Mutex::new(()),
         })
     }
 
@@ -53,6 +56,13 @@ impl WorkDb {
             .lock()
             .map_err(|_| Error::DbState("数据库连接锁已损坏".into()))?;
         f(&mut guard)
+    }
+
+    /// 从读取磁盘到更新索引，串行化同一作品的扫描。
+    pub(crate) fn lock_scan(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.scan
+            .lock()
+            .map_err(|_| Error::DbState("作品扫描锁已损坏".into()))
     }
 
     /// 查询当前数据库的 `user_version`。

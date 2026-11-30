@@ -119,6 +119,19 @@ impl WorkRoot {
         // chain 在此之后才释放，替换期间父目录无法被改名或替换。
     }
 
+    /// 在经过校验的父目录内独占创建空文件。
+    pub(crate) fn create_empty_file(&self, path: &WorkPath) -> Result<WorkPath> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = dunce::canonicalize(&chain.path)?.join(name);
+        let relative = target
+            .strip_prefix(&self.root)
+            .map_err(|_| Error::InvalidPath("新建位置超出作品目录。".into()))?;
+        let relative = WorkPath::new(relative.to_string_lossy().replace('\\', "/"))?;
+        crate::atomic::atomic_create_empty(&target)?;
+        Ok(relative)
+    }
+
     /// 新建一个文件夹；父目录必须已存在，已存在时返回 [`Error::AlreadyExists`]。
     pub fn create_dir(&self, path: &WorkPath) -> Result<()> {
         let (dirs, name) = split(path);

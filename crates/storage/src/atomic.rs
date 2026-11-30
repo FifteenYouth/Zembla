@@ -36,6 +36,16 @@ pub(crate) fn create_manifest(root: &cap_std::fs::Dir, bytes: &[u8]) -> io::Resu
     result
 }
 
+/// 原子创建一个空文件。独占创建由文件系统保证，同名目标保持原样。
+pub(crate) fn atomic_create_empty(path: &Path) -> Result<()> {
+    let _self_write_guard = crate::watcher::global_self_write_registry().register(path);
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(Error::AlreadyExists),
+        Err(err) => Err(err.into()),
+    }
+}
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const MAX_NAME_ATTEMPTS: usize = 32;
 

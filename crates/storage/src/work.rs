@@ -37,8 +37,12 @@ fn populate_work(root: &Path, manifest: &Manifest) -> Result<()> {
     for group in GROUPS {
         work.create_dir(&WorkPath::new(group)?)?;
     }
-    for group in ["灵感", "网页摘录", "笔记"] {
-        work.create_dir(&WorkPath::new(format!("资料/{group}"))?)?;
+    // 层级模板调用方仍可创建旧版目录，微火的空白作品只初始化一级内容目录。
+    if !manifest.levels.is_empty() {
+        for group in ["灵感", "网页摘录", "笔记"] {
+            work.create_dir(&WorkPath::new(format!("资料/{group}"))?)?;
+        }
+        work.write(&WorkPath::new("大纲/_大纲.md")?, b"")?;
     }
     // 私有目录不属于作品内容路径，直接在刚新建的作品根下创建。
     work.check_private_dir()?;
@@ -46,7 +50,6 @@ fn populate_work(root: &Path, manifest: &Manifest) -> Result<()> {
     fs::create_dir(&private)?;
     set_hidden(&private)?;
     fs::create_dir(private.join("cache"))?;
-    work.write(&WorkPath::new("大纲/_大纲.md")?, b"")?;
     write_manifest(root, manifest)?;
     Ok(())
 }

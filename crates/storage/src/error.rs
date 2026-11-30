@@ -21,6 +21,14 @@ pub enum Error {
     #[error("该位置已经有同名作品，请换一个名字或位置。")]
     AlreadyExists,
 
+    /// 文稿已落盘，后续索引或读取失败。
+    #[error("文稿已创建在 {path}，暂时无法打开。请重新打开作品后在目录中选择它。")]
+    DraftCreated {
+        path: zembla_core::path::WorkPath,
+        #[source]
+        source: Box<Error>,
+    },
+
     /// 创建中断；不完整的目录已保留供检查。
     #[error("创建未完成，文件夹已保留在 {path}，请检查后处理：{source}")]
     IncompleteWork {
