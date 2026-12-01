@@ -61,7 +61,7 @@ beforeEach(async () => {
   mocks.listWorkFolders.mockResolvedValue([
     { id: "outline", files: ["大纲/_大纲.md"] },
     { id: "manuscript", files: [firstDraft, secondDraft] },
-    { id: "entry", files: [] },
+    { id: "entry", files: ["设定/林晚.md"] },
     { id: "material", files: [] },
     { id: "guide", files: [] },
     { id: "board", files: [] },
@@ -114,11 +114,20 @@ describe("一级目录导航", () => {
     const navigation = container.querySelector('nav[aria-label="作品目录"]');
     expect(
       Array.from(navigation?.querySelectorAll("button") ?? [], (item) => item.textContent),
-    ).toEqual(["大纲", "正文", "设定", "资料", "指南", "工作台"]);
+    ).toEqual(["vague", "正文", "设定", "资料", "指南", "工作台"]);
+    const outlineIcon = navigation?.querySelector('button[aria-label="vague（大纲）"] svg');
+    const manuscriptIcon = navigation?.querySelector("button:nth-child(2) svg");
+    expect(outlineIcon?.getAttribute("width")).toBe("16");
+    expect(manuscriptIcon).not.toBeNull();
+    expect(outlineIcon?.innerHTML).not.toBe(manuscriptIcon?.innerHTML);
     expect(container.querySelector('[role="tree"]')).toBeNull();
     expect(container.textContent).not.toMatch(/Preference|作品结构|版本树/);
 
+    await click("大纲/_大纲.md");
+    expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
+
     await click("正文");
+    expect(container.textContent).not.toContain("_大纲.md");
     expect(container.textContent).toContain("第一卷");
     expect(container.textContent).toContain("第二卷");
     await click(secondDraft);
@@ -129,6 +138,80 @@ describe("一级目录导航", () => {
     await click(firstDraft);
     expect(mocks.saveFile).toHaveBeenCalledWith(secondDraft, "只修改第二卷。", "hash-v1", "auto");
     expect(mocks.openFile).toHaveBeenLastCalledWith(firstDraft);
+  });
+
+  it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {
+    await click("正文");
+    await click(firstDraft);
+    registerEditorContentGetter(() => "切换前保存。");
+    await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+
+    for (const label of ["设定", "资料", "指南", "工作台"]) {
+      await click(label);
+      expect(container.querySelector("main h1")?.textContent).toBe(label);
+      expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).toBeNull();
+      expect(container.textContent).not.toContain("新建文稿");
+      if (label === "设定") {
+        expect(container.querySelector('li[title="设定/林晚.md"]')?.textContent).toContain(
+          "林晚.md",
+        );
+        expect(container.querySelector('button[aria-label="设定/林晚.md"]')).toBeNull();
+      }
+    }
+
+    expect(mocks.saveFile).toHaveBeenCalledWith(firstDraft, "切换前保存。", "hash-v1", "auto");
+    await actAndFlush(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true }));
+    });
+    expect(mocks.saveFile).toHaveBeenCalledTimes(1);
+    expect(mocks.openFile).toHaveBeenCalledTimes(1);
+
+    await click("vague");
+    await click("大纲/_大纲.md");
+    expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
+  });
+
+  it("输入后立即切区会保存最新内容，并等待保存完成", async () => {
+    let finishSave: (() => void) | undefined;
+    const saving = new Promise((resolve) => {
+      finishSave = () => resolve({ new_hash: "hash-v2", saved_at: "2026-11-24T12:00:00Z" });
+    });
+    mocks.saveFile.mockReturnValueOnce(saving);
+    await click("正文");
+    await click(firstDraft);
+    const paragraph = container.querySelector("main .ProseMirror p");
+    expect(paragraph?.textContent).toBe("原来的正文。");
+    await actAndFlush(() => {
+      if (paragraph?.firstChild instanceof Text) paragraph.firstChild.appendData("刚加的一句。");
+    });
+
+    await click("设定");
+    expect(mocks.saveFile).toHaveBeenCalledWith(
+      firstDraft,
+      expect.stringContaining("刚加的一句。"),
+      "hash-v1",
+      "auto",
+    );
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+    expect(container.querySelector("main .ProseMirror")?.textContent).toContain("刚加的一句。");
+
+    await actAndFlush(() => finishSave?.());
+    expect(container.querySelector("main h1")?.textContent).toBe("设定");
+  });
+
+  it("打开的正文被外部移到设定时显示暂定面板", async () => {
+    await click("正文");
+    await click(firstDraft);
+    const movedPath = "设定/雨夜.md";
+    const folders = [{ id: "entry", files: [movedPath] }];
+    mocks.listWorkFolders.mockResolvedValue(folders);
+    await actAndFlush(() => {
+      mocks.listeners.get("fs:renamed")?.({ payload: { from: firstDraft, to: movedPath } });
+    });
+    expect(container.querySelector("main h1")?.textContent).toBe("设定");
+    expect(container.querySelector("main .ProseMirror")).toBeNull();
+    expect(container.querySelector(`li[title="${movedPath}"]`)).not.toBeNull();
+    expect(mocks.saveFile).not.toHaveBeenCalled();
   });
 
   it("外部新增文稿时刷新列表并保留当前文稿", async () => {
@@ -173,6 +256,29 @@ describe("一级目录导航", () => {
     expect(mocks.createWorkDraft).toHaveBeenCalledWith("manuscript", "新稿");
     expect(useEditorStore.getState().activePath).toBe(path);
     expect(mocks.openFile).not.toHaveBeenCalled();
+  });
+
+  it("保存失败或输入法组合期间留在当前正文", async () => {
+    await click("正文");
+    await click(firstDraft);
+    registerEditorContentGetter(() => "还在编辑。");
+    await actAndFlush(() => {
+      useEditorStore.getState().markDirtyFromEditor();
+      useEditorStore.getState().setComposing(true);
+    });
+    await click("vague");
+    expect(mocks.saveFile).not.toHaveBeenCalled();
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+
+    mocks.saveFile.mockRejectedValue(new Error("磁盘忙"));
+    await actAndFlush(() => useEditorStore.getState().setComposing(false));
+    await click("设定");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+    expect(
+      container.querySelector(`button[aria-label="${firstDraft}"]`)?.getAttribute("aria-current"),
+    ).toBe("true");
+    expect(container.querySelector("main h1")).toBeNull();
+    expect(container.textContent).toContain("磁盘忙");
   });
 
   it("上一份文稿保存失败时保留编辑内容和当前路径", async () => {

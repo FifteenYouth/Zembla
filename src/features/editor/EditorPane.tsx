@@ -116,7 +116,7 @@ export function EditorPane() {
 
       {effectiveMode === "edit" ? (
         <EditEditor
-          docKey={`${activePath ?? ""}:${loadSeq}`}
+          docKey={String(loadSeq)}
           initialBody={initialContent ?? ""}
           readOnly={isReadOnly}
           hasPropertiesHeader={hasPropertiesHeader}

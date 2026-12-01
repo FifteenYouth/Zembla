@@ -10,7 +10,6 @@ import {
 } from "@milkdown/kit/core";
 import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { history } from "@milkdown/kit/plugin/history";
-import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { trailing } from "@milkdown/kit/plugin/trailing";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
@@ -284,25 +283,27 @@ export function EditEditor({
           ctx.update(prosePluginsCtx, (prev) => [
             ...prev,
             createImePlugin(setComposing),
+            new Plugin({
+              view: () => ({
+                update(view, previous) {
+                  if (!readyRef.current || view.state.doc.eq(previous.doc)) return;
+                  bodyDirtyRef.current = true;
+                  markDirtyFromEditor();
+                },
+              }),
+            }),
             createWikilinkPlugin(),
             createSearchPlugin((count, idx) => {
               setMatchCount(count);
               setActiveMatchIndex(idx);
             }),
           ]);
-          ctx.get(listenerCtx).markdownUpdated((_ctx, markdown, prevMarkdown) => {
-            if (!readyRef.current) return;
-            if (markdown === prevMarkdown) return;
-            bodyDirtyRef.current = true;
-            markDirtyFromEditor();
-          });
         })
         .use(commonmark)
         .use(gfm)
         .use(history)
         .use(clipboard)
         .use(trailing)
-        .use(listener)
         .create();
 
       if (cancelled) {

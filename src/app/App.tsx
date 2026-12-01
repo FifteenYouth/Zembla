@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { IndentIncrease, PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import { zhCN } from "../i18n/zh-CN";
 import { closeWork, createWorkDraft, type WorkFolderId } from "../ipc/client";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
+import { isWritingFolder, useWorkspaceFolder } from "../features/workspace/useWorkspaceFolder";
 
 const tw = zhCN.workspace;
 const tf = zhCN.workFolders;
@@ -37,7 +38,15 @@ export function App() {
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [folderRevision, setFolderRevision] = useState(0);
   const [draftNotice, setDraftNotice] = useState("");
-  const switchingFile = useRef(false);
+  const {
+    beginFileAction,
+    endFileAction,
+    selectedFolder,
+    selectFolder,
+    followRenamedFile,
+    resetFolder,
+  } = useWorkspaceFolder();
+  const canEditFiles = isWritingFolder(selectedFolder);
   const selectedPath = useEditorStore((s) => s.activePath);
   const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
 
@@ -58,7 +67,6 @@ export function App() {
   const flushBeforeSwitchOrClose = useEditorStore((s) => s.flushBeforeSwitchOrClose);
   const clearEditor = useEditorStore((s) => s.clearEditor);
   const handleExternalFileChanged = useEditorStore((s) => s.handleExternalFileChanged);
-  const handleExternalFileRenamed = useEditorStore((s) => s.handleExternalFileRenamed);
   const handleCloseRequested = useEditorStore((s) => s.handleCloseRequested);
   const cancelClosePrompt = useEditorStore((s) => s.cancelClosePrompt);
   const forceCloseWindow = useEditorStore((s) => s.forceCloseWindow);
@@ -89,7 +97,7 @@ export function App() {
         listen("fs:renamed", (event) => {
           const parsed = fsRenamedPayloadSchema.safeParse(event.payload);
           if (!parsed.success) return;
-          handleExternalFileRenamed(parsed.data.from, parsed.data.to);
+          void followRenamedFile(parsed.data.from, parsed.data.to, () => active);
           setFolderRevision((revision) => revision + 1);
         }),
       ])
@@ -110,7 +118,7 @@ export function App() {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [work, handleExternalFileChanged, handleExternalFileRenamed]);
+  }, [work, handleExternalFileChanged, followRenamedFile]);
 
   useEffect(() => {
     if (!work) return;
@@ -120,6 +128,8 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.key === "\\") {
         event.preventDefault();
         setSidebarVisible((visible) => !visible);
+      } else if (!canEditFiles || !selectedPath) {
+        return;
       } else if ((event.ctrlKey || event.metaKey) && event.key === "/") {
         event.preventDefault();
         toggleEditorMode();
@@ -140,7 +150,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [work, toggleEditorMode, openFindBar, saveCurrent]);
+  }, [work, canEditFiles, selectedPath, toggleEditorMode, openFindBar, saveCurrent]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -169,8 +179,7 @@ export function App() {
   }, [handleCloseRequested]);
 
   async function onCloseWork() {
-    if (closing || switchingFile.current) return;
-    switchingFile.current = true;
+    if (closing || !beginFileAction()) return;
     setClosing(true);
     try {
       const saved = await flushBeforeSwitchOrClose();
@@ -182,28 +191,35 @@ export function App() {
         return;
       }
       clearEditor();
+      resetFolder();
       setDraftNotice("");
       setWork(null);
     } finally {
-      switchingFile.current = false;
+      endFileAction();
       setClosing(false);
     }
   }
 
+  async function onSelectFolder(folder: WorkFolderId) {
+    const changed = await selectFolder(folder);
+    if (changed) setDraftNotice("");
+    return changed;
+  }
+
   async function onOpenFile(path: string) {
-    if (switchingFile.current) return;
-    switchingFile.current = true;
+    if (!canEditFiles || !beginFileAction()) return;
     setDraftNotice("");
     try {
       await openTargetFile(path);
     } finally {
-      switchingFile.current = false;
+      endFileAction();
     }
   }
 
   async function onCreateDraft(folder: WorkFolderId, title: string) {
-    if (switchingFile.current) throw new Error(tf.createFailed);
-    switchingFile.current = true;
+    if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
+      throw new Error(tf.createFailed);
+    }
     setDraftNotice("");
     try {
       const saved = await flushBeforeSwitchOrClose();
@@ -215,7 +231,7 @@ export function App() {
         setDraftNotice(tf.draftCreated);
       }
     } finally {
-      switchingFile.current = false;
+      endFileAction();
     }
   }
 
@@ -241,10 +257,13 @@ export function App() {
       {work ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <FolderNavigation
+            selected={selectedFolder}
+            onSelect={onSelectFolder}
             activePath={selectedPath}
             visible={sidebarVisible}
             revision={folderRevision}
             readOnly={work.read_only || closing}
+            canEditFiles={canEditFiles}
             onOpen={onOpenFile}
             onCreate={onCreateDraft}
           />
@@ -351,7 +370,16 @@ export function App() {
                 {draftNotice}
               </p>
             )}
-            {selectedPath ? (
+            {!canEditFiles ? (
+              <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
+                <div className="w-full max-w-[68ch]">
+                  <h1 className="font-serif text-[26px] font-semibold text-ink">
+                    {tf.folders[selectedFolder]}
+                  </h1>
+                  <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
+                </div>
+              </div>
+            ) : selectedPath ? (
               <div inert={closing} className="flex min-h-0 flex-1 flex-col">
                 <EditorPane />
               </div>

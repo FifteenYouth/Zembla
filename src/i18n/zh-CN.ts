@@ -38,6 +38,8 @@ export const zhCN = {
   },
   workFolders: {
     navigation: "作品目录",
+    vague: "vague",
+    vagueLabel: "vague（大纲）",
     folders: {
       outline: "大纲",
       manuscript: "正文",
@@ -52,6 +54,7 @@ export const zhCN = {
     empty: "这个目录还没有文件。",
     retry: "重试",
     selectPrompt: "从左侧打开或新建文稿。",
+    panelPending: "工作区待定。可从左侧查看现有文件。",
     create: "新建文稿",
     draftTitle: "文稿名称",
     confirmCreate: "创建",

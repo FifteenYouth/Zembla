@@ -4,12 +4,45 @@ import { zhCN } from "../../i18n/zh-CN";
 import { listWorkFolders, type WorkFolder, type WorkFolderId } from "../../ipc/client";
 
 const t = zhCN.workFolders;
+const navigationItems = [
+  { id: "outline", label: t.vague, accessibleLabel: t.vagueLabel, Icon: VagueIcon },
+  { id: "manuscript", label: t.folders.manuscript, Icon: FileText },
+  { id: "entry", label: t.folders.entry, Icon: Folder },
+  { id: "material", label: t.folders.material, Icon: Folder },
+  { id: "guide", label: t.folders.guide, Icon: Folder },
+  { id: "board", label: t.folders.board, Icon: Folder },
+] satisfies Array<{
+  id: WorkFolderId;
+  label: string;
+  accessibleLabel?: string;
+  Icon: typeof Folder | typeof VagueIcon;
+}>;
+
+function VagueIcon({ size, strokeWidth }: { size: number; strokeWidth: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+    >
+      <path d="M4 5.5h16M8 12h12M12 18.5h8" />
+    </svg>
+  );
+}
 
 interface FolderNavigationProps {
+  selected: WorkFolderId;
+  onSelect: (folder: WorkFolderId) => Promise<boolean>;
   activePath: string | null;
   visible: boolean;
   revision: number;
   readOnly: boolean;
+  canEditFiles: boolean;
   onOpen: (path: string) => Promise<void>;
   onCreate: (folder: WorkFolderId, title: string) => Promise<void>;
 }
@@ -41,14 +74,16 @@ function useWorkFolders(revision: number) {
 }
 
 export function FolderNavigation({
+  selected,
+  onSelect,
   activePath,
   visible,
   revision,
   readOnly,
+  canEditFiles,
   onOpen,
   onCreate,
 }: FolderNavigationProps) {
-  const [selected, setSelected] = useState<WorkFolderId>("outline");
   const [draftTitle, setDraftTitle] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
@@ -58,7 +93,7 @@ export function FolderNavigation({
   async function submitDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const title = draftTitle?.trim();
-    if (!title || creating || readOnly) return;
+    if (!title || creating || readOnly || !canEditFiles) return;
     setCreating(true);
     setCreateError("");
     try {
@@ -73,21 +108,26 @@ export function FolderNavigation({
 
   if (!visible) return null;
 
+  const FileRow = canEditFiles ? "button" : "span";
+
   return (
     <aside className="flex w-[264px] shrink-0 flex-col border-r border-line bg-panel">
       <nav aria-label={t.navigation} className="grid grid-cols-2 gap-1 border-b border-line p-3">
-        {Object.entries(t.folders).map(([id, label]) => (
+        {navigationItems.map(({ id, label, accessibleLabel, Icon }) => (
           <button
             key={id}
             type="button"
+            aria-label={accessibleLabel}
+            title={accessibleLabel}
             aria-pressed={id === selected}
             disabled={creating}
             onClick={() => {
-              const folder = folders?.find((item) => item.id === id);
-              if (!folder) return;
-              setSelected(folder.id);
-              setDraftTitle(null);
-              setCreateError("");
+              void onSelect(id).then((changed) => {
+                if (changed) {
+                  setDraftTitle(null);
+                  setCreateError("");
+                }
+              });
             }}
             className={`flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[13px] ${
               id === selected
@@ -95,12 +135,12 @@ export function FolderNavigation({
                 : "text-ink-soft hover:bg-row-hover"
             }`}
           >
-            <Folder aria-hidden="true" size={14} strokeWidth={1.5} />
+            <Icon aria-hidden="true" size={16} strokeWidth={1.5} />
             {label}
           </button>
         ))}
       </nav>
-      {!readOnly && folders && (
+      {canEditFiles && !readOnly && folders && (
         <div className="border-b border-line px-3 py-2">
           {draftTitle === null ? (
             <button
@@ -167,18 +207,15 @@ export function FolderNavigation({
         ) : (
           <ul aria-label={t.folders[selected]} className="space-y-0.5">
             {files.map((path) => (
-              <li key={path}>
-                <button
-                  type="button"
-                  aria-label={path}
+              <li key={path} title={path}>
+                <FileRow
+                  type={canEditFiles ? "button" : undefined}
+                  aria-label={canEditFiles ? path : undefined}
                   aria-current={path === activePath ? "true" : undefined}
-                  title={path}
-                  onClick={() => void onOpen(path)}
+                  onClick={canEditFiles ? () => void onOpen(path) : undefined}
                   className={`flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left ${
-                    path === activePath
-                      ? "bg-accent-soft text-accent"
-                      : "text-ink hover:bg-row-hover"
-                  }`}
+                    path === activePath ? "bg-accent-soft text-accent" : "text-ink"
+                  } ${canEditFiles && path !== activePath ? "hover:bg-row-hover" : ""}`}
                 >
                   <FileText
                     aria-hidden="true"
@@ -194,7 +231,7 @@ export function FolderNavigation({
                       </span>
                     )}
                   </span>
-                </button>
+                </FileRow>
               </li>
             ))}
           </ul>
