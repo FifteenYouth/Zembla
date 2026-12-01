@@ -15,7 +15,11 @@ import { zhCN } from "../i18n/zh-CN";
 import { closeWork, createWorkDraft, type WorkFolderId } from "../ipc/client";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
-import { isWritingFolder, useWorkspaceFolder } from "../features/workspace/useWorkspaceFolder";
+import {
+  isWritingFolder,
+  useWorkspaceFolder,
+  type WorkspaceArea,
+} from "../features/workspace/useWorkspaceFolder";
 
 const tw = zhCN.workspace;
 const tf = zhCN.workFolders;
@@ -49,6 +53,7 @@ export function App() {
   const canEditFiles = isWritingFolder(selectedFolder);
   const selectedPath = useEditorStore((s) => s.activePath);
   const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
+  const selectedStatus = useEditorStore((s) => s.frontmatter?.fields.status);
 
   const dirty = useEditorStore((s) => s.dirty);
   const saving = useEditorStore((s) => s.saving);
@@ -200,7 +205,7 @@ export function App() {
     }
   }
 
-  async function onSelectFolder(folder: WorkFolderId) {
+  async function onSelectFolder(folder: WorkspaceArea) {
     const changed = await selectFolder(folder);
     if (changed) setDraftNotice("");
     return changed;
@@ -261,6 +266,8 @@ export function App() {
             onSelect={onSelectFolder}
             activePath={selectedPath}
             visible={sidebarVisible}
+            onCollapse={() => setSidebarVisible(false)}
+            workTitle={work.title}
             revision={folderRevision}
             readOnly={work.read_only || closing}
             canEditFiles={canEditFiles}
@@ -281,6 +288,18 @@ export function App() {
                   <PanelLeft size={15} strokeWidth={1.5} />
                 </button>
                 <span className="truncate font-medium text-ink">{selectedLabel ?? work.title}</span>
+                {selectedLabel && canEditFiles && (
+                  <span className="shrink-0 rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[11px] text-ink-soft">
+                    {tf.areas[selectedFolder].cn}
+                  </span>
+                )}
+                {(selectedStatus === "draft" ||
+                  selectedStatus === "revising" ||
+                  selectedStatus === "done") && (
+                  <span className="shrink-0 text-[11px] text-ink-faint">
+                    {zhCN.tree.statusLabels[selectedStatus]}
+                  </span>
+                )}
                 {work.read_only && <span className="text-[11px] text-accent">{tw.readonly}</span>}
               </div>
 
@@ -373,10 +392,12 @@ export function App() {
             {!canEditFiles ? (
               <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
                 <div className="w-full max-w-[68ch]">
-                  <h1 className="font-serif text-[26px] font-semibold text-ink">
-                    {tf.folders[selectedFolder]}
+                  <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
+                    {tf.areas[selectedFolder].cn}
                   </h1>
-                  <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
+                  <p className="mt-2 text-[13px] text-ink-soft">
+                    {selectedFolder === "preference" ? tf.preferencePending : tf.panelPending}
+                  </p>
                 </div>
               </div>
             ) : selectedPath ? (

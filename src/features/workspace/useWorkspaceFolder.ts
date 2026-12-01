@@ -2,16 +2,18 @@ import { useCallback, useRef, useState } from "react";
 import { useEditorStore } from "../editor/store";
 import { listWorkFolders, type WorkFolderId } from "../../ipc/client";
 
-export function isWritingFolder(folder: WorkFolderId) {
+export type WorkspaceArea = Exclude<WorkFolderId, "guide"> | "preference";
+
+export function isWritingFolder(folder: WorkspaceArea): folder is "outline" | "manuscript" {
   return folder === "outline" || folder === "manuscript";
 }
 
 export function useWorkspaceFolder() {
   const switchingFile = useRef(false);
-  const [selectedFolder, setSelectedFolder] = useState<WorkFolderId>("outline");
+  const [selectedFolder, setSelectedFolder] = useState<WorkspaceArea>("manuscript");
 
   const selectFolder = useCallback(
-    async (folder: WorkFolderId) => {
+    async (folder: WorkspaceArea) => {
       if (switchingFile.current || folder === selectedFolder) return false;
       switchingFile.current = true;
       try {
@@ -37,7 +39,8 @@ export function useWorkspaceFolder() {
         const folders = await listWorkFolders();
         if (!isWorkOpen() || useEditorStore.getState().activePath !== to || switchingFile.current)
           return;
-        const destination = folders.find((folder) => folder.files.includes(to))?.id;
+        const folder = folders.find((item) => item.files.includes(to))?.id;
+        const destination = folder === "guide" ? "board" : folder;
         if (destination && isWritingFolder(destination)) {
           setSelectedFolder(destination);
           return;
@@ -70,6 +73,6 @@ export function useWorkspaceFolder() {
     selectedFolder,
     selectFolder,
     followRenamedFile,
-    resetFolder: () => setSelectedFolder("outline"),
+    resetFolder: () => setSelectedFolder("manuscript"),
   };
 }

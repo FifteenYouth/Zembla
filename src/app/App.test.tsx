@@ -111,22 +111,26 @@ async function click(label: string) {
 
 describe("一级目录导航", () => {
   it("平铺显示同名旧稿并保存到所选原路径", async () => {
-    const navigation = container.querySelector('nav[aria-label="作品目录"]');
+    const navigation = container.querySelector('nav[aria-label="工作区分类"]');
     expect(
-      Array.from(navigation?.querySelectorAll("button") ?? [], (item) => item.textContent),
-    ).toEqual(["vague", "正文", "设定", "资料", "指南", "工作台"]);
-    const outlineIcon = navigation?.querySelector('button[aria-label="vague（大纲）"] svg');
-    const manuscriptIcon = navigation?.querySelector("button:nth-child(2) svg");
-    expect(outlineIcon?.getAttribute("width")).toBe("16");
+      Array.from(
+        navigation?.querySelectorAll("button[aria-pressed]") ?? [],
+        (item) => item.textContent,
+      ),
+    ).toEqual(["After", "Vague", "Before", "Clips", "Forge", "Preference"]);
+    const outlineIcon = navigation?.querySelector('button[title="Vague · 大纲"] svg');
+    const manuscriptIcon = navigation?.querySelector('button[title="After · 正文"] svg');
+    expect(outlineIcon?.getAttribute("width")).toBe("20");
     expect(manuscriptIcon).not.toBeNull();
     expect(outlineIcon?.innerHTML).not.toBe(manuscriptIcon?.innerHTML);
     expect(container.querySelector('[role="tree"]')).toBeNull();
-    expect(container.textContent).not.toMatch(/Preference|作品结构|版本树/);
+    expect(container.textContent).not.toMatch(/作品结构|版本树/);
 
+    await click("Vague");
     await click("大纲/_大纲.md");
     expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
 
-    await click("正文");
+    await click("After");
     expect(container.textContent).not.toContain("_大纲.md");
     expect(container.textContent).toContain("第一卷");
     expect(container.textContent).toContain("第二卷");
@@ -140,17 +144,36 @@ describe("一级目录导航", () => {
     expect(mocks.openFile).toHaveBeenLastCalledWith(firstDraft);
   });
 
+  it("收起导航栏后保留原活动栏和区域切换", async () => {
+    await click("收起文件树");
+    expect(container.querySelector('aside[aria-label="After"]')?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    await click("Vague");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("Vague");
+    await click("显示或隐藏作品目录");
+    expect(container.querySelector('aside[aria-label="Vague"]')?.getAttribute("aria-hidden")).toBe(
+      "false",
+    );
+    expect(container.querySelector('button[aria-label="大纲/_大纲.md"]')).not.toBeNull();
+  });
+
   it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {
-    await click("正文");
+    await click("After");
     await click(firstDraft);
     registerEditorContentGetter(() => "切换前保存。");
     await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
 
-    for (const label of ["设定", "资料", "指南", "工作台"]) {
-      await click(label);
+    for (const [tab, label] of [
+      ["Before", "设定"],
+      ["Clips", "资料与灵感"],
+      ["Forge", "工作台"],
+      ["Preference", "偏好"],
+    ] as const) {
+      await click(tab);
       expect(container.querySelector("main h1")?.textContent).toBe(label);
       expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).toBeNull();
-      expect(container.textContent).not.toContain("新建文稿");
+      expect(container.querySelector(`button[aria-label="新建文稿"]`)).toBeNull();
       if (label === "设定") {
         expect(container.querySelector('li[title="设定/林晚.md"]')?.textContent).toContain(
           "林晚.md",
@@ -166,7 +189,7 @@ describe("一级目录导航", () => {
     expect(mocks.saveFile).toHaveBeenCalledTimes(1);
     expect(mocks.openFile).toHaveBeenCalledTimes(1);
 
-    await click("vague");
+    await click("Vague");
     await click("大纲/_大纲.md");
     expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
   });
@@ -177,7 +200,7 @@ describe("一级目录导航", () => {
       finishSave = () => resolve({ new_hash: "hash-v2", saved_at: "2026-11-24T12:00:00Z" });
     });
     mocks.saveFile.mockReturnValueOnce(saving);
-    await click("正文");
+    await click("After");
     await click(firstDraft);
     const paragraph = container.querySelector("main .ProseMirror p");
     expect(paragraph?.textContent).toBe("原来的正文。");
@@ -185,14 +208,14 @@ describe("一级目录导航", () => {
       if (paragraph?.firstChild instanceof Text) paragraph.firstChild.appendData("刚加的一句。");
     });
 
-    await click("设定");
+    await click("Before");
     expect(mocks.saveFile).toHaveBeenCalledWith(
       firstDraft,
       expect.stringContaining("刚加的一句。"),
       "hash-v1",
       "auto",
     );
-    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("After");
     expect(container.querySelector("main .ProseMirror")?.textContent).toContain("刚加的一句。");
 
     await actAndFlush(() => finishSave?.());
@@ -200,7 +223,7 @@ describe("一级目录导航", () => {
   });
 
   it("打开的正文被外部移到设定时显示暂定面板", async () => {
-    await click("正文");
+    await click("After");
     await click(firstDraft);
     const movedPath = "设定/雨夜.md";
     const folders = [{ id: "entry", files: [movedPath] }];
@@ -215,7 +238,7 @@ describe("一级目录导航", () => {
   });
 
   it("外部新增文稿时刷新列表并保留当前文稿", async () => {
-    await click("正文");
+    await click("After");
     await click(secondDraft);
     const newDraft = "正文/晴天.md";
     mocks.listWorkFolders.mockResolvedValueOnce([
@@ -243,7 +266,7 @@ describe("一级目录导航", () => {
       line_ending: "lf",
       read_only: false,
     });
-    await click("正文");
+    await click("After");
     await click("新建文稿");
     const input = container.querySelector<HTMLInputElement>("#draft-title");
     expect(input).not.toBeNull();
@@ -259,21 +282,21 @@ describe("一级目录导航", () => {
   });
 
   it("保存失败或输入法组合期间留在当前正文", async () => {
-    await click("正文");
+    await click("After");
     await click(firstDraft);
     registerEditorContentGetter(() => "还在编辑。");
     await actAndFlush(() => {
       useEditorStore.getState().markDirtyFromEditor();
       useEditorStore.getState().setComposing(true);
     });
-    await click("vague");
+    await click("Vague");
     expect(mocks.saveFile).not.toHaveBeenCalled();
-    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("After");
 
     mocks.saveFile.mockRejectedValue(new Error("磁盘忙"));
     await actAndFlush(() => useEditorStore.getState().setComposing(false));
-    await click("设定");
-    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("正文");
+    await click("Before");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("After");
     expect(
       container.querySelector(`button[aria-label="${firstDraft}"]`)?.getAttribute("aria-current"),
     ).toBe("true");
@@ -282,7 +305,7 @@ describe("一级目录导航", () => {
   });
 
   it("上一份文稿保存失败时保留编辑内容和当前路径", async () => {
-    await click("正文");
+    await click("After");
     await click(firstDraft);
     mocks.saveFile.mockRejectedValue(new Error("磁盘忙"));
     registerEditorContentGetter(() => "等保存成功再切换。");

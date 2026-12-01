@@ -38,8 +38,14 @@ export const zhCN = {
   },
   workFolders: {
     navigation: "作品目录",
-    vague: "vague",
-    vagueLabel: "vague（大纲）",
+    areas: {
+      outline: { en: "Vague", cn: "大纲" },
+      manuscript: { en: "After", cn: "正文" },
+      entry: { en: "Before", cn: "设定" },
+      material: { en: "Clips", cn: "资料与灵感" },
+      board: { en: "Forge", cn: "工作台" },
+      preference: { en: "Preference", cn: "偏好" },
+    },
     folders: {
       outline: "大纲",
       manuscript: "正文",
@@ -55,6 +61,7 @@ export const zhCN = {
     retry: "重试",
     selectPrompt: "从左侧打开或新建文稿。",
     panelPending: "工作区待定。可从左侧查看现有文件。",
+    preferencePending: "偏好工作区待定。",
     create: "新建文稿",
     draftTitle: "文稿名称",
     confirmCreate: "创建",
@@ -69,6 +76,8 @@ export const zhCN = {
     outlineGroup: "大纲",
     manuscriptGroup: "正文",
     sidebarTabsLabel: "工作区分类",
+    railTitle: "SPACE",
+    settingsUnavailable: "设置（暂未开放）",
     workMark: "作品",
     navEyebrow: "YOUR WORKSPACE",
     navFoot: "本地作品 · 只在你的磁盘上",
