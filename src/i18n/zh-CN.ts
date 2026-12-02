@@ -70,6 +70,21 @@ export const zhCN = {
     saveBeforeCreate: "当前文稿还有未保存的内容，请先保存。",
     draftCreated: "新稿已创建。保存当前文稿后，可从左侧目录打开新稿。"
   },
+  settings: {
+    title: "设置",
+    close: "关闭设置",
+    categories: "设置分类",
+    sampleNotice: "前端样例，修改仅在当前窗口预览。",
+    modelHeading: "模型配置",
+    provider: "服务提供方",
+    compatibleProvider: "OpenAI 兼容接口",
+    localProvider: "本地模型",
+    endpoint: "接口地址",
+    modelName: "模型名称",
+    paletteHeading: "配色",
+    palettes: { warm: "暖纸", cool: "冷灰", dark: "夜墨" },
+    palettePreview: "写作区预览",
+  },
   tree: {
     searchPlaceholder: "搜索",
     searchShortcut: "Ctrl+P",
@@ -77,10 +92,8 @@ export const zhCN = {
     manuscriptGroup: "正文",
     sidebarTabsLabel: "工作区分类",
     railTitle: "SPACE",
-    settingsUnavailable: "设置（暂未开放）",
     workMark: "作品",
     navEyebrow: "YOUR WORKSPACE",
-    navFoot: "本地作品 · 只在你的磁盘上",
     collapseSidebar: "收起文件树",
     tabs: {
       after: "After",
@@ -98,7 +111,8 @@ export const zhCN = {
       preference: { en: "Preference", cn: "作品结构与层级" },
     },
     afterNoLevelsTitle: "还没有设置作品层级",
-    afterNoLevelsDesc: "当前作品尚未配置层级规则，不能直接在此创建章节或大纲。请前往 Preference 完成结构设置。",
+    afterNoLevelsDesc:
+      "当前作品尚未配置层级规则，不能直接在此创建章节或大纲。请前往 Preference 完成结构设置。",
     goToPreference: "前往设置层级",
     clipsIntro: "灵感碎片、网页摘录与笔记都收在这里；写进正文要用的设定，放 Before。",
     outlineSwitch: "大纲",
@@ -157,9 +171,11 @@ export const zhCN = {
     moveTargetPrompt: "选择目标父级节点：",
     moveSuccess: "已成功移动节点",
     insertPreviewTitle: "插入全书层级预览",
-    insertPreviewDesc: "将在全书范围内插入新层级。这会影响所有卷，已有的下属章节将被安全移入默认容器中，保持原有章节顺序与内容。",
+    insertPreviewDesc:
+      "将在全书范围内插入新层级。这会影响所有卷，已有的下属章节将被安全移入默认容器中，保持原有章节顺序与内容。",
     removePreviewTitle: "删除全书层级预览",
-    removePreviewDesc: "删除中间层级将把该层下的所有章节提升到所属卷中，保持原有顺序。被删除容器的大纲文件将安全归档，不会丢失。",
+    removePreviewDesc:
+      "删除中间层级将把该层下的所有章节提升到所属卷中，保持原有顺序。被删除容器的大纲文件将安全归档，不会丢失。",
     newLevelName: "新层级名称",
     defaultContainerName: "默认容器名称",
     affectedVolumes: "受影响的父级节点：",
@@ -171,7 +187,8 @@ export const zhCN = {
     cancel: "取消",
     deleteNodeTitle: "删除结构节点",
     deleteNodeWarning: "该操作会将所选节点及其文件移入系统回收站。",
-    hasChildrenWarning: "该节点下有子章节。请先将子章节移动至同卷其他节点，或选择连同所有子项一起移入回收站。",
+    hasChildrenWarning:
+      "该节点下有子章节。请先将子章节移动至同卷其他节点，或选择连同所有子项一起移入回收站。",
     deleteBranchConfirm: "连同所有子项移入回收站",
     addChildNode: "新建子节点",
     cantAddChildToLeaf: "最末层（叶子节点）下不可再添加子节点",
@@ -189,6 +206,65 @@ export const zhCN = {
     missingManuscript: "这一章还没有正文文件，点击下方按钮将按规范在「正文」目录下创建并打开。",
     missingOutline: "这一章还没有单章大纲。",
     selectPrompt: "从左侧文件树选择一章、大纲或设定。",
+    /** 切到工作面板前保存失败或正在组合输入时的提示（见 07 第 7 节）。 */
+    panelSwitchBlocked:
+      "编辑器里还有未保存的内容没能落盘，已留在编辑界面。先处理保存，再切换工作面板。",
+    panelSwitchBusy: "正在切换到工作面板…",
+    panels: {
+      eyebrow: "WORKSPACE PANEL",
+      badge: "基础容器",
+      footnote:
+        "本面板由 T4.0a 提供入口与容器，具体功能随后续任务接入；这里不放尚未实现的可用按钮。",
+      before: {
+        title: "设定（词条）",
+        summary:
+          "Before 的工作面板，用来浏览与整理人物、地点等设定词条。当前阶段只完成入口与容器，词条的阅读与编辑仍在左侧列表和编辑区进行。",
+        items: [
+          {
+            title: "词条仍在左侧打开",
+            desc: "在左侧 Before 列表里选中一个词条，就会回到编辑界面查看它；本面板暂时不重复一份列表，避免两处状态不一致。",
+          },
+          {
+            title: "后续接入的内容",
+            desc: "词条卡片、人物关系速览与「从正文提取设定」这类操作，安排在设定相关的后续任务里完成。",
+          },
+        ],
+      },
+      forge: {
+        title: "指南、工作台与其他",
+        summary:
+          "Forge 的工作面板，后续承载指南、关系图与剧情图等工作台视图。当前阶段只完成入口与容器，指南和工作台条目仍在左侧列表打开。",
+        items: [
+          {
+            title: "指南与工作台仍在左侧",
+            desc: "指南目录与 .board.json 视图配置都还挂在左侧 Forge 列表上，点开即在编辑区显示原始内容。",
+          },
+          {
+            title: "后续接入的内容",
+            desc: "指南的挂载预览与关系图画布，安排在阶段 9、10 的任务里实现，届时在这里铺开。",
+          },
+        ],
+      },
+      preference: {
+        title: "作品结构与作品版本",
+        summary:
+          "Preference 的工作面板。全书层级与作品结构管理仍在左侧栏完成；作品版本树会在 T4.2 接入，这里先把它的位置留出来。",
+        items: [
+          {
+            title: "结构管理仍在左侧",
+            desc: "层级规则、插入与删除层级、跨父节点移动章节这些操作都还在左侧 Preference 面板里，本阶段不改动它们的交互。",
+          },
+          {
+            title: "为什么先留空位",
+            desc: "版本树要等 T4.0 定下底层、T4.2a 定下数据与切换安全之后才有东西可画，现在只保证入口和容器就位。",
+          },
+        ],
+      },
+      versionTreeTitle: "作品版本树",
+      versionTreeDesc:
+        "主干、枝干、保存版本、比较差异与安全切换将在 T4.2 接入。当前还没有版本数据可显示。",
+      versionTreeEmpty: "暂无版本",
+    },
   },
   editor: {
     editModeLabel: "编辑",
@@ -221,7 +297,8 @@ export const zhCN = {
     convertToUtf8: "转换为 UTF-8",
     converting: "正在转换…",
     conflictTitle: "文件已被外部修改",
-    conflictDesc: "当前编辑器中有未保存的内容，磁盘上的文件同时也发生了变化。请选择处理方式（任意选择都会先留存快照，不会丢稿）：",
+    conflictDesc:
+      "当前编辑器中有未保存的内容，磁盘上的文件同时也发生了变化。请选择处理方式（任意选择都会先留存快照，不会丢稿）：",
     conflictKeepEditor: "保留编辑器内容",
     conflictKeepEditorHint: "覆盖磁盘文件，外部版本先存快照",
     conflictUseDisk: "采用磁盘内容",

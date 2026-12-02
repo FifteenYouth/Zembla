@@ -555,7 +555,7 @@ export function FileTree() {
   const error = useTreeStore((s) => s.error);
   const notice = useTreeStore((s) => s.notice);
   const activeTab = useTreeStore((s) => s.activeTab);
-  const setActiveTab = useTreeStore((s) => s.setActiveTab);
+  const switchTab = useTreeStore((s) => s.switchTab);
   const collapsedSections = useTreeStore((s) => s.collapsedSections);
   const sidebarVisible = useTreeStore((s) => s.sidebarVisible);
   const sidebarWidth = useTreeStore((s) => s.sidebarWidth);
@@ -915,7 +915,7 @@ export function FileTree() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("preference")}
+                  onClick={() => void switchTab("preference")}
                   className="mt-3 inline-flex items-center gap-1.5 rounded-sm bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
                 >
                   <SlidersHorizontal size={13} />
@@ -1016,7 +1016,6 @@ export function FileTree() {
             <strong className="block text-[12px] font-medium text-ink-soft">
               {tree?.work_title ?? t.workMark}
             </strong>
-            {t.navFoot}
           </div>
         </div>
       </aside>

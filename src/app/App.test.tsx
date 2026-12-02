@@ -158,6 +158,52 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="大纲/_大纲.md"]')).not.toBeNull();
   });
 
+  it("保留侧栏作品名并在双栏设置页切换模型配置和配色预览", async () => {
+    const sidebar = container.querySelector('aside[aria-label="After"]');
+    expect(sidebar?.querySelector("strong")?.textContent).toBe("雨城");
+    expect(sidebar?.textContent).not.toContain("本地作品 · 只在你的磁盘上");
+
+    const dialog = container.querySelector("dialog");
+    if (!dialog) throw new Error("找不到设置页");
+    // jsdom 暂未实现原生对话框的打开和关闭方法。
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+
+    await click("收起文件树");
+    await click("设置");
+    expect(dialog.open).toBe(true);
+    const categories = dialog.querySelector('nav[aria-label="设置分类"]');
+    expect(categories?.querySelector('[aria-current="page"]')?.textContent).toBe("模型配置");
+    expect(dialog.querySelector("section:not([hidden]) h3")?.textContent).toBe("模型配置");
+    expect(dialog.querySelector('select[name="provider"]')).not.toBeNull();
+    expect(dialog.querySelector('input[name="endpoint"]')).not.toBeNull();
+    const model = dialog.querySelector<HTMLInputElement>('input[name="model"]');
+    if (!model) throw new Error("找不到模型名称输入框");
+    model.value = "my-demo-model";
+
+    await click("配色");
+    expect(categories?.querySelector('[aria-current="page"]')?.textContent).toBe("配色");
+    expect(dialog.querySelectorAll("section:not([hidden])")).toHaveLength(1);
+    const darkPalette = dialog.querySelector<HTMLInputElement>(
+      'section:not([hidden]) input[value="dark"]',
+    );
+    expect(darkPalette?.checked).toBe(false);
+    await actAndFlush(() => darkPalette?.click());
+    expect(darkPalette?.checked).toBe(true);
+    expect(dialog.querySelector(".bg-stone-900")?.textContent).toContain("写作区预览");
+
+    await click("模型配置");
+    expect(dialog.querySelector("section:not([hidden]) h3")?.textContent).toBe("模型配置");
+    expect(model.value).toBe("my-demo-model");
+
+    await click("关闭设置");
+    expect(dialog.open).toBe(false);
+  });
+
   it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {
     await click("After");
     await click(firstDraft);

@@ -363,7 +363,6 @@ export function FolderNavigation({
           </div>
           <div className="shrink-0 border-t border-line px-[19px] py-3 text-[11px] leading-relaxed text-ink-faint">
             <strong className="block text-[12px] font-medium text-ink-soft">{workTitle}</strong>
-            {tt.navFoot}
           </div>
         </div>
       </aside>

@@ -16,6 +16,8 @@ import {
   type WorkTree,
 } from "../../ipc/client";
 import { zhCN } from "../../i18n/zh-CN";
+import { isPanelTab } from "../workspace/panel-tabs";
+import { runPanelSwitchGuard } from "../workspace/panel-switch";
 
 export type SelectedTarget = "outline" | "manuscript" | "file";
 export type SidebarTab = "after" | "before" | "clips" | "forge" | "preference";
@@ -35,6 +37,11 @@ interface TreeState {
   error: string;
   notice: string;
   activeTab: SidebarTab;
+  /**
+   * 当前分栏是工作面板，但作者刚在左侧选中了一个文件 / 章节，主区域要回到编辑界面。
+   * 见 07 第 7 节：切回作品文件时恢复正常编辑界面。切换分栏时重置。
+   */
+  panelHidden: boolean;
   expandedIds: Record<string, boolean>;
   collapsedSections: Record<string, boolean>;
   selectedNodeId: string | null;
@@ -49,6 +56,11 @@ interface TreeState {
   clearTree: () => void;
   clearNotice: () => void;
   setActiveTab: (tab: SidebarTab) => void;
+  /**
+   * 用户点活动栏时走这里：切到工作面板前先做一次收尾（T4.0a）。
+   * 收尾失败就留在当前界面并给出提示，绝不因为切换丢掉未保存的正文。
+   */
+  switchTab: (tab: SidebarTab) => Promise<void>;
   toggleExpand: (id: string) => void;
   setExpanded: (id: string, expanded: boolean) => void;
   toggleSection: (sectionId: string) => void;
@@ -128,6 +140,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   error: "",
   notice: "",
   activeTab: "after",
+  panelHidden: false,
   expandedIds: {},
   collapsedSections: {},
   selectedNodeId: null,
@@ -208,6 +221,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       mutating: false,
       error: "",
       notice: "",
+      panelHidden: false,
       expandedIds: {},
       collapsedSections: {},
       selectedNodeId: null,
@@ -220,6 +234,21 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   clearNotice: () => set({ notice: "" }),
 
   setActiveTab: (activeTab) => set({ activeTab }),
+
+  switchTab: async (tab) => {
+    const state = get();
+    const sameTab = state.activeTab === tab;
+    // 同分栏再点一次：面板被「选中文件」藏起来时，把它重新叫出来；其余情况什么都不做。
+    if (sameTab && !(isPanelTab(tab) && state.panelHidden)) return;
+    if (isPanelTab(tab)) {
+      const canLeave = await runPanelSwitchGuard();
+      if (!canLeave) {
+        set({ notice: zhCN.workspace.panelSwitchBlocked });
+        return;
+      }
+    }
+    set({ activeTab: tab, panelHidden: false });
+  },
 
   toggleExpand: (id) =>
     set((state) => ({
@@ -259,6 +288,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         selectedPath: path,
         selectedTarget: resolvedTarget,
         selectedStatus: node.status,
+        panelHidden: true,
         expandedIds: shouldExpand ? { ...state.expandedIds, [expandKey]: true } : state.expandedIds,
       };
     }),
@@ -279,6 +309,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         selectedPath: node.path,
         selectedTarget: "file",
         selectedStatus: node.status,
+        panelHidden: true,
       };
     }),
 
