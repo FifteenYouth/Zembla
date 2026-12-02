@@ -47,6 +47,28 @@ impl SettingsStore {
         parse_recent(&settings)
     }
 
+    pub fn harness_config(&self) -> Result<Option<Value>> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        Ok(read_settings(&self.path)?.remove("harness"))
+    }
+
+    pub fn update_harness_config<E: From<Error>>(
+        &self,
+        update: impl FnOnce(Option<Value>) -> std::result::Result<Value, E>,
+    ) -> std::result::Result<(), E> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let updated = update(settings.remove("harness"))?;
+        settings.insert("harness".into(), updated);
+        Ok(write_settings(&self.path, &settings)?)
+    }
+
     /// 在成功打开作品后登记；按提供的规范路径去重，不以 id 去重。
     /// 即使 ID 相同，不同路径也保留，供后续识别复制的作品。
     pub fn record_opened(&self, mut work: RecentWork) -> Result<()> {
@@ -70,10 +92,14 @@ impl SettingsStore {
         recent.insert(0, work);
         recent.truncate(MAX_RECENT);
         settings.insert("recentWorks".into(), serde_json::to_value(recent)?);
-        let mut bytes = serde_json::to_vec_pretty(&settings)?;
-        bytes.push(b'\n');
-        atomic_write(&self.path, &bytes)
+        write_settings(&self.path, &settings)
     }
+}
+
+fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(settings)?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
 }
 
 fn read_settings(path: &Path) -> Result<Map<String, Value>> {

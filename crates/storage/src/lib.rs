@@ -8,6 +8,7 @@
 // 阶段 0 只建骨架，依赖等阶段 1 起逐个用上；功能写完后重新打开这个 lint。
 #![allow(unused_crate_dependencies)]
 
+pub mod agent;
 pub mod atomic;
 pub mod db;
 pub mod encoding;

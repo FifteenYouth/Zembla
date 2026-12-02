@@ -11,10 +11,14 @@ use std::{fs, io, path::Path, sync::Mutex};
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_file_ops_log.sql")),
+    (
+        3,
+        include_str!("../migrations/0003_harness_session_settings.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 2;
+pub const LATEST_SCHEMA_VERSION: i32 = 3;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]

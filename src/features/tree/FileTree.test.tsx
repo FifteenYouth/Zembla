@@ -14,7 +14,25 @@ const ipcMocks = vi.hoisted(() => ({
   reorderTreeNodes: vi.fn(),
 }));
 
-vi.mock("../../ipc/client", () => ({
+vi.mock(import("../../ipc/client"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getAgentSettings: () =>
+    Promise.resolve([
+      {
+        settings: {
+          id: "legacy",
+          name: "DeepSeek",
+          provider: "deep_seek",
+          base_url: "",
+          model: "deepseek-flash",
+          extra_models: [],
+          advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 90 },
+        },
+        endpoint: "https://api.deepseek.com/chat/completions",
+        has_key: false,
+        key_required: true,
+      },
+    ]),
   listWorkTree: ipcMocks.listWorkTree,
   previewTreeImpact: ipcMocks.previewTreeImpact,
   createTreeNode: ipcMocks.createTreeNode,

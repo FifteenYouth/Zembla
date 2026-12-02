@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { IndentIncrease, PanelLeft } from "lucide-react";
+import { IndentIncrease, MessageCircle, PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
 import { TitleBar } from "./TitleBar";
@@ -13,13 +13,16 @@ import {
 } from "../features/editor/store";
 import { zhCN } from "../i18n/zh-CN";
 import {
+  agentApplyEdit,
   closeWork,
   createWorkDraft,
   createWorkFolder,
   trashWorkEntry,
   type WorkFileEntry,
   type WorkFolderId,
+  type AgentEdit,
 } from "../ipc/client";
+import { AgentSidebar } from "../features/agent/agent-sidebar";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import {
@@ -47,6 +50,9 @@ export function App() {
   const [closing, setClosing] = useState(false);
 
   const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [agentPanel, setAgentPanel] = useState<"closed" | "history" | "chat">("closed");
+  const agentVisible = agentPanel !== "closed";
+  const [applyingAgentEdit, setApplyingAgentEdit] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
   const [draftNotice, setDraftNotice] = useState("");
   const {
@@ -204,6 +210,7 @@ export function App() {
       }
       clearEditor();
       resetFolder();
+      setAgentPanel("closed");
       setDraftNotice("");
       setWork(null);
     } finally {
@@ -280,6 +287,28 @@ export function App() {
   }
 
   const canSwitchMode = isMarkdownPath(selectedPath);
+
+  async function applyAgentEdit(proposal: AgentEdit) {
+    if (!work || work.read_only || !beginFileAction()) throw new Error(zhCN.agent.applyFailed);
+    try {
+      const editor = useEditorStore.getState();
+      const current = editor.activePath;
+      if (
+        current?.toLowerCase() === proposal.path.toLowerCase() &&
+        (editor.dirty || editor.saving || editor.composing)
+      ) {
+        throw new Error(zhCN.agent.saveFirst);
+      }
+      setApplyingAgentEdit(true);
+      const path = await agentApplyEdit(work.id, proposal.id);
+      if (current?.toLowerCase() === path.toLowerCase())
+        await handleExternalFileChanged(current, "modified");
+      setFolderRevision((revision) => revision + 1);
+    } finally {
+      setApplyingAgentEdit(false);
+      endFileAction();
+    }
+  }
   const effectiveMode = canSwitchMode ? editorMode : "source";
 
   const saveIndicator = selectedPath
@@ -413,6 +442,18 @@ export function App() {
                 )}
                 <button
                   type="button"
+                  aria-controls="writing-assistant"
+                  aria-pressed={agentVisible}
+                  onClick={() =>
+                    setAgentPanel((current) => (current === "closed" ? "history" : "closed"))
+                  }
+                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[12px] hover:bg-bg-muted ${agentVisible ? "bg-accent-soft text-accent" : "bg-bg text-ink"}`}
+                >
+                  <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
+                  {zhCN.agent.title}
+                </button>
+                <button
+                  type="button"
                   disabled={closing}
                   onClick={() => void onCloseWork()}
                   className="h-7 rounded-sm border border-line bg-bg px-3 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50"
@@ -442,7 +483,7 @@ export function App() {
                 </div>
               </div>
             ) : selectedPath ? (
-              <div inert={closing} className="flex min-h-0 flex-1 flex-col">
+              <div inert={closing || applyingAgentEdit} className="flex min-h-0 flex-1 flex-col">
                 <EditorPane />
               </div>
             ) : (
@@ -451,6 +492,18 @@ export function App() {
               </div>
             )}
           </main>
+          <AgentSidebar
+            key={work.id}
+            workId={work.id}
+            panel={agentPanel}
+            activePath={selectedPath}
+            readOnly={work.read_only}
+            onApply={applyAgentEdit}
+            onPanelChange={(panel) =>
+              setAgentPanel((current) => (current === "closed" ? current : panel))
+            }
+            onClose={() => setAgentPanel("closed")}
+          />
         </div>
       ) : (
         <main className="min-h-0 flex-1 overflow-auto">

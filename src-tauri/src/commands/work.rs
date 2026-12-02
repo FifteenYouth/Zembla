@@ -83,7 +83,7 @@ pub struct RecentWorkInfo {
     pub path: String,
 }
 
-fn settings(
+pub(crate) fn settings(
     app: &tauri::AppHandle,
     services: &crate::state::WorkServices,
 ) -> Result<Arc<SettingsStore>, AppError> {

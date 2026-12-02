@@ -1,4 +1,5 @@
 /** IPC 薄封装：统一把后端错误转换为有类型的异常，并用 zod 校验外部命令返回。 */
+import { Channel } from "@tauri-apps/api/core";
 import { z } from "zod";
 import {
   commands,
@@ -89,6 +90,162 @@ export const createWork = (parentDir: string, title: string) =>
   call(() => commands.workCreate(parentDir, title, []));
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
+const agentAdvancedSchema = z.object({
+  temperature: z.number().nullable(),
+  max_output_tokens: z.number().int().nullable(),
+  timeout_seconds: z.number().int(),
+});
+export const defaultAgentAdvanced = {
+  temperature: null,
+  max_output_tokens: null,
+  timeout_seconds: 90,
+};
+const agentSettingsSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  provider: z.enum(["deep_seek", "open_ai", "compatible"]),
+  base_url: z.string(),
+  model: z.string(),
+  extra_models: z.array(z.string()),
+  advanced: agentAdvancedSchema.default(defaultAgentAdvanced),
+});
+const agentSettingsStatusSchema = z.object({
+  settings: agentSettingsSchema,
+  endpoint: z.string(),
+  has_key: z.boolean(),
+  key_required: z.boolean(),
+});
+const agentDocumentSchema = z.object({
+  text: z.string(),
+  hash: z.string(),
+  read_only: z.boolean(),
+});
+const agentEditSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  before: z.string(),
+  after: z.string(),
+});
+const agentEffortSchema = z.enum(["default", "low", "medium", "high", "max"]);
+const agentSessionSummarySchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  updated_at: z.string(),
+});
+const agentSessionSchema = z.object({
+  summary: agentSessionSummarySchema,
+  preferences: z.object({
+    endpoint: z.string(),
+    provider_id: z.string().nullable().optional(),
+    model: z.string(),
+    effort: agentEffortSchema,
+  }),
+  messages: z.array(
+    z.object({
+      role: z.enum(["user", "assistant", "notice"]),
+      content: z.string(),
+      model_context: z.array(z.unknown()).optional(),
+    }),
+  ),
+});
+
+export type AgentSettings = z.infer<typeof agentSettingsSchema>;
+export type AgentSettingsStatus = z.infer<typeof agentSettingsStatusSchema>;
+export type AgentEdit = z.infer<typeof agentEditSchema>;
+export type AgentEffort = z.infer<typeof agentEffortSchema>;
+export type AgentSession = z.infer<typeof agentSessionSchema>;
+export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
+export type AgentMessage = AgentSession["messages"][number];
+export const agentEfforts = agentEffortSchema.options;
+export const getAgentSettings = async () =>
+  agentSettingsStatusSchema.array().parse(await call(() => commands.agentGetSettings()));
+export const saveAgentSettings = async (settings: AgentSettings) =>
+  agentSettingsStatusSchema.parse(await call(() => commands.agentSaveSettings(settings)));
+export const saveAgentKey = async (
+  profileId: string,
+  provider: AgentSettings["provider"],
+  baseUrl: string,
+  key: string,
+) =>
+  z
+    .object({ endpoint: z.string(), has_key: z.boolean() })
+    .parse(await call(() => commands.agentSaveKey(profileId, provider, baseUrl, key)));
+export const discoverAgentModels = async (
+  profileId: string,
+  provider: AgentSettings["provider"],
+  baseUrl: string,
+) =>
+  z
+    .array(z.string())
+    .parse(await call(() => commands.agentDiscoverModels(profileId, provider, baseUrl)));
+export const testAgentConnection = async (profileId: string, endpoint: string) =>
+  z.string().parse(await call(() => commands.agentTestConnection(profileId, endpoint)));
+export const agentComplete = async (
+  input: string,
+  preferences: AgentSession["preferences"],
+  onText: (text: string) => void,
+) => {
+  const output = new Channel<string>();
+  output.onmessage = (chunk) => onText(z.string().parse(chunk));
+  return z
+    .string()
+    .parse(
+      await call(() =>
+        commands.agentComplete(
+          input,
+          { ...preferences, provider_id: preferences.provider_id ?? null },
+          output,
+        ),
+      ),
+    );
+};
+export const agentListSessions = async (workId: string) =>
+  agentSessionSummarySchema
+    .array()
+    .parse(JSON.parse(await call(() => commands.agentListSessions(workId))));
+export const agentLoadSession = async (workId: string, id: string) =>
+  agentSessionSchema.parse(JSON.parse(await call(() => commands.agentLoadSession(workId, id))));
+export const agentCreateSession = async (
+  workId: string,
+  preferences: AgentSession["preferences"],
+) =>
+  agentSessionSchema.parse(
+    JSON.parse(
+      await call(() =>
+        commands.agentCreateSession(workId, {
+          ...preferences,
+          provider_id: preferences.provider_id ?? null,
+        }),
+      ),
+    ),
+  );
+export const agentUpdateSession = async (
+  workId: string,
+  id: string,
+  update:
+    | { action: "append"; messages: AgentMessage[] }
+    | { action: "options"; model: string; effort: AgentEffort },
+) =>
+  agentSessionSchema.parse(
+    JSON.parse(await call(() => commands.agentUpdateSession(workId, id, JSON.stringify(update)))),
+  );
+export const agentListFiles = async (workId: string, directory: string | null) =>
+  z.array(z.string()).parse(await call(() => commands.agentListFiles(workId, directory)));
+export const agentReadFile = async (workId: string, file: string) =>
+  agentDocumentSchema.parse(await call(() => commands.agentReadFile(workId, file)));
+export const agentProposeEdit = async (
+  workId: string,
+  file: string,
+  baseHash: string,
+  content: string,
+) =>
+  agentEditSchema.parse(
+    await call(() => commands.agentProposeEdit(workId, file, baseHash, content)),
+  );
+export const agentApplyEdit = async (workId: string, editId: string) =>
+  z.string().parse(await call(() => commands.agentApplyEdit(workId, editId)));
+export const agentDiscardEdit = (editId: string) => call(() => commands.agentDiscardEdit(editId));
+
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
 const workFoldersSchema = z.array(
   z.object({

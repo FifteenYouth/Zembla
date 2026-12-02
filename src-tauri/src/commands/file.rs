@@ -107,7 +107,7 @@ fn active_work_context(
     ))
 }
 
-fn ensure_writable(read_only: bool) -> Result<(), AppError> {
+pub(crate) fn ensure_writable(read_only: bool) -> Result<(), AppError> {
     if read_only {
         return Err(AppError::new(
             ErrorCode::InvalidPath,

@@ -1,6 +1,7 @@
 import { Cpu, Palette, X } from "lucide-react";
 import { useState, type RefObject } from "react";
 import { zhCN } from "../../i18n/zh-CN";
+import { ModelSettings } from "./model-settings";
 
 const t = zhCN.settings;
 
@@ -14,8 +15,6 @@ const palettes = [
   { id: "cool", swatch: "bg-slate-600", preview: "border-slate-300 bg-slate-100 text-slate-900" },
   { id: "dark", swatch: "bg-amber-400", preview: "border-stone-700 bg-stone-900 text-stone-100" },
 ] as const;
-
-const controlClass = "h-9 w-full rounded-sm border border-line bg-bg px-2.5 text-[13px] text-ink";
 
 export function SettingsDialog({
   id,
@@ -101,33 +100,6 @@ export function SettingsDialog({
   );
 }
 
-function ModelSettings() {
-  return (
-    <div className="grid gap-4 md:grid-cols-2">
-      <label className="grid min-w-0 gap-1.5 text-[12px] text-ink-soft">
-        {t.provider}
-        <select name="provider" className={controlClass} defaultValue="compatible">
-          <option value="compatible">{t.compatibleProvider}</option>
-          <option value="local">{t.localProvider}</option>
-        </select>
-      </label>
-      <label className="grid min-w-0 gap-1.5 text-[12px] text-ink-soft">
-        {t.modelName}
-        <input name="model" className={controlClass} placeholder="demo-model" />
-      </label>
-      <label className="grid min-w-0 gap-1.5 text-[12px] text-ink-soft md:col-span-2">
-        {t.endpoint}
-        <input
-          name="endpoint"
-          type="url"
-          className={controlClass}
-          placeholder="https://example.com/v1"
-        />
-      </label>
-    </div>
-  );
-}
-
 function PaletteSettings({ groupId }: { groupId: string }) {
   const [palette, setPalette] = useState<(typeof palettes)[number]>(palettes[0]);
 
@@ -149,7 +121,10 @@ function PaletteSettings({ groupId }: { groupId: string }) {
               className="peer sr-only"
             />
             <span className="flex items-center gap-2 rounded-sm border border-line px-2.5 py-2 text-[12px] text-ink-soft hover:bg-bg-subtle peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-ink peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">
-              <span aria-hidden="true" className={`size-3 shrink-0 rounded-full ${option.swatch}`} />
+              <span
+                aria-hidden="true"
+                className={`size-3 shrink-0 rounded-full ${option.swatch}`}
+              />
               {t.palettes[option.id]}
             </span>
           </label>

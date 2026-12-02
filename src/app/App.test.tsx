@@ -13,6 +13,19 @@ const mocks = vi.hoisted(() => ({
   createWorkFolder: vi.fn(),
   previewWorkTrash: vi.fn(),
   trashWorkEntry: vi.fn(),
+  getAgentSettings: vi.fn(),
+  saveAgentSettings: vi.fn(),
+  saveAgentKey: vi.fn(),
+  discoverAgentModels: vi.fn(),
+  testAgentConnection: vi.fn(),
+  agentCreateSession: vi.fn(),
+  agentListSessions: vi.fn(),
+  agentLoadSession: vi.fn(),
+  agentUpdateSession: vi.fn(),
+  agentComplete: vi.fn(),
+  agentReadFile: vi.fn(),
+  agentProposeEdit: vi.fn(),
+  agentApplyEdit: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -40,6 +53,19 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   createWorkFolder: mocks.createWorkFolder,
   previewWorkTrash: mocks.previewWorkTrash,
   trashWorkEntry: mocks.trashWorkEntry,
+  getAgentSettings: mocks.getAgentSettings,
+  saveAgentSettings: mocks.saveAgentSettings,
+  saveAgentKey: mocks.saveAgentKey,
+  discoverAgentModels: mocks.discoverAgentModels,
+  testAgentConnection: mocks.testAgentConnection,
+  agentCreateSession: mocks.agentCreateSession,
+  agentListSessions: mocks.agentListSessions,
+  agentLoadSession: mocks.agentLoadSession,
+  agentUpdateSession: mocks.agentUpdateSession,
+  agentComplete: mocks.agentComplete,
+  agentReadFile: mocks.agentReadFile,
+  agentProposeEdit: mocks.agentProposeEdit,
+  agentApplyEdit: mocks.agentApplyEdit,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -50,6 +76,20 @@ import { registerEditorContentGetter, useEditorStore } from "../features/editor/
 const firstDraft = "正文/第一卷/雨夜.md";
 const secondDraft = "正文/第二卷/雨夜.md";
 const manuscriptFolders = ["正文/第一卷", "正文/第二卷"];
+const deepSeek = {
+  settings: {
+    id: "legacy",
+    name: "DeepSeek",
+    provider: "deep_seek",
+    base_url: "",
+    model: "deepseek-flash",
+    extra_models: [],
+    advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 90 },
+  },
+  endpoint: "https://api.deepseek.com/chat/completions",
+  has_key: true,
+  key_required: true,
+} satisfies client.AgentSettingsStatus;
 
 function manuscript(files = [firstDraft, secondDraft], directories = manuscriptFolders) {
   return { id: "manuscript", directory: "正文", files, directories };
@@ -62,6 +102,8 @@ beforeEach(async () => {
   vi.resetAllMocks();
   useEditorStore.getState().clearEditor();
   mocks.recentWorks.mockResolvedValue([]);
+  mocks.getAgentSettings.mockResolvedValue([deepSeek]);
+  mocks.agentListSessions.mockResolvedValue([]);
   mocks.select.mockResolvedValue("D:\\雨城");
   mocks.openWork.mockResolvedValue({
     id: "1",
@@ -114,7 +156,9 @@ async function actAndFlush(action: () => void) {
 
 async function click(label: string) {
   const button = Array.from(container.querySelectorAll("button")).find(
-    (item) => item.textContent?.trim() === label || item.getAttribute("aria-label") === label,
+    (item) =>
+      !item.closest("[hidden]") &&
+      (item.textContent?.trim() === label || item.getAttribute("aria-label") === label),
   );
   expect(button, label).toBeDefined();
   await actAndFlush(() => button?.click());
@@ -142,6 +186,171 @@ async function openFileMenu(trigger: HTMLButtonElement) {
 }
 
 describe("一级目录导航", () => {
+  it("在助手侧栏查看工具输出并核对建议后才调用写入", async () => {
+    const hash = "1".repeat(64);
+    const endpoint = "https://api.deepseek.com/chat/completions";
+    let session: client.AgentSession = {
+      summary: { id: "session-1", title: null, updated_at: "2026-11-24T12:00:00Z" },
+      preferences: { endpoint, model: "deepseek-flash", effort: "default" },
+      messages: [],
+    };
+    mocks.agentCreateSession.mockResolvedValue(session);
+    mocks.agentUpdateSession.mockImplementation(
+      (_workId, _id, update: { messages: client.AgentMessage[] }) => {
+        session = { ...session, messages: [...session.messages, ...update.messages] };
+        return Promise.resolve(session);
+      },
+    );
+    function reply(name: string, args: Record<string, string>) {
+      return JSON.stringify({
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: name,
+            type: "function",
+            function: { name, arguments: JSON.stringify(args) },
+          },
+        ],
+      });
+    }
+    mocks.agentComplete
+      .mockResolvedValueOnce(reply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(
+        reply("propose_edit", { path: firstDraft, base_hash: hash, content: "新的正文" }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "请确认。" }));
+    mocks.agentReadFile.mockResolvedValue({ text: "旧的正文", hash, read_only: false });
+    mocks.agentProposeEdit.mockResolvedValue({
+      id: "draft-1",
+      path: firstDraft,
+      before: "旧的正文",
+      after: "新的正文",
+    });
+    mocks.agentApplyEdit.mockResolvedValue(firstDraft);
+
+    await click("写作助手");
+    await click("新对话");
+    const assistant = container.querySelector('aside[aria-label="写作助手"]:not([hidden])');
+    if (!assistant) throw new Error("找不到写作助手侧栏");
+    const input = assistant.querySelector("textarea");
+    if (!input) throw new Error("找不到写作助手输入框");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "帮我修改第一章",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("发送");
+    expect(assistant.querySelector('pre[aria-label="磁盘原文"]')?.textContent).toBe("旧的正文");
+    expect(assistant.querySelector('pre[aria-label="建议内容"]')?.textContent).toBe("新的正文");
+    expect(assistant.querySelector('[role="log"]')?.textContent).toContain("读取 Markdown 文件");
+    expect(mocks.agentApplyEdit).not.toHaveBeenCalled();
+    await click("确认并应用");
+    expect(mocks.agentApplyEdit).toHaveBeenCalledWith("1", "draft-1");
+    expect(assistant.textContent).toContain("已应用建议");
+  });
+
+  it("切换会话时恢复各自消息、模型与推理强度", async () => {
+    const sessions: client.AgentSession[] = ["alpha", "beta"].map((id, index) => ({
+      summary: { id, title: id, updated_at: "2026-11-24T12:00:00Z" },
+      preferences: {
+        endpoint: "https://api.deepseek.com/chat/completions",
+        model: index ? "deepseek-v4-pro" : "deepseek-flash",
+        effort: index ? "high" : "low",
+      },
+      messages: [{ role: "assistant", content: `回复 ${id}` }],
+    }));
+    mocks.agentListSessions.mockResolvedValue(sessions.map(({ summary }) => summary));
+    mocks.agentLoadSession.mockImplementation((_workId, id) =>
+      Promise.resolve(sessions.find((session) => session.summary.id === id)),
+    );
+    await click("写作助手");
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    expect(assistant?.querySelector("textarea")).toBeNull();
+    expect(mocks.agentLoadSession).not.toHaveBeenCalled();
+    const chooseSession = async (title: string) => {
+      const button = Array.from(
+        assistant?.querySelectorAll<HTMLButtonElement>("li button") ?? [],
+      ).find((node) => node.querySelector("span[title]")?.getAttribute("title") === title);
+      if (!button) throw new Error("找不到会话历史");
+      await actAndFlush(() => button.click());
+    };
+    await chooseSession("alpha");
+    expect(assistant?.querySelector('button[aria-label="选择模型"]')?.textContent).toBe(
+      "deepseek-flash",
+    );
+    expect(assistant?.querySelector('button[aria-label="推理强度（Effort）"]')?.textContent).toBe(
+      "低",
+    );
+    await click("返回会话历史");
+    await chooseSession("beta");
+    expect(assistant?.querySelector('button[aria-label="选择模型"]')?.textContent).toBe(
+      "deepseek-v4-pro",
+    );
+    expect(assistant?.querySelector('button[aria-label="推理强度（Effort）"]')?.textContent).toBe(
+      "高",
+    );
+    expect(assistant?.querySelector('[role="log"]')?.textContent).toContain("回复 beta");
+    expect(assistant?.querySelector('[role="log"]')?.textContent).not.toContain("回复 alpha");
+    await click("关闭写作助手");
+    await click("写作助手");
+    expect(assistant?.querySelector("textarea")).toBeNull();
+  });
+
+  it("新对话从不同服务商选择模型并应用 Effort 滑杆", async () => {
+    const gateway = {
+      ...deepSeek,
+      settings: {
+        ...deepSeek.settings,
+        id: "gateway",
+        name: "写作网关",
+        provider: "compatible",
+        base_url: "https://example.com/v1",
+        model: "writing-demo",
+      },
+      endpoint: "https://example.com/v1/chat/completions",
+    } satisfies client.AgentSettingsStatus;
+    mocks.getAgentSettings.mockResolvedValue([deepSeek, gateway]);
+    await click("写作助手");
+    await click("新对话");
+    expect(mocks.agentCreateSession).not.toHaveBeenCalled();
+    await click("选择模型");
+    expect(container.querySelector('[role="group"][aria-label="选择模型"]')?.textContent).toContain(
+      "写作网关",
+    );
+    await click("writing-demo");
+    await click("推理强度（Effort）");
+    const slider = container.querySelector<HTMLInputElement>('aside form input[type="range"]');
+    if (!slider) throw new Error("找不到推理强度滑杆");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(slider, "3");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("应用");
+    expect(
+      container.querySelector('aside form button[aria-label="推理强度（Effort）"]')?.textContent,
+    ).toBe("高");
+    const input = container.querySelector<HTMLTextAreaElement>("aside form textarea");
+    if (!input) throw new Error("找不到消息输入框");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "继续写",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    mocks.agentCreateSession.mockRejectedValue(new Error("模拟会话创建失败"));
+    await click("发送");
+    expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", {
+      provider_id: "gateway",
+      endpoint: gateway.endpoint,
+      model: "writing-demo",
+      effort: "high",
+    });
+  });
+
   it("就地展开同名旧稿并保存到所选原路径", async () => {
     const navigation = container.querySelector('nav[aria-label="工作区分类"]');
     expect(
@@ -243,6 +452,7 @@ describe("一级目录导航", () => {
   });
 
   it("保留侧栏作品名并在双栏设置页切换模型配置和配色预览", async () => {
+    mocks.testAgentConnection.mockResolvedValue("OK");
     const sidebar = container.querySelector('aside[aria-label="After"]');
     expect(sidebar?.querySelector("strong")?.textContent).toBe("雨城");
     expect(sidebar?.textContent).not.toContain("本地作品 · 只在你的磁盘上");
@@ -265,13 +475,31 @@ describe("一级目录导航", () => {
     expect(dialog.querySelector("section:not([hidden]) h3")?.textContent).toBe("模型配置");
     expect(dialog.querySelector('select[name="provider"]')).not.toBeNull();
     expect(dialog.querySelector('input[name="endpoint"]')).not.toBeNull();
-    const model = dialog.querySelector<HTMLInputElement>('input[name="model"]');
-    if (!model) throw new Error("找不到模型名称输入框");
-    model.value = "my-demo-model";
+    expect(dialog.querySelector('[aria-label="API Key 状态"]')?.textContent).toContain("已录入");
+    await click("测试连接");
+    expect(dialog.querySelector('[aria-label="连接输出"]')?.textContent).toContain("OK");
+    await click("模型列表");
+    const model = dialog.querySelector<HTMLSelectElement>('select[name="model"]');
+    const manual = [...dialog.querySelectorAll<HTMLInputElement>("label input")].find(
+      (input) => input.closest("label")?.textContent === "手动添加模型 ID",
+    );
+    if (!model || !manual) throw new Error("找不到模型设置");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        manual,
+        "my-demo-model",
+      );
+      manual.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("添加模型");
+    await actAndFlush(() => {
+      model.value = "my-demo-model";
+      model.dispatchEvent(new Event("change", { bubbles: true }));
+    });
 
     await click("配色");
     expect(categories?.querySelector('[aria-current="page"]')?.textContent).toBe("配色");
-    expect(dialog.querySelectorAll("section:not([hidden])")).toHaveLength(1);
+    expect(dialog.querySelectorAll("section[id]:not([hidden])")).toHaveLength(1);
     const darkPalette = dialog.querySelector<HTMLInputElement>(
       'section:not([hidden]) input[value="dark"]',
     );
@@ -286,6 +514,104 @@ describe("一级目录导航", () => {
 
     await click("关闭设置");
     expect(dialog.open).toBe(false);
+  });
+
+  it("新建独立服务商后获取模型和保存高级参数，原有服务商仍可打开", async () => {
+    const baseUrl = "https://example.com/v1";
+    const apiKey = "test-placeholder";
+    mocks.saveAgentKey.mockResolvedValue({
+      endpoint: `${baseUrl}/chat/completions`,
+      has_key: true,
+    });
+    mocks.discoverAgentModels.mockResolvedValue(["writing-demo"]);
+    mocks.saveAgentSettings.mockImplementation((settings: client.AgentSettings) =>
+      Promise.resolve({
+        settings,
+        endpoint: `${baseUrl}/chat/completions`,
+        has_key: true,
+        key_required: true,
+      }),
+    );
+
+    const dialog = container.querySelector("dialog");
+    if (!dialog) throw new Error("找不到模型配置");
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    await click("收起文件树");
+    await click("设置");
+    await click("添加服务商");
+    const panel = dialog.querySelector("[data-provider-panel]:not([hidden])");
+    const endpoint = panel?.querySelector<HTMLInputElement>('input[name="endpoint"]');
+    const key = panel?.querySelector<HTMLInputElement>('input[type="password"]');
+    const name = [...(panel?.querySelectorAll<HTMLInputElement>("label input") ?? [])].find(
+      (input) => input.closest("label")?.textContent === "显示名称",
+    );
+    if (!panel || !endpoint || !key || !name) throw new Error("找不到新增服务商表单");
+    await actAndFlush(() => {
+      const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      value?.set?.call(endpoint, baseUrl);
+      endpoint.dispatchEvent(new Event("input", { bubbles: true }));
+      value?.set?.call(name, "写作网关");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    key.value = apiKey;
+    await click("保存密钥");
+
+    const profileId: unknown = mocks.saveAgentKey.mock.calls[0]?.[0];
+    if (typeof profileId !== "string") throw new Error("没有生成独立的服务商 ID");
+    expect(profileId).not.toBe("legacy");
+    expect(mocks.saveAgentKey).toHaveBeenCalledExactlyOnceWith(
+      profileId,
+      "compatible",
+      baseUrl,
+      apiKey,
+    );
+    expect(key.value).toBe("");
+    expect(mocks.saveAgentSettings).not.toHaveBeenCalled();
+    expect(panel.querySelector('[aria-label="API Key 状态"]')?.textContent).toContain("已录入");
+    await click("模型列表");
+    await click("获取模型列表");
+    expect(mocks.discoverAgentModels).toHaveBeenCalledExactlyOnceWith(
+      profileId,
+      "compatible",
+      baseUrl,
+    );
+    await click("添加模型 writing-demo");
+    await click("高级设置");
+    const timeout = [...panel.querySelectorAll<HTMLInputElement>('input[type="number"]')].find(
+      (input) => input.closest("label")?.textContent === "请求超时（秒）",
+    );
+    if (!timeout) throw new Error("找不到高级参数");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        timeout,
+        "180",
+      );
+      timeout.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("保存模型配置");
+    expect(mocks.saveAgentSettings).toHaveBeenCalledExactlyOnceWith({
+      id: profileId,
+      name: "写作网关",
+      provider: "compatible",
+      base_url: baseUrl,
+      model: "writing-demo",
+      extra_models: ["writing-demo"],
+      advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 180 },
+    });
+    await click("DeepSeek");
+    expect(
+      dialog.querySelector<HTMLInputElement>(
+        '[data-provider-panel]:not([hidden]) input[name="endpoint"]',
+      )?.value,
+    ).toBe("https://api.deepseek.com");
+    await click("写作网关");
+    expect(
+      dialog.querySelector<HTMLInputElement>(
+        '[data-provider-panel]:not([hidden]) input[name="endpoint"]',
+      )?.value,
+    ).toBe(baseUrl);
   });
 
   it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {

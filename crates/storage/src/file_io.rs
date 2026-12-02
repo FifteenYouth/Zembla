@@ -232,7 +232,7 @@ pub fn convert_file_to_utf8(
     open_file(work_root, db, manifest, path)
 }
 
-fn ensure_file_indexed(
+pub(crate) fn ensure_file_indexed(
     work_root: &WorkRoot,
     db: &WorkDb,
     manifest: &Manifest,

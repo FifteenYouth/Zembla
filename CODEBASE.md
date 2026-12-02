@@ -32,7 +32,7 @@ src-tauri/                 桌面入口、权限、命令、事件和会话服�
 crates/core/               纯领域逻辑和格式解析
 crates/storage/            作品会话、文件系统、索引、监听和迁移
 crates/snapshot/           快照策略和查询接口
-crates/llm-proxy/          模型代理的 crate 骨架
+crates/llm-proxy/          Chat Completions 代理与 Windows 凭据
 fixtures/                  示例作品及共享测试数据
 scripts/                   分层依赖检查
 .github/workflows/         Windows 检查和安装包打包
@@ -86,7 +86,7 @@ React / Zustand → src/ipc/client.ts → src/ipc/bindings.ts
 | Forge | `board` | 指南、工作台 | 暂定面板 |
 | Preference | `preference` | 无内容目录 | 暂定面板 |
 
-- **布局和标签。** [FolderNavigation](src/features/workspace/FolderNavigation.tsx) 渲染共享的 [ActivityRailView](src/features/tree/ActivityRail.tsx)，加上可折叠、可拖宽的导航栏。默认选中 After。活动栏仍可在导航栏收起时切换。导航栏搜索框当前是占位。活动栏底部的设置按钮打开[双栏设置页](src/features/settings/settings-dialog.tsx)，提供模型配置和配色的前端样例。区域显示名与目录中文名放在 [zh-CN.ts](src/i18n/zh-CN.ts)。`Vague` 对应 `outline`，磁盘目录仍由作品清单决定。
+- **布局和标签。** [FolderNavigation](src/features/workspace/FolderNavigation.tsx) 渲染共享的 [ActivityRailView](src/features/tree/ActivityRail.tsx)，加上可折叠、可拖宽的导航栏。默认选中 After。活动栏仍可在导航栏收起时切换。导航栏搜索框当前是占位。活动栏底部的设置按钮打开[双栏设置页](src/features/settings/settings-dialog.tsx)，可管理多个模型服务商并预览配色。区域显示名与目录中文名放在 [zh-CN.ts](src/i18n/zh-CN.ts)。`Vague` 对应 `outline`，磁盘目录仍由作品清单决定。
 - **列表。** `useWorkFolders` → `listWorkFolders` → `file_list_folders` → `work_folders::list_folders`。存储层按 `Manifest.groups` 分组，并枚举大纲和正文的磁盘子目录。[WritingFileTree](src/features/workspace/writing-file-tree.tsx) 就地展开文件夹，打开文稿时仍传完整作品相对路径。文件变化后用 `folderRevision` 更新列表。[文件命令](src-tauri/src/commands/file.rs) · [目录存储](crates/storage/src/work_folders.rs)
 - **切区。** `App.onSelectFolder` → `selectFolder` → `openTargetFile(null)`。编辑器必须通过保存和输入法检查并清除活动文稿，区域才会切换。`isWritingFolder` 将编辑器、编辑操作与应用级编辑快捷键限制在 After、Vague。当前区域内打开文稿由 `App.onOpenFile` 调 `openTargetFile(path)`。[区域状态](src/features/workspace/useWorkspaceFolder.ts) · [App](src/app/App.tsx)
 - **文件管理。** 一级目录和子目录都可排他新建 Markdown 文件或文件夹。删除通过 `file_preview_trash` 展示磁盘条目，再由 `file_trash_entry` 比对确认清单并走操作日志回收。若目标包含当前文稿，前端先保存并退出该文稿。兼容旧树的 `file_create_manuscript` 和层级操作仍走原有命令。[App](src/app/App.tsx) · [文件区存储](crates/storage/src/work_folders.rs)
@@ -131,7 +131,8 @@ React / Zustand → src/ipc/client.ts → src/ipc/bindings.ts
 - **旧树代码仍编译并有测试。** [FileTree](src/features/tree/FileTree.tsx)、[树 store](src/features/tree/store.ts)、[PreferencePanel](src/features/preference/PreferencePanel.tsx) 和 [层级模板](src/features/preference/templates.ts) 保留早期层级交互。主应用现在挂载平铺导航。复用的是 `ActivityRailView` 和旧树模块中的宽度约定，旧 `ActivityRail` 的 store 接线仍服务 `FileTree`。找当前界面以 `App` 的挂载关系为准。
 - **旧 IPC 仍注册。** `tree_*`、`hierarchy_*`、`file_create_manuscript` 在注册表内。层级算法和数据格式兼容仍值得维护。当前的独立新建和浏览走 `file_create_draft`、`file_list_folders`。[注册表](src-tauri/src/lib.rs#L201) · [旧树命令](src-tauri/src/commands/tree.rs) · [层级存储](crates/storage/src/tree.rs)
 - **快照已用于保存和保护流程。** 当前注册表没有独立的快照浏览命令，主界面也没有历史浏览页。数据库预留表、类型、依赖声明和旧计划都要通过命令注册及组件挂载确认实际接入程度。
-- **Harness 待重新规划。** [llm-proxy](crates/llm-proxy/src/lib.rs) 目前只有骨架和错误类型。没有已挂载的模型调用、提案或 Agent 编辑流程。Pi 记录是历史预研。[Harness 状态](docs/plan/06-Agent.md) · [Agent 库预研](docs/adr/0001-agent-库.md)
+- **Harness。** [写作助手右侧栏](src/features/agent/agent-sidebar.tsx) 从历史列表进入对话，显示实时回复和工具状态。[会话存储](crates/storage/src/agent/conversations.rs) 在作品数据库内保存历史及模型、推理强度和服务商绑定。会话设置列由 [0003 迁移](crates/storage/migrations/0003_harness_session_settings.sql) 添加。[工具循环](src/features/agent/harness.ts) 校验模型返回并调用文件工具，确认写入时核对基准哈希并创建快照。
+- **模型配置。** [设置界面](src/features/settings/model-settings.tsx) 通过 `agent_get_settings` 读取配置列表，通过 `agent_save_settings` 按服务商 ID 保存配置。`agent_save_key` 将页面临时录入的密钥写入 Windows 凭据管理器。`agent_discover_models` 使用该服务商的 `/models`，`agent_test_connection` 发出独立测试请求，`agent_complete` 通过 IPC 通道交付 Chat Completions 文本增量。[Harness 命令](src-tauri/src/commands/agent.rs) · [模型代理](crates/llm-proxy/src/lib.rs)
 - **工作面板基础。** [WorkspacePanel](src/features/workspace/WorkspacePanel.tsx) 有独立组件测试，主界面仍显示由 [App](src/app/App.tsx) 渲染的占位面板。[面板切换保护](src/features/workspace/panel-switch.ts) 接在旧文件树的 store 中，主界面继续走 `FolderNavigation` 和 `useWorkspaceFolder`。
 
 ## 7. 按任务找入口

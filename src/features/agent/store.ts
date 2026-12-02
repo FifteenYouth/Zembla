@@ -1,0 +1,208 @@
+import { createStore } from "zustand/vanilla";
+import { zhCN } from "../../i18n/zh-CN";
+import {
+  agentCreateSession,
+  agentDiscardEdit,
+  agentListSessions,
+  agentLoadSession,
+  agentUpdateSession,
+  type AgentEdit,
+  type AgentEffort,
+  type AgentMessage,
+  type AgentSession,
+  type AgentSessionSummary,
+} from "../../ipc/client";
+import { runHarness, type ChatMessage } from "./harness";
+
+const t = zhCN.agent;
+export const agentSettingsChanged = "zembla-agent-settings-changed";
+export const providerModels = {
+  deep_seek: ["deepseek-flash", "deepseek-v4-pro"],
+  open_ai: ["gpt-5.4-mini", "gpt-5.4"],
+  compatible: [],
+} as const;
+type Preferences = AgentSession["preferences"];
+
+interface AgentState {
+  sessions: AgentSessionSummary[];
+  session: AgentSession | null;
+  proposals: Record<string, AgentEdit>;
+  progress: AgentMessage[];
+  streaming: string;
+  initialized: boolean;
+  busy: boolean;
+  error: string;
+  initialize: () => Promise<void>;
+  select: (id: string) => Promise<void>;
+  start: () => void;
+  options: (model: string, effort: AgentEffort) => Promise<void>;
+  send: (text: string, activePath: string | null, preferences: Preferences) => Promise<void>;
+  decide: (apply?: (proposal: AgentEdit) => Promise<void>) => Promise<void>;
+  reset: () => void;
+}
+
+export function createAgentStore(workId: string) {
+  let generation = 0;
+  const initial = {
+    sessions: [],
+    session: null,
+    proposals: {},
+    progress: [],
+    streaming: "",
+    initialized: false,
+    busy: false,
+    error: "",
+  };
+  return createStore<AgentState>((set, get) => {
+    const setSession = (session: AgentSession, moveToFront = false) => {
+      const sessions = get().sessions;
+      set({
+        session,
+        sessions: moveToFront
+          ? [session.summary, ...sessions.filter(({ id }) => id !== session.summary.id)]
+          : sessions.map((item) => (item.id === session.summary.id ? session.summary : item)),
+      });
+    };
+    async function perform(task: (isCurrent: () => boolean) => Promise<void>, fallback: string) {
+      if (get().busy) return;
+      const current = ++generation;
+      const isCurrent = () => current === generation;
+      set({ busy: true, error: "", streaming: "", progress: [] });
+      try {
+        await task(isCurrent);
+      } catch (err) {
+        if (isCurrent()) set({ error: err instanceof Error ? err.message : fallback });
+      } finally {
+        if (isCurrent()) set({ busy: false });
+      }
+    }
+    const append = (id: string, messages: AgentMessage[]) =>
+      agentUpdateSession(workId, id, { action: "append", messages });
+
+    return {
+      ...initial,
+      initialize: async () => {
+        if (get().initialized) return;
+        await perform(async (isCurrent) => {
+          const sessions = await agentListSessions(workId);
+          if (isCurrent()) set({ sessions, initialized: true });
+        }, t.historyFailed);
+      },
+      select: async (id) => {
+        if (get().session?.summary.id === id) return;
+        await perform(async (isCurrent) => {
+          const session = await agentLoadSession(workId, id);
+          if (isCurrent()) setSession(session);
+        }, t.historyFailed);
+      },
+      start: () => {
+        if (!get().busy) set({ session: null, error: "", progress: [], streaming: "" });
+      },
+      options: async (model, effort) => {
+        const session = get().session;
+        if (
+          !session ||
+          (session.preferences.model === model && session.preferences.effort === effort)
+        )
+          return;
+        await perform(async (isCurrent) => {
+          const updated = await agentUpdateSession(workId, session.summary.id, {
+            action: "options",
+            model,
+            effort,
+          });
+          if (isCurrent()) setSession(updated);
+        }, t.historyFailed);
+      },
+      send: async (text, activePath, preferences) => {
+        const previous = get().session;
+        if (!text.trim() || (previous && get().proposals[previous.summary.id])) return;
+        if (
+          previous &&
+          (previous.preferences.endpoint !== preferences.endpoint ||
+            (previous.preferences.provider_id ?? "legacy") !==
+              (preferences.provider_id ?? "legacy"))
+        ) {
+          set({ error: t.endpointChanged });
+          return;
+        }
+        await perform(async (isCurrent) => {
+          const session = previous ?? (await agentCreateSession(workId, preferences));
+          if (!isCurrent()) return;
+          setSession(session, true);
+          const id = session.summary.id;
+          const saved = await append(id, [{ role: "user", content: text.trim() }]);
+          if (!isCurrent()) return;
+          setSession(saved, true);
+          const history: ChatMessage[] = saved.messages.flatMap(
+            ({ role, content, model_context }) =>
+              role === "notice" ? [] : [{ role, content, model_context }],
+          );
+          let modelContext: unknown[] | undefined;
+          try {
+            const reply = await runHarness({
+              workId,
+              preferences: saved.preferences,
+              history,
+              activePath,
+              isCurrent,
+              onProposal: (proposal) => set({ proposals: { ...get().proposals, [id]: proposal } }),
+              onContext: (context) => {
+                modelContext = context;
+              },
+              onText: (delta) => set({ streaming: get().streaming + delta }),
+              onNotice: (content) =>
+                set({ progress: [...get().progress, { role: "notice", content }], streaming: "" }),
+            });
+            if (reply !== null && isCurrent()) {
+              set({
+                progress: [
+                  ...get().progress,
+                  { role: "assistant", content: reply, model_context: modelContext },
+                ],
+                streaming: "",
+              });
+            }
+          } finally {
+            const { progress } = get();
+            if (isCurrent() && progress.length) {
+              const updated = await append(id, progress);
+              if (isCurrent()) {
+                setSession(updated, true);
+                set({ progress: [] });
+              }
+            }
+          }
+        }, t.requestFailed);
+      },
+      decide: async (apply) => {
+        const id = get().session?.summary.id;
+        if (!id) return;
+        const proposal = get().proposals[id];
+        if (!proposal) return;
+        await perform(async (isCurrent) => {
+          if (apply) await apply(proposal);
+          else await agentDiscardEdit(proposal.id);
+          if (!isCurrent()) return;
+          const proposals = { ...get().proposals };
+          delete proposals[id];
+          set({ proposals });
+          const content = apply ? t.applied : t.discarded;
+          set({ progress: [{ role: "notice", content }] });
+          const updated = await append(id, [{ role: "notice", content }]);
+          if (isCurrent()) {
+            setSession(updated, true);
+            set({ progress: [] });
+          }
+        }, t.applyFailed);
+      },
+      reset: () => {
+        generation++;
+        for (const proposal of Object.values(get().proposals)) {
+          void agentDiscardEdit(proposal.id).catch(() => undefined);
+        }
+        set(initial);
+      },
+    };
+  });
+}

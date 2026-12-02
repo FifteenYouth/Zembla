@@ -1,0 +1,209 @@
+use crate::{Error, Result, db::WorkDb, work::current_utc};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effort {
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl Effort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Preferences {
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    pub model: String,
+    pub effort: Effort,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Notice,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_context: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    pub id: String,
+    pub title: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Serialize)]
+pub struct Conversation {
+    pub summary: Summary,
+    pub preferences: Preferences,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Update {
+    Append { messages: Vec<Message> },
+    Options { model: String, effort: Effort },
+}
+
+fn validate_model(model: &str) -> Result<()> {
+    if model.trim().is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
+        return Err(Error::InvalidPath("模型名称无效。".into()));
+    }
+    Ok(())
+}
+
+pub fn list(db: &WorkDb) -> Result<Vec<Summary>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT id, title, updated_at FROM conversations WHERE mode = 'harness' AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC")?;
+        let rows = stmt.query_map([], |row| Ok(Summary { id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    })
+}
+
+pub fn load(db: &WorkDb, id: &str) -> Result<Conversation> {
+    db.with_conn(|conn| read(conn, id))
+}
+
+fn read(conn: &rusqlite::Connection, id: &str) -> Result<Conversation> {
+    let row: Option<(Option<String>, String, String, String)> = conn.query_row(
+        "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = 'harness' AND harness_settings IS NOT NULL",
+        [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).optional()?;
+    let (title, updated_at, preferences, messages) =
+        row.ok_or_else(|| Error::InvalidPath("这条写作助手会话不存在。".into()))?;
+    Ok(Conversation {
+        summary: Summary {
+            id: id.into(),
+            title,
+            updated_at,
+        },
+        preferences: serde_json::from_str(&preferences)?,
+        messages: serde_json::from_str(&messages)?,
+    })
+}
+
+pub fn create(db: &WorkDb, preferences: Preferences) -> Result<Conversation> {
+    validate_model(&preferences.model)?;
+    let id = ulid::Ulid::generate().to_string();
+    let now = current_utc()?;
+    db.with_conn(|conn| {
+        conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, 'harness', ?2, ?2, '[]', ?3)", params![id, now, serde_json::to_string(&preferences)?])?;
+        Ok(Conversation { summary: Summary { id, title: None, updated_at: now }, preferences, messages: Vec::new() })
+    })
+}
+
+pub fn update(db: &WorkDb, id: &str, update: Update) -> Result<Conversation> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let mut conversation = read(&tx, id)?;
+        match update {
+            Update::Append { messages } => {
+                if messages.is_empty() || messages.len() > 48 {
+                    return Err(Error::InvalidPath("会话消息数量无效。".into()));
+                }
+                for message in &messages {
+                    if message.content.trim().is_empty() || message.content.len() > 2 * 1024 * 1024 {
+                        return Err(Error::InvalidPath("会话消息为空或过长。".into()));
+                    }
+                    if let Some(context) = &message.model_context {
+                        if !matches!(message.role, Role::Assistant) || serde_json::to_vec(context)?.len() > 2 * 1024 * 1024 {
+                            return Err(Error::InvalidPath("会话的模型上下文过长或无效。".into()));
+                        }
+                    }
+                    if conversation.summary.title.is_none() && matches!(message.role, Role::User) {
+                        let title: String = message.content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+                        conversation.summary.title = Some(title);
+                    }
+                }
+                conversation.messages.extend(messages);
+                conversation.summary.updated_at = current_utc()?;
+                tx.execute("UPDATE conversations SET title = ?2, updated_at = ?3, messages = ?4 WHERE id = ?1", params![id, conversation.summary.title, conversation.summary.updated_at, serde_json::to_string(&conversation.messages)?])?;
+            }
+            Update::Options { model, effort } => {
+                validate_model(&model)?;
+                conversation.preferences.model = model;
+                conversation.preferences.effort = effort;
+                tx.execute("UPDATE conversations SET harness_settings = ?2 WHERE id = ?1", params![id, serde_json::to_string(&conversation.preferences)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(conversation)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopens_independent_conversations_with_their_models_and_messages() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let first = create(&db, preferences.clone()).unwrap().summary.id;
+        let second = create(&db, preferences).unwrap().summary.id;
+        update(
+            &db,
+            &first,
+            Update::Append {
+                messages: vec![Message {
+                    role: Role::User,
+                    content: "续写 第一章".into(),
+                    model_context: None,
+                }],
+            },
+        )
+        .unwrap();
+        update(
+            &db,
+            &first,
+            Update::Options {
+                model: "another-model".into(),
+                effort: Effort::High,
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let reopened = WorkDb::open(&path).unwrap();
+        assert_eq!(list(&reopened).unwrap().len(), 2);
+        let saved = load(&reopened, &first).unwrap();
+        assert_eq!(saved.summary.title.as_deref(), Some("续写 第一章"));
+        assert_eq!(saved.preferences.model, "another-model");
+        assert_eq!(saved.preferences.effort.as_str(), "high");
+        assert_eq!(saved.messages[0].content, "续写 第一章");
+        assert!(load(&reopened, &second).unwrap().messages.is_empty());
+    }
+}

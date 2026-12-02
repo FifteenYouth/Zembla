@@ -5,6 +5,9 @@ use thiserror::Error;
 /// `llm-proxy` 层错误。
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("模型配置无效：{0}")]
+    Config(String),
+
     /// 网络请求失败。
     #[error("网络请求失败：{0}")]
     Network(String),
@@ -18,7 +21,7 @@ pub enum Error {
     RateLimit,
 
     /// 凭据管理器操作失败。
-    #[error("读取凭据失败：{0}")]
+    #[error("无法访问 Windows 凭据管理器：{0}")]
     Keyring(String),
 
     /// 请求被取消。

@@ -3,7 +3,10 @@
 //! 阶段 0 先保留类型骨架，避免后面改命令签名。第一版保持单窗口、一个
 //! 窗口、一个作品。
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, RwLock},
+};
 
 /// 全局设置（阶段 5 起填充字段）。
 #[derive(Debug, Default)]
@@ -31,6 +34,7 @@ pub struct OpenWork {
 /// 作品会话、最近作品存储、文件监听及窗口关闭放行标志。
 #[derive(Default)]
 pub struct WorkServices {
+    pub(crate) agent_edit: Arc<Mutex<HashMap<String, crate::commands::agent::PendingEdit>>>,
     pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
     pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,
