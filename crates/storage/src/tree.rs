@@ -650,29 +650,14 @@ mod tests {
     use crate::{
         recent::SettingsStore, work::create_work, work_access::open_work, work_manager::WorkManager,
     };
-    use std::{fs, path::Path, time::Instant};
+    use std::time::Instant;
     use tempfile::tempdir;
-
-    fn copy_dir_recursive(src: &Path, dst: &Path) {
-        fs::create_dir_all(dst).unwrap();
-        for entry in fs::read_dir(src).unwrap() {
-            let entry = entry.unwrap();
-            let src_path = entry.path();
-            let dst_path = dst.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir_recursive(&src_path, &dst_path);
-            } else {
-                fs::copy(&src_path, &dst_path).unwrap();
-            }
-        }
-    }
 
     #[test]
     fn builds_merged_tree_and_groups_for_sample_work() {
         let tmp = tempdir().unwrap();
-        let sample_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/示例作品");
         let work_dir = tmp.path().join("示例拷贝");
-        copy_dir_recursive(&sample_src, &work_dir);
+        crate::legacy_sample::copy_legacy_sample(&work_dir);
 
         let settings = SettingsStore::new(tmp.path().join("settings.json"));
         let mut manager = WorkManager::new();

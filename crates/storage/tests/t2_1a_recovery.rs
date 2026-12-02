@@ -21,33 +21,10 @@ use zembla_storage::{
     work_manager::WorkManager,
 };
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/示例作品")
-        .canonicalize()
-        .unwrap()
-}
+#[path = "support/legacy_sample.rs"]
+mod legacy_sample;
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".zembla")
-        {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else {
-            fs::copy(&src_path, &dst_path).unwrap();
-        }
-    }
-}
+use legacy_sample::copy_legacy_sample;
 
 fn snapshot_all_bytes(dir: &Path, prefix: &str, out: &mut HashMap<String, Vec<u8>>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -154,7 +131,7 @@ fn child_crash_mid_rename() {
 fn killed_mid_rename_recovers_disk_and_db_on_reopen() {
     let tmp = tempfile::tempdir().unwrap();
     let work_dir = tmp.path().join("中文作品_改名恢复");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let mut original_bytes = HashMap::new();
     snapshot_all_bytes(&work_dir, "", &mut original_bytes);
@@ -373,7 +350,7 @@ fn child_crash_mid_batch_link_rewrite() {
 fn killed_mid_batch_link_rewrite_recovers_all_files() {
     let tmp = tempfile::tempdir().unwrap();
     let work_dir = tmp.path().join("中文作品_批量链接恢复");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let mut original_bytes = HashMap::new();
     snapshot_all_bytes(&work_dir, "", &mut original_bytes);

@@ -1,10 +1,6 @@
 //! T2.5 验收集成测试：链接索引、歧义解析、改名/移动级联更新、快照留存、代码块保护与失败回滚。
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, fs, path::Path};
 use tempfile::tempdir;
 use zembla_core::{path::WorkPath, work::LevelDef};
 use zembla_storage::{
@@ -20,33 +16,10 @@ use zembla_storage::{
     work_manager::WorkManager,
 };
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/示例作品")
-        .canonicalize()
-        .unwrap()
-}
+#[path = "support/legacy_sample.rs"]
+mod legacy_sample;
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".zembla")
-        {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else {
-            fs::copy(&src_path, &dst_path).unwrap();
-        }
-    }
-}
+use legacy_sample::copy_legacy_sample;
 
 fn snapshot_all_bytes(dir: &Path, prefix: &str, out: &mut HashMap<String, Vec<u8>>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -73,7 +46,7 @@ fn snapshot_all_bytes(dir: &Path, prefix: &str, out: &mut HashMap<String, Vec<u8
 fn sample_work_indexes_links_and_resolves_paths_aliases_and_ambiguity_priority() {
     let tmp = tempdir().unwrap();
     let work_dir = tmp.path().join("示例作品_链接解析");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let settings = SettingsStore::new(tmp.path().join("settings.json"));
     let mut manager = WorkManager::new();
@@ -175,7 +148,7 @@ fn sample_work_indexes_links_and_resolves_paths_aliases_and_ambiguity_priority()
 fn rename_updates_links_preserves_alias_anchor_and_code_blocks_and_creates_snapshots() {
     let tmp = tempdir().unwrap();
     let work_dir = tmp.path().join("改名级联_测试");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let root = WorkRoot::new(&work_dir).unwrap();
     // 在笔记里补充含别名、锚点、代码块与转义的测试用例，并包含 CRLF + BOM。
@@ -280,7 +253,7 @@ fn rename_updates_links_preserves_alias_anchor_and_code_blocks_and_creates_snaps
 fn rename_to_ambiguous_name_rewrites_links_with_disambiguating_path() {
     let tmp = tempdir().unwrap();
     let work_dir = tmp.path().join("重名歧义_测试");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let settings = SettingsStore::new(tmp.path().join("settings.json"));
     let mut manager = WorkManager::new();
@@ -314,7 +287,7 @@ fn rename_to_ambiguous_name_rewrites_links_with_disambiguating_path() {
 fn rename_disambiguated_entry_updates_path_and_frontmatter_title_and_chapter_self_anchor() {
     let tmp = tempdir().unwrap();
     let work_dir = tmp.path().join("路径与章节锚点_测试");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let settings = SettingsStore::new(tmp.path().join("settings.json"));
     let mut manager = WorkManager::new();
@@ -363,7 +336,7 @@ fn rename_disambiguated_entry_updates_path_and_frontmatter_title_and_chapter_sel
 fn move_node_updates_path_qualified_links() {
     let tmp = tempdir().unwrap();
     let work_dir = tmp.path().join("移动更新路径_测试");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let root = WorkRoot::new(&work_dir).unwrap();
     let note_wp = WorkPath::new("资料/笔记/雨城气候笔记.md").unwrap();

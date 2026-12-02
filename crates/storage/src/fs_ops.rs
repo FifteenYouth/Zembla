@@ -2616,27 +2616,6 @@ mod tests {
     use tempfile::tempdir;
     use zembla_core::work::LevelDef;
 
-    fn copy_dir_recursive(src: &Path, dst: &Path) {
-        fs::create_dir_all(dst).unwrap();
-        for entry in fs::read_dir(src).unwrap() {
-            let entry = entry.unwrap();
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(".zembla")
-            {
-                continue;
-            }
-            let src_path = entry.path();
-            let dst_path = dst.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir_recursive(&src_path, &dst_path);
-            } else {
-                fs::copy(&src_path, &dst_path).unwrap();
-            }
-        }
-    }
-
     fn snapshot_all_bytes(dir: &Path, prefix: &str, out: &mut HashMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -2661,9 +2640,8 @@ mod tests {
     #[test]
     fn create_rename_reorder_and_preview_links_keep_outline_and_manuscript_in_sync() {
         let tmp = tempdir().unwrap();
-        let sample_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/示例作品");
         let work_dir = tmp.path().join("中文作品_T24");
-        copy_dir_recursive(&sample_src, &work_dir);
+        crate::legacy_sample::copy_legacy_sample(&work_dir);
 
         let settings = SettingsStore::new(tmp.path().join("settings.json"));
         let mut manager = WorkManager::new();
@@ -2832,9 +2810,8 @@ mod tests {
     #[test]
     fn lists_affected_link_files_for_entry_rename_or_delete() {
         let tmp = tempdir().unwrap();
-        let sample_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/示例作品");
         let work_dir = tmp.path().join("链接查找测试");
-        copy_dir_recursive(&sample_src, &work_dir);
+        crate::legacy_sample::copy_legacy_sample(&work_dir);
 
         let settings = SettingsStore::new(tmp.path().join("settings.json"));
         let mut manager = WorkManager::new();

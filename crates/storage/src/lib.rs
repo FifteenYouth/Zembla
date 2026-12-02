@@ -34,3 +34,7 @@ pub mod work_manager;
 pub mod work_access;
 
 pub mod work_fs;
+
+#[cfg(test)]
+#[path = "../tests/support/legacy_sample.rs"]
+mod legacy_sample;

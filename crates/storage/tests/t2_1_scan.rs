@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use zembla_core::work::FileKind;
 use zembla_storage::{
@@ -14,33 +14,10 @@ use zembla_storage::{
     work_manager::WorkManager,
 };
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/示例作品")
-        .canonicalize()
-        .unwrap()
-}
+#[path = "support/legacy_sample.rs"]
+mod legacy_sample;
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".zembla")
-        {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else {
-            fs::copy(&src_path, &dst_path).unwrap();
-        }
-    }
-}
+use legacy_sample::copy_legacy_sample;
 
 fn count_disk_files(dir: &Path) -> usize {
     let mut count = 0;
@@ -86,7 +63,7 @@ fn snapshot_all_bytes(dir: &Path, prefix: &str, out: &mut HashMap<String, Vec<u8
 fn opening_sample_work_scans_exact_file_count_and_recovers_after_db_deletion() {
     let tmp = tempfile::tempdir().unwrap();
     let work_dir = tmp.path().join("示例作品拷贝");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let mut original_bytes = HashMap::new();
     snapshot_all_bytes(&work_dir, "", &mut original_bytes);
@@ -159,7 +136,7 @@ fn opening_sample_work_scans_exact_file_count_and_recovers_after_db_deletion() {
 fn rescan_preserves_ids_detects_changes_and_ignores_temp_system_and_links() {
     let tmp = tempfile::tempdir().unwrap();
     let work_dir = tmp.path().join("测试作品");
-    copy_dir_recursive(&fixture_dir(), &work_dir);
+    copy_legacy_sample(&work_dir);
 
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("秘密.md"), b"secret").unwrap();
