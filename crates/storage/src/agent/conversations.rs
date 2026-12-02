@@ -2,6 +2,30 @@ use crate::{Error, Result, db::WorkDb, work::current_utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    Manuscript,
+    Outline,
+    Entry,
+    Material,
+    Board,
+    Preference,
+}
+
+impl Area {
+    fn mode(self) -> &'static str {
+        match self {
+            Self::Manuscript => "harness",
+            Self::Outline => "harness_outline",
+            Self::Entry => "harness_entry",
+            Self::Material => "harness_material",
+            Self::Board => "harness_board",
+            Self::Preference => "harness_preference",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effort {
@@ -78,25 +102,25 @@ fn validate_model(model: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn list(db: &WorkDb) -> Result<Vec<Summary>> {
+pub fn list(db: &WorkDb, area: Area) -> Result<Vec<Summary>> {
     db.with_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT id, title, updated_at FROM conversations WHERE mode = 'harness' AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC")?;
-        let rows = stmt.query_map([], |row| Ok(Summary { id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)? }))?;
+        let mut stmt = conn.prepare("SELECT id, title, updated_at FROM conversations WHERE mode = ?1 AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC")?;
+        let rows = stmt.query_map([area.mode()], |row| Ok(Summary { id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)? }))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     })
 }
 
-pub fn load(db: &WorkDb, id: &str) -> Result<Conversation> {
-    db.with_conn(|conn| read(conn, id))
+pub fn load(db: &WorkDb, area: Area, id: &str) -> Result<Conversation> {
+    db.with_conn(|conn| read(conn, area, id))
 }
 
-fn read(conn: &rusqlite::Connection, id: &str) -> Result<Conversation> {
+fn read(conn: &rusqlite::Connection, area: Area, id: &str) -> Result<Conversation> {
     let row: Option<(Option<String>, String, String, String)> = conn.query_row(
-        "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = 'harness' AND harness_settings IS NOT NULL",
-        [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = ?2 AND harness_settings IS NOT NULL",
+        [id, area.mode()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).optional()?;
     let (title, updated_at, preferences, messages) =
-        row.ok_or_else(|| Error::InvalidPath("这条写作助手会话不存在。".into()))?;
+        row.ok_or_else(|| Error::InvalidPath("当前区域没有这条助手会话。".into()))?;
     Ok(Conversation {
         summary: Summary {
             id: id.into(),
@@ -108,20 +132,20 @@ fn read(conn: &rusqlite::Connection, id: &str) -> Result<Conversation> {
     })
 }
 
-pub fn create(db: &WorkDb, preferences: Preferences) -> Result<Conversation> {
+pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conversation> {
     validate_model(&preferences.model)?;
     let id = ulid::Ulid::generate().to_string();
     let now = current_utc()?;
     db.with_conn(|conn| {
-        conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, 'harness', ?2, ?2, '[]', ?3)", params![id, now, serde_json::to_string(&preferences)?])?;
+        conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, ?2, ?3, ?3, '[]', ?4)", params![id, area.mode(), now, serde_json::to_string(&preferences)?])?;
         Ok(Conversation { summary: Summary { id, title: None, updated_at: now }, preferences, messages: Vec::new() })
     })
 }
 
-pub fn update(db: &WorkDb, id: &str, update: Update) -> Result<Conversation> {
+pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conversation> {
     db.with_conn(|conn| {
         let tx = conn.transaction()?;
-        let mut conversation = read(&tx, id)?;
+        let mut conversation = read(&tx, area, id)?;
         match update {
             Update::Append { messages } => {
                 if messages.is_empty() || messages.len() > 48 {
@@ -172,10 +196,14 @@ mod tests {
             model: "default-model".into(),
             effort: Effort::Default,
         };
-        let first = create(&db, preferences.clone()).unwrap().summary.id;
-        let second = create(&db, preferences).unwrap().summary.id;
+        let first = create(&db, Area::Manuscript, preferences.clone())
+            .unwrap()
+            .summary
+            .id;
+        let second = create(&db, Area::Outline, preferences).unwrap().summary.id;
         update(
             &db,
+            Area::Manuscript,
             &first,
             Update::Append {
                 messages: vec![Message {
@@ -188,6 +216,7 @@ mod tests {
         .unwrap();
         update(
             &db,
+            Area::Manuscript,
             &first,
             Update::Options {
                 model: "another-model".into(),
@@ -198,12 +227,33 @@ mod tests {
         drop(db);
 
         let reopened = WorkDb::open(&path).unwrap();
-        assert_eq!(list(&reopened).unwrap().len(), 2);
-        let saved = load(&reopened, &first).unwrap();
+        assert_eq!(list(&reopened, Area::Manuscript).unwrap()[0].id, first);
+        assert_eq!(list(&reopened, Area::Manuscript).unwrap().len(), 1);
+        assert_eq!(list(&reopened, Area::Outline).unwrap()[0].id, second);
+        assert_eq!(list(&reopened, Area::Outline).unwrap().len(), 1);
+        let saved = load(&reopened, Area::Manuscript, &first).unwrap();
         assert_eq!(saved.summary.title.as_deref(), Some("续写 第一章"));
         assert_eq!(saved.preferences.model, "another-model");
         assert_eq!(saved.preferences.effort.as_str(), "high");
         assert_eq!(saved.messages[0].content, "续写 第一章");
-        assert!(load(&reopened, &second).unwrap().messages.is_empty());
+        assert!(
+            load(&reopened, Area::Outline, &second)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(load(&reopened, Area::Outline, &first).is_err());
+        assert!(
+            update(
+                &reopened,
+                Area::Outline,
+                &first,
+                Update::Options {
+                    model: "unrelated".into(),
+                    effort: Effort::Default
+                }
+            )
+            .is_err()
+        );
     }
 }

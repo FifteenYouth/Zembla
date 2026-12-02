@@ -2,17 +2,18 @@ import { createStore } from "zustand/vanilla";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   agentCreateSession,
-  agentDiscardEdit,
+  agentDiscardChange,
   agentListSessions,
   agentLoadSession,
   agentUpdateSession,
-  type AgentEdit,
+  type AgentChange,
   type AgentEffort,
   type AgentMessage,
   type AgentSession,
   type AgentSessionSummary,
 } from "../../ipc/client";
-import { runHarness, type ChatMessage } from "./harness";
+import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { runHarness, type AgentPermission, type ChatMessage, type ToolName } from "./harness";
 
 const t = zhCN.agent;
 export const agentSettingsChanged = "zembla-agent-settings-changed";
@@ -26,9 +27,10 @@ type Preferences = AgentSession["preferences"];
 interface AgentState {
   sessions: AgentSessionSummary[];
   session: AgentSession | null;
-  proposals: Record<string, AgentEdit>;
+  proposals: Record<string, AgentChange>;
   progress: AgentMessage[];
   streaming: string;
+  activeTool: ToolName | null;
   initialized: boolean;
   busy: boolean;
   error: string;
@@ -36,12 +38,17 @@ interface AgentState {
   select: (id: string) => Promise<void>;
   start: () => void;
   options: (model: string, effort: AgentEffort) => Promise<void>;
-  send: (text: string, activePath: string | null, preferences: Preferences) => Promise<void>;
-  decide: (apply?: (proposal: AgentEdit) => Promise<void>) => Promise<void>;
+  send: (
+    text: string,
+    activePath: string | null,
+    preferences: Preferences,
+    permission: AgentPermission,
+  ) => Promise<void>;
+  decide: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   reset: () => void;
 }
 
-export function createAgentStore(workId: string) {
+export function createAgentStore(workId: string, area: WorkspaceArea) {
   let generation = 0;
   const initial = {
     sessions: [],
@@ -49,6 +56,7 @@ export function createAgentStore(workId: string) {
     proposals: {},
     progress: [],
     streaming: "",
+    activeTool: null,
     initialized: false,
     busy: false,
     error: "",
@@ -67,7 +75,7 @@ export function createAgentStore(workId: string) {
       if (get().busy) return;
       const current = ++generation;
       const isCurrent = () => current === generation;
-      set({ busy: true, error: "", streaming: "", progress: [] });
+      set({ busy: true, error: "", streaming: "", progress: [], activeTool: null });
       try {
         await task(isCurrent);
       } catch (err) {
@@ -77,21 +85,21 @@ export function createAgentStore(workId: string) {
       }
     }
     const append = (id: string, messages: AgentMessage[]) =>
-      agentUpdateSession(workId, id, { action: "append", messages });
+      agentUpdateSession(workId, area, id, { action: "append", messages });
 
     return {
       ...initial,
       initialize: async () => {
         if (get().initialized) return;
         await perform(async (isCurrent) => {
-          const sessions = await agentListSessions(workId);
+          const sessions = await agentListSessions(workId, area);
           if (isCurrent()) set({ sessions, initialized: true });
         }, t.historyFailed);
       },
       select: async (id) => {
         if (get().session?.summary.id === id) return;
         await perform(async (isCurrent) => {
-          const session = await agentLoadSession(workId, id);
+          const session = await agentLoadSession(workId, area, id);
           if (isCurrent()) setSession(session);
         }, t.historyFailed);
       },
@@ -106,7 +114,7 @@ export function createAgentStore(workId: string) {
         )
           return;
         await perform(async (isCurrent) => {
-          const updated = await agentUpdateSession(workId, session.summary.id, {
+          const updated = await agentUpdateSession(workId, area, session.summary.id, {
             action: "options",
             model,
             effort,
@@ -114,7 +122,7 @@ export function createAgentStore(workId: string) {
           if (isCurrent()) setSession(updated);
         }, t.historyFailed);
       },
-      send: async (text, activePath, preferences) => {
+      send: async (text, activePath, preferences, permission) => {
         const previous = get().session;
         if (!text.trim() || (previous && get().proposals[previous.summary.id])) return;
         if (
@@ -127,7 +135,7 @@ export function createAgentStore(workId: string) {
           return;
         }
         await perform(async (isCurrent) => {
-          const session = previous ?? (await agentCreateSession(workId, preferences));
+          const session = previous ?? (await agentCreateSession(workId, area, preferences));
           if (!isCurrent()) return;
           setSession(session, true);
           const id = session.summary.id;
@@ -142,6 +150,8 @@ export function createAgentStore(workId: string) {
           try {
             const reply = await runHarness({
               workId,
+              area,
+              permission,
               preferences: saved.preferences,
               history,
               activePath,
@@ -151,6 +161,7 @@ export function createAgentStore(workId: string) {
                 modelContext = context;
               },
               onText: (delta) => set({ streaming: get().streaming + delta }),
+              onTool: (activeTool) => set({ activeTool }),
               onNotice: (content) =>
                 set({ progress: [...get().progress, { role: "notice", content }], streaming: "" }),
             });
@@ -182,12 +193,12 @@ export function createAgentStore(workId: string) {
         if (!proposal) return;
         await perform(async (isCurrent) => {
           if (apply) await apply(proposal);
-          else await agentDiscardEdit(proposal.id);
+          else await agentDiscardChange(proposal.id);
           if (!isCurrent()) return;
           const proposals = { ...get().proposals };
           delete proposals[id];
           set({ proposals });
-          const content = apply ? t.applied : t.discarded;
+          const content = apply ? t.applied[proposal.kind] : t.discarded;
           set({ progress: [{ role: "notice", content }] });
           const updated = await append(id, [{ role: "notice", content }]);
           if (isCurrent()) {
@@ -199,7 +210,7 @@ export function createAgentStore(workId: string) {
       reset: () => {
         generation++;
         for (const proposal of Object.values(get().proposals)) {
-          void agentDiscardEdit(proposal.id).catch(() => undefined);
+          void agentDiscardChange(proposal.id).catch(() => undefined);
         }
         set(initial);
       },

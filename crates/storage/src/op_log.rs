@@ -175,6 +175,10 @@ pub enum PlannedStep {
     DeleteFile {
         path: WorkPath,
     },
+    DeleteFileChecked {
+        path: WorkPath,
+        bytes: Vec<u8>,
+    },
     DeleteDir {
         path: WorkPath,
     },
@@ -281,8 +285,7 @@ where
     update_op_status(db, &op_id, OpStatus::Executing)?;
 
     for (idx, (step, planned)) in prepared.iter().zip(&plan.steps).enumerate() {
-        let empty_dir_only = matches!(planned, PlannedStep::DeleteEmptyDir { .. });
-        if let Err(err) = execute_single_step(work_root, db, step, empty_dir_only) {
+        if let Err(err) = execute_single_step(work_root, db, step, planned) {
             tracing::warn!(op_id = %op_id, seq = step.seq, error = %err, "文件操作步骤失败，开始回滚");
             if let Err(rb_err) = rollback_op(work_root, db, &op_id) {
                 tracing::error!(op_id = %op_id, error = %rb_err, "运行期回滚失败，将由下次启动恢复");
@@ -444,6 +447,12 @@ fn prepare_op(
                     prev_bytes,
                 });
             }
+            PlannedStep::DeleteFileChecked { path, bytes } => {
+                payloads.push(StepPayload::DeleteFile {
+                    path: path.clone(),
+                    prev_bytes: bytes.clone(),
+                });
+            }
             PlannedStep::DeleteDir { path } | PlannedStep::DeleteEmptyDir { path } => {
                 payloads.push(StepPayload::DeleteDir { path: path.clone() });
             }
@@ -591,7 +600,7 @@ fn execute_single_step(
     work_root: &WorkRoot,
     db: &WorkDb,
     step: &PreparedStep,
-    empty_dir_only: bool,
+    planned: &PlannedStep,
 ) -> Result<()> {
     match step.kind {
         StepKind::RenamePath => {
@@ -698,6 +707,12 @@ fn execute_single_step(
             update_step_status(db, &step.id, StepStatus::Done)?;
         }
         StepKind::DeleteFile => {
+            if let PlannedStep::DeleteFileChecked { bytes, .. } = planned {
+                let current = work_root.read_head(&step.dst_path, bytes.len().saturating_add(1))?;
+                if &current != bytes {
+                    return Err(Error::Conflict("文稿已变化，请重新生成删除提议。".into()));
+                }
+            }
             update_step_status(db, &step.id, StepStatus::Running)?;
             let now_utc = crate::work::current_utc()?;
             work_root.trash_file(&step.dst_path)?;
@@ -717,7 +732,7 @@ fn execute_single_step(
         }
         StepKind::DeleteDir => {
             update_step_status(db, &step.id, StepStatus::Running)?;
-            if empty_dir_only {
+            if matches!(planned, PlannedStep::DeleteEmptyDir { .. }) {
                 work_root.trash_empty_dir(&step.dst_path)?;
             } else {
                 work_root.trash_entry(&step.dst_path)?;
@@ -881,6 +896,9 @@ fn rollback_single_step(work_root: &WorkRoot, db: &WorkDb, step: &StoredStep) ->
             update_step_status(db, &step.id, StepStatus::RolledBack)?;
         }
         StepKind::DeleteFile => {
+            if step.status == StepStatus::Pending {
+                return update_step_status(db, &step.id, StepStatus::RolledBack);
+            }
             let dst = WorkPath::new(&step.dst_path)?;
             let prev_hash = step
                 .prev_hash

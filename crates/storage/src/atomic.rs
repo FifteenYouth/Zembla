@@ -55,7 +55,12 @@ const MAX_NAME_ATTEMPTS: usize = 32;
 /// 返回 [`Error::DirectorySyncAfterReplace`] 时替换已经成功，不能当作原文件
 /// 未变化，也不能盲目重试；调用方应保留内存内容并检查目标状态。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    atomic_write_inner(path, bytes, || {}, sync_parent)
+    atomic_write_inner(path, bytes, || {}, sync_parent, Publish::Replace)
+}
+
+/// 原子发布包含初始内容的新文件，已有目标保持原样。
+pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_inner(path, bytes, || {}, sync_parent, Publish::Create)
 }
 
 /// 与 [`atomic_write`] 相同，但在替换前调用 `before_replace`（供路径安全层测试）。
@@ -64,7 +69,12 @@ pub(crate) fn atomic_write_with_hook<F: FnOnce()>(
     bytes: &[u8],
     before_replace: F,
 ) -> Result<()> {
-    atomic_write_inner(path, bytes, before_replace, sync_parent)
+    atomic_write_inner(path, bytes, before_replace, sync_parent, Publish::Replace)
+}
+
+enum Publish {
+    Replace,
+    Create,
 }
 
 fn atomic_write_inner<F, S>(
@@ -72,6 +82,7 @@ fn atomic_write_inner<F, S>(
     bytes: &[u8],
     before_replace: F,
     sync_directory: S,
+    publish: Publish,
 ) -> Result<()>
 where
     F: FnOnce(),
@@ -92,9 +103,17 @@ where
     drop(file);
 
     before_replace();
-    replace_with_retry(&temp.path, path)?;
-    // 替换成功后，临时路径已经不属于本写入操作，不可再清理它。
-    temp.replaced = true;
+    match publish {
+        Publish::Replace => {
+            replace_with_retry(&temp.path, path)?;
+            temp.replaced = true;
+        }
+        Publish::Create => {
+            publish_new(&temp.path, path)?;
+            // Windows 以移动发布。其他平台以硬链接发布，由 TempFile 清除旧链接。
+            temp.replaced = cfg!(windows);
+        }
+    }
     sync_directory(parent).map_err(|source| Error::DirectorySyncAfterReplace { source })?;
     Ok(())
 }
@@ -147,7 +166,19 @@ impl Drop for TempFile {
 
 #[cfg(windows)]
 fn replace_with_retry(from: &Path, to: &Path) -> Result<()> {
-    retry_windows_move(|| move_windows(from, to), std::thread::sleep)
+    retry_windows_move(|| move_windows(from, to, true), std::thread::sleep)
+}
+
+fn publish_new(from: &Path, to: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let result = move_windows(from, to, false);
+    #[cfg(not(windows))]
+    let result = fs::hard_link(from, to);
+    match result {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(Error::AlreadyExists),
+        Err(err) => Err(err.into()),
+        Ok(()) => Ok(()),
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -182,7 +213,7 @@ fn replace_with_retry(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn move_windows(from: &Path, to: &Path) -> io::Result<()> {
+fn move_windows(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "kernel32")]
@@ -207,13 +238,11 @@ fn move_windows(from: &Path, to: &Path) -> io::Result<()> {
     let from = wide(from)?;
     let to = wide(to)?;
     // SAFETY: 两个缓冲区在调用期间有效、以 NUL 结尾，标志值来自 Win32 API。
-    let ok = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace {
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    }
+    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) };
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -279,6 +308,7 @@ mod tests {
             b"new",
             || {},
             |_| Err(io::Error::other("模拟目录同步失败")),
+            Publish::Replace,
         );
         assert!(matches!(
             result,
@@ -362,6 +392,7 @@ mod tests {
                 }
             },
             sync_parent,
+            Publish::Replace,
         );
     }
 

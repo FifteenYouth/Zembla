@@ -13,7 +13,7 @@ pub mod error;
 pub use error::{Error, Result};
 
 mod agent_edit;
-pub use agent_edit::apply_agent_edit;
+pub use agent_edit::{apply_agent_edit, apply_agent_trash};
 
 use serde::{Deserialize, Serialize};
 use zembla_storage::{

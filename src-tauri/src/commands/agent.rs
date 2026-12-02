@@ -7,7 +7,7 @@ use agent::conversations;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicU64, Ordering},
 };
 use tauri::{AppHandle, State, ipc::Channel};
@@ -357,11 +357,17 @@ pub struct AgentRoute {
     pub effort: String,
 }
 
-pub(crate) struct PendingEdit {
+pub(crate) struct PendingChange {
     path: WorkPath,
-    hash: String,
-    next: String,
-    db: Arc<WorkDb>,
+    area: conversations::Area,
+    change: PendingAction,
+    db: Weak<WorkDb>,
+}
+
+enum PendingAction {
+    Create { content: String },
+    Edit { base_hash: String, content: String },
+    Trash { base_hash: String },
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -371,12 +377,47 @@ pub struct AgentDocument {
     pub read_only: bool,
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentChangeRequest {
+    Create {
+        name: String,
+        directory: Option<String>,
+        content: String,
+    },
+    Edit {
+        path: String,
+        base_hash: String,
+        content: String,
+    },
+    Trash {
+        path: String,
+        base_hash: String,
+    },
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentApproval {
+    Write,
+    Trash { confirmed_path: String },
+}
+
 #[derive(Debug, Serialize, Type)]
-pub struct AgentEditPreview {
+#[serde(rename_all = "snake_case")]
+enum AgentChangeKind {
+    Create,
+    Edit,
+    Trash,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentChangePreview {
     pub id: String,
     pub path: String,
-    pub before: String,
-    pub after: String,
+    kind: AgentChangeKind,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 type WorkManager = zembla_storage::work_manager::WorkManager;
@@ -414,17 +455,24 @@ fn parse_effort(effort: String) -> Result<conversations::Effort, AppError> {
         .map_err(|_| AppError::new(ErrorCode::Parse, "推理强度无效。"))
 }
 
+fn conversation_area(area: String) -> Result<conversations::Area, AppError> {
+    serde_json::from_value(serde_json::Value::String(area))
+        .map_err(|_| AppError::new(ErrorCode::Parse, "助手所在区域无效。"))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_list_sessions(
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
 ) -> Result<String, AppError> {
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, _) = active(&manager, &work_id)?;
-        session_json(conversations::list(work.db())?)
+        session_json(conversations::list(work.db(), area)?)
     })
     .await
 }
@@ -434,13 +482,15 @@ pub async fn agent_list_sessions(
 pub async fn agent_load_session(
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
     id: String,
 ) -> Result<String, AppError> {
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, _) = active(&manager, &work_id)?;
-        session_json(conversations::load(work.db(), &id)?)
+        session_json(conversations::load(work.db(), area, &id)?)
     })
     .await
 }
@@ -451,10 +501,12 @@ pub async fn agent_create_session(
     app: AppHandle,
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
     route: AgentRoute,
 ) -> Result<String, AppError> {
     let store = settings(&app, &services)?;
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     let effort = parse_effort(route.effort)?;
     blocking(move || {
         let provider = configured(&store, route.provider_id.as_deref())?;
@@ -465,6 +517,7 @@ pub async fn agent_create_session(
         super::file::ensure_writable(work.read_only())?;
         session_json(conversations::create(
             work.db(),
+            area,
             conversations::Preferences {
                 endpoint: route.endpoint,
                 provider_id: Some(provider.id),
@@ -481,17 +534,19 @@ pub async fn agent_create_session(
 pub async fn agent_update_session(
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
     id: String,
     input: String,
 ) -> Result<String, AppError> {
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     blocking(move || {
         let update = serde_json::from_str(&input)
             .map_err(|_| AppError::new(ErrorCode::Parse, "会话更新格式无效。"))?;
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, _) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
-        session_json(conversations::update(work.db(), &id, update)?)
+        session_json(conversations::update(work.db(), area, &id, update)?)
     })
     .await
 }
@@ -501,9 +556,11 @@ pub async fn agent_update_session(
 pub async fn agent_list_files(
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
     directory: Option<String>,
 ) -> Result<Vec<String>, AppError> {
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     let directory = directory.map(path).transpose()?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
@@ -512,6 +569,7 @@ pub async fn agent_list_files(
             work.db(),
             work.manifest(),
             directory.as_ref(),
+            area == conversations::Area::Manuscript,
         )?)
     })
     .await
@@ -522,13 +580,18 @@ pub async fn agent_list_files(
 pub async fn agent_read_file(
     services: State<'_, WorkServices>,
     work_id: String,
+    area: String,
     file: String,
 ) -> Result<AgentDocument, AppError> {
     let manager = services.manager.clone();
+    let area = conversation_area(area)?;
     let file = path(file)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
+        if area == conversations::Area::Manuscript {
+            agent::require_manuscript(work.manifest(), &file)?;
+        }
         let doc = agent::read_markdown(&root, work.manifest(), &file)?;
         Ok(AgentDocument {
             text: doc.text,
@@ -541,36 +604,96 @@ pub async fn agent_read_file(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn agent_propose_edit(
+pub async fn agent_propose_change(
     services: State<'_, WorkServices>,
     work_id: String,
-    file: String,
-    base_hash: String,
-    content: String,
-) -> Result<AgentEditPreview, AppError> {
+    area: String,
+    request: AgentChangeRequest,
+) -> Result<AgentChangePreview, AppError> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let manager = services.manager.clone();
-    let pending = services.agent_edit.clone();
-    let file = path(file)?;
+    let pending = services.agent_changes.clone();
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
-        let doc = agent::verify_edit(&root, work.manifest(), &file, &base_hash, &content)?;
+        let manifest = work.manifest();
+        let (file, change, kind, before, after) = match request {
+            AgentChangeRequest::Create {
+                name,
+                directory,
+                content,
+            } if area == conversations::Area::Manuscript => {
+                let directory = directory.map(path).transpose()?;
+                let file = agent::manuscript_destination(manifest, directory.as_ref(), &name)?;
+                agent::verify_create(&root, manifest, &file, &content)?;
+                let after = Some(content.clone());
+                (
+                    file,
+                    PendingAction::Create { content },
+                    AgentChangeKind::Create,
+                    None,
+                    after,
+                )
+            }
+            AgentChangeRequest::Edit {
+                path: file,
+                base_hash,
+                content,
+            } => {
+                let file = path(file)?;
+                if area == conversations::Area::Manuscript {
+                    agent::require_manuscript(manifest, &file)?;
+                }
+                let doc = agent::verify_edit(&root, manifest, &file, &base_hash, &content)?;
+                let after = Some(content.clone());
+                (
+                    file,
+                    PendingAction::Edit { base_hash, content },
+                    AgentChangeKind::Edit,
+                    Some(doc.text),
+                    after,
+                )
+            }
+            AgentChangeRequest::Trash {
+                path: file,
+                base_hash,
+            } if area == conversations::Area::Manuscript => {
+                let file = path(file)?;
+                let doc = agent::verify_trash(&root, manifest, &file, &base_hash)?;
+                (
+                    file,
+                    PendingAction::Trash { base_hash },
+                    AgentChangeKind::Trash,
+                    Some(doc.text),
+                    None,
+                )
+            }
+            _ => {
+                return Err(AppError::new(
+                    ErrorCode::InvalidPath,
+                    "当前区域不能新建或回收文稿。",
+                ));
+            }
+        };
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).to_string();
-        let preview = AgentEditPreview {
+        let preview = AgentChangePreview {
             id: id.clone(),
             path: file.to_string(),
-            before: doc.text,
-            after: content.clone(),
+            kind,
+            before,
+            after,
         };
-        pending.lock().map_err(|_| busy())?.insert(
+        let mut pending = pending.lock().map_err(|_| busy())?;
+        pending.retain(|_, proposal| proposal.db.strong_count() != 0);
+        pending.insert(
             id,
-            PendingEdit {
+            PendingChange {
                 path: file,
-                hash: base_hash,
-                next: content,
-                db: Arc::clone(work.db()),
+                area,
+                change,
+                db: Arc::downgrade(work.db()),
             },
         );
         Ok(preview)
@@ -580,52 +703,81 @@ pub async fn agent_propose_edit(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn agent_apply_edit(
+pub async fn agent_apply_change(
     services: State<'_, WorkServices>,
     work_id: String,
-    edit_id: String,
+    area: String,
+    change_id: String,
+    approval: AgentApproval,
 ) -> Result<String, AppError> {
     let manager = services.manager.clone();
-    let pending = services.agent_edit.clone();
+    let pending = services.agent_changes.clone();
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
         let mut pending = pending.lock().map_err(|_| busy())?;
-        let edit = pending
-            .get(&edit_id)
-            .filter(|edit| Arc::ptr_eq(&edit.db, work.db()))
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "修改建议已失效，请重新生成。"))?;
-        let saved = zembla_snapshot::apply_agent_edit(
-            &root,
-            work.db(),
-            work.manifest(),
-            &edit.path,
-            &edit.hash,
-            &edit.next,
-        )
-        .map_err(|err| match err {
-            zembla_snapshot::Error::Storage(err) => AppError::from(err),
-            other => AppError::from(other),
-        })?;
-        pending.remove(&edit_id);
-        Ok(saved.path.to_string())
+        let proposal = pending
+            .get(&change_id)
+            .filter(|proposal| {
+                proposal.area == area && proposal.db.ptr_eq(&Arc::downgrade(work.db()))
+            })
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "文稿提议已失效，请重新生成。"))?;
+        let file = &proposal.path;
+        let manifest = work.manifest();
+        let db = work.db();
+        let saved = match (&proposal.change, approval) {
+            (PendingAction::Create { content }, AgentApproval::Write) => {
+                agent::create_manuscript(&root, db, manifest, file, content)?
+            }
+            (PendingAction::Edit { base_hash, content }, AgentApproval::Write) => {
+                if area == conversations::Area::Manuscript {
+                    agent::require_manuscript(manifest, file)?;
+                }
+                zembla_snapshot::apply_agent_edit(&root, db, manifest, file, base_hash, content)
+                    .map_err(snapshot_error)?
+                    .path
+            }
+            (PendingAction::Trash { base_hash }, AgentApproval::Trash { confirmed_path })
+                if confirmed_path == file.as_str() =>
+            {
+                zembla_snapshot::apply_agent_trash(&root, db, manifest, file, base_hash)
+                    .map_err(snapshot_error)?;
+                file.clone()
+            }
+            _ => {
+                return Err(AppError::new(
+                    ErrorCode::Conflict,
+                    "确认操作与文稿提议不一致。",
+                ));
+            }
+        };
+        pending.remove(&change_id);
+        Ok(saved.to_string())
     })
     .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn agent_discard_edit(
+pub fn agent_discard_change(
     services: State<'_, WorkServices>,
-    edit_id: String,
+    change_id: String,
 ) -> Result<(), AppError> {
     services
-        .agent_edit
+        .agent_changes
         .lock()
         .map_err(|_| busy())?
-        .remove(&edit_id);
+        .remove(&change_id);
     Ok(())
+}
+
+fn snapshot_error(error: zembla_snapshot::Error) -> AppError {
+    match error {
+        zembla_snapshot::Error::Storage(error) => error.into(),
+        error => error.into(),
+    }
 }
 
 #[cfg(test)]

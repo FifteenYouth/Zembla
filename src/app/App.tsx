@@ -13,18 +13,20 @@ import {
 } from "../features/editor/store";
 import { zhCN } from "../i18n/zh-CN";
 import {
-  agentApplyEdit,
+  agentApplyChange,
   closeWork,
   createWorkDraft,
   createWorkFolder,
   trashWorkEntry,
   type WorkFileEntry,
   type WorkFolderId,
-  type AgentEdit,
+  type AgentApproval,
+  type AgentChange,
 } from "../ipc/client";
 import { AgentSidebar } from "../features/agent/agent-sidebar";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
+import { useWorkFolders } from "../features/workspace/use-work-folders";
 import {
   isWritingFolder,
   useWorkspaceFolder,
@@ -50,10 +52,13 @@ export function App() {
   const [closing, setClosing] = useState(false);
 
   const [sidebarVisible, setSidebarVisible] = useState(true);
-  const [agentPanel, setAgentPanel] = useState<"closed" | "history" | "chat">("closed");
-  const agentVisible = agentPanel !== "closed";
-  const [applyingAgentEdit, setApplyingAgentEdit] = useState(false);
+  const [agentView, setAgentView] = useState<{
+    area: WorkspaceArea;
+    panel: "history" | "chat";
+  } | null>(null);
+  const [applyingAgentChange, setApplyingAgentChange] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
+  const folderState = useWorkFolders(work, folderRevision);
   const [draftNotice, setDraftNotice] = useState("");
   const {
     beginFileAction,
@@ -63,6 +68,8 @@ export function App() {
     followRenamedFile,
     resetFolder,
   } = useWorkspaceFolder();
+  const agentPanel = agentView?.area === selectedFolder ? agentView.panel : "closed";
+  const agentVisible = agentPanel !== "closed";
   const canEditFiles = isWritingFolder(selectedFolder);
   const selectedPath = useEditorStore((s) => s.activePath);
   const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
@@ -210,7 +217,7 @@ export function App() {
       }
       clearEditor();
       resetFolder();
-      setAgentPanel("closed");
+      setAgentView(null);
       setDraftNotice("");
       setWork(null);
     } finally {
@@ -221,7 +228,10 @@ export function App() {
 
   async function onSelectFolder(folder: WorkspaceArea) {
     const changed = await selectFolder(folder);
-    if (changed) setDraftNotice("");
+    if (changed) {
+      setAgentView(null);
+      setDraftNotice("");
+    }
     return changed;
   }
 
@@ -288,7 +298,7 @@ export function App() {
 
   const canSwitchMode = isMarkdownPath(selectedPath);
 
-  async function applyAgentEdit(proposal: AgentEdit) {
+  async function applyAgentChange(proposal: AgentChange, approval: AgentApproval) {
     if (!work || work.read_only || !beginFileAction()) throw new Error(zhCN.agent.applyFailed);
     try {
       const editor = useEditorStore.getState();
@@ -299,13 +309,15 @@ export function App() {
       ) {
         throw new Error(zhCN.agent.saveFirst);
       }
-      setApplyingAgentEdit(true);
-      const path = await agentApplyEdit(work.id, proposal.id);
-      if (current?.toLowerCase() === path.toLowerCase())
-        await handleExternalFileChanged(current, "modified");
-      setFolderRevision((revision) => revision + 1);
+      setApplyingAgentChange(true);
+      const path = await agentApplyChange(work.id, selectedFolder, proposal.id, approval);
+      if (current?.toLowerCase() === path.toLowerCase()) {
+        if (proposal.kind === "trash") clearEditor();
+        if (proposal.kind === "edit") await handleExternalFileChanged(current, "modified");
+      }
     } finally {
-      setApplyingAgentEdit(false);
+      setFolderRevision((revision) => revision + 1);
+      setApplyingAgentChange(false);
       endFileAction();
     }
   }
@@ -336,7 +348,7 @@ export function App() {
             visible={sidebarVisible}
             onCollapse={() => setSidebarVisible(false)}
             workTitle={work.title}
-            revision={folderRevision}
+            folderState={folderState}
             readOnly={work.read_only || closing}
             canEditFiles={canEditFiles}
             onOpen={onOpenFile}
@@ -445,12 +457,12 @@ export function App() {
                   aria-controls="writing-assistant"
                   aria-pressed={agentVisible}
                   onClick={() =>
-                    setAgentPanel((current) => (current === "closed" ? "history" : "closed"))
+                    setAgentView(agentVisible ? null : { area: selectedFolder, panel: "history" })
                   }
                   className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[12px] hover:bg-bg-muted ${agentVisible ? "bg-accent-soft text-accent" : "bg-bg text-ink"}`}
                 >
                   <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
-                  {zhCN.agent.title}
+                  {zhCN.agent.titles[selectedFolder]}
                 </button>
                 <button
                   type="button"
@@ -483,7 +495,7 @@ export function App() {
                 </div>
               </div>
             ) : selectedPath ? (
-              <div inert={closing || applyingAgentEdit} className="flex min-h-0 flex-1 flex-col">
+              <div inert={closing || applyingAgentChange} className="flex min-h-0 flex-1 flex-col">
                 <EditorPane />
               </div>
             ) : (
@@ -493,16 +505,21 @@ export function App() {
             )}
           </main>
           <AgentSidebar
-            key={work.id}
+            key={`${work.id}:${selectedFolder}`}
             workId={work.id}
+            area={selectedFolder}
+            folders={folderState.folders}
+            onOpenReference={onOpenFile}
             panel={agentPanel}
-            activePath={selectedPath}
+            activePath={canEditFiles ? selectedPath : null}
             readOnly={work.read_only}
-            onApply={applyAgentEdit}
+            onApply={applyAgentChange}
             onPanelChange={(panel) =>
-              setAgentPanel((current) => (current === "closed" ? current : panel))
+              setAgentView((current) =>
+                current?.area === selectedFolder ? { area: selectedFolder, panel } : current,
+              )
             }
-            onClose={() => setAgentPanel("closed")}
+            onClose={() => setAgentView(null)}
           />
         </div>
       ) : (

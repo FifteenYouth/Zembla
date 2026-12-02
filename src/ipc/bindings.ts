@@ -18,15 +18,15 @@ export const commands = {
 	agentDiscoverModels: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_discover_models", { profileId, provider, baseUrl }, options),
 	agentTestConnection: (profileId: string, expectedEndpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_test_connection", { profileId, expectedEndpoint }, options),
 	agentComplete: (input: string, route: AgentRoute_Deserialize, output: Channel<string>, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_complete", { input, route, output }, options),
-	agentListSessions: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId }, options),
-	agentLoadSession: (workId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, id }, options),
-	agentCreateSession: (workId: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, route }, options),
-	agentUpdateSession: (workId: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_update_session", { workId, id, input }, options),
-	agentListFiles: (workId: string, directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_list_files", { workId, directory }, options),
-	agentReadFile: (workId: string, file: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentDocument>("agent_read_file", { workId, file }, options),
-	agentProposeEdit: (workId: string, file: string, baseHash: string, content: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentEditPreview>("agent_propose_edit", { workId, file, baseHash, content }, options),
-	agentApplyEdit: (workId: string, editId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_edit", { workId, editId }, options),
-	agentDiscardEdit: (editId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_edit", { editId }, options),
+	agentListSessions: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId, area }, options),
+	agentLoadSession: (workId: string, area: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, area, id }, options),
+	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
+	agentUpdateSession: (workId: string, area: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_update_session", { workId, area, id, input }, options),
+	agentListFiles: (workId: string, area: string, directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_list_files", { workId, area, directory }, options),
+	agentReadFile: (workId: string, area: string, file: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentDocument>("agent_read_file", { workId, area, file }, options),
+	agentProposeChange: (workId: string, area: string, request: AgentChangeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentChangePreview_Serialize>("agent_propose_change", { workId, area, request }, options),
+	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval }, options),
+	agentDiscardChange: (changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_change", { changeId }, options),
 	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
 	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
 	/**  打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。 */
@@ -104,6 +104,34 @@ export type AgentAdvanced_Serialize = {
 	timeout_seconds: number,
 };
 
+export type AgentApproval = { kind: "write" } | { kind: "trash"; confirmed_path: string };
+
+export type AgentChangeKind = "create" | "edit" | "trash";
+
+export type AgentChangePreview = AgentChangePreview_Serialize | AgentChangePreview_Deserialize;
+
+export type AgentChangePreview_Deserialize = {
+	id: string,
+	path: string,
+	kind: AgentChangeKind,
+	before?: string | null,
+	after?: string | null,
+};
+
+export type AgentChangePreview_Serialize = {
+	id: string,
+	path: string,
+	kind: AgentChangeKind,
+	before: string | null,
+	after: string | null,
+};
+
+export type AgentChangeRequest = AgentChangeRequest_Serialize | AgentChangeRequest_Deserialize;
+
+export type AgentChangeRequest_Deserialize = { kind: "create"; name: string; directory?: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "trash"; path: string; base_hash: string };
+
+export type AgentChangeRequest_Serialize = { kind: "create"; name: string; directory: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "trash"; path: string; base_hash: string };
+
 export type AgentCredentialStatus = {
 	endpoint: string,
 	has_key: boolean,
@@ -113,13 +141,6 @@ export type AgentDocument = {
 	text: string,
 	hash: string,
 	read_only: boolean,
-};
-
-export type AgentEditPreview = {
-	id: string,
-	path: string,
-	before: string,
-	after: string,
 };
 
 export type AgentProvider = "deep_seek" | "open_ai" | "compatible";

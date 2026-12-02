@@ -134,6 +134,10 @@ impl WorkRoot {
 
     /// 在经过校验的父目录内独占创建空文件。
     pub(crate) fn create_empty_file(&self, path: &WorkPath) -> Result<WorkPath> {
+        self.create_file(path, &[])
+    }
+
+    pub(crate) fn create_file(&self, path: &WorkPath, bytes: &[u8]) -> Result<WorkPath> {
         let (dirs, name) = split(path);
         let chain = self.walk(&dirs, false)?;
         let target = dunce::canonicalize(&chain.path)?.join(name);
@@ -141,7 +145,11 @@ impl WorkRoot {
             .strip_prefix(&self.root)
             .map_err(|_| Error::InvalidPath("新建位置超出作品目录。".into()))?;
         let relative = WorkPath::new(relative.to_string_lossy().replace('\\', "/"))?;
-        crate::atomic::atomic_create_empty(&target)?;
+        if bytes.is_empty() {
+            crate::atomic::atomic_create_empty(&target)?;
+        } else {
+            crate::atomic::atomic_create(&target, bytes)?;
+        }
         Ok(relative)
     }
 

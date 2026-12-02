@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 import {
   Archive,
   BookOpen,
@@ -13,15 +13,11 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
-import {
-  listWorkFolders,
-  type WorkFileEntry,
-  type WorkFolder,
-  type WorkFolderId,
-} from "../../ipc/client";
+import type { WorkFileEntry, WorkFolderId } from "../../ipc/client";
 import { ActivityRailView } from "../tree/ActivityRail";
 import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "../tree/store";
 import type { WorkspaceArea } from "./useWorkspaceFolder";
+import type { useWorkFolders } from "./use-work-folders";
 import { WritingFileTree } from "./writing-file-tree";
 
 const t = zhCN.workFolders;
@@ -81,39 +77,13 @@ interface FolderNavigationProps {
   visible: boolean;
   onCollapse: () => void;
   workTitle: string;
-  revision: number;
+  folderState: ReturnType<typeof useWorkFolders>;
   readOnly: boolean;
   canEditFiles: boolean;
   onOpen: (path: string) => Promise<void>;
   onCreate: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
   onCreateFolder: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
   onTrash: (folder: WorkFolderId, path: string, entries: WorkFileEntry[]) => Promise<void>;
-}
-
-function useWorkFolders(revision: number) {
-  const [folders, setFolders] = useState<WorkFolder[] | null>(null);
-  const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
-
-  useEffect(() => {
-    let current = true;
-    void listWorkFolders().then(
-      (next) => {
-        if (!current) return;
-        setError("");
-        setFolders(next);
-      },
-      (err: unknown) => {
-        if (!current) return;
-        setError(err instanceof Error ? err.message : t.loadFailed);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [revision, retry]);
-
-  return { folders, error, retry: () => setRetry((n) => n + 1) };
 }
 
 export function FolderNavigation({
@@ -123,7 +93,7 @@ export function FolderNavigation({
   visible,
   onCollapse,
   workTitle,
-  revision,
+  folderState,
   readOnly,
   canEditFiles,
   onOpen,
@@ -135,7 +105,7 @@ export function FolderNavigation({
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [resizing, setResizing] = useState(false);
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
-  const { folders, error, retry } = useWorkFolders(revision);
+  const { folders, error, retry } = folderState;
   const area = t.areas[selected];
 
   function startResize(event: PointerEvent<HTMLDivElement>) {

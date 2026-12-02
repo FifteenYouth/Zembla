@@ -5,9 +5,9 @@ const commands = vi.hoisted(() => ({
   agentComplete: vi.fn(),
   agentListFiles: vi.fn(),
   agentReadFile: vi.fn(),
-  agentProposeEdit: vi.fn(),
-  agentDiscardEdit: vi.fn(),
-  agentApplyEdit: vi.fn(),
+  agentProposeChange: vi.fn(),
+  agentDiscardChange: vi.fn(),
+  agentApplyChange: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => commands);
 
@@ -38,7 +38,7 @@ beforeEach(() => {
 });
 
 it("读稿并生成修改建议，工具循环不执行写入", async () => {
-  const proposal = { id: "1", path, before: "原文", after: "改稿" };
+  const proposal = { id: "1", kind: "edit", path, before: "原文", after: "改稿" };
   commands.agentComplete
     .mockResolvedValueOnce(tool("list_files", "{}"))
     .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path })))
@@ -48,11 +48,13 @@ it("读稿并生成修改建议，工具循环不执行写入", async () => {
     .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "建议已准备好。" }));
   commands.agentListFiles.mockResolvedValue([path]);
   commands.agentReadFile.mockResolvedValue({ text: "原文", hash, read_only: false });
-  commands.agentProposeEdit.mockResolvedValue(proposal);
+  commands.agentProposeChange.mockResolvedValue(proposal);
   const onProposal = vi.fn();
 
   const reply = await runHarness({
     workId: "work",
+    area: "manuscript",
+    permission: "edit",
     preferences,
     activePath: null,
     history: [{ role: "user", content: "帮我修改第一章" }],
@@ -63,10 +65,21 @@ it("读稿并生成修改建议，工具循环不执行写入", async () => {
   });
 
   expect(reply).toBe("建议已准备好。");
-  expect(commands.agentReadFile).toHaveBeenCalledWith("work", path);
-  expect(commands.agentProposeEdit).toHaveBeenCalledWith("work", path, hash, "改稿");
+  expect(commands.agentReadFile).toHaveBeenCalledWith("work", "manuscript", path);
+  expect(commands.agentProposeChange).toHaveBeenCalledWith("work", "manuscript", {
+    kind: "edit",
+    path,
+    base_hash: hash,
+    content: "改稿",
+  });
   expect(onProposal).toHaveBeenCalledWith(proposal);
-  expect(commands.agentApplyEdit).not.toHaveBeenCalled();
+  expect(commands.agentApplyChange).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenNthCalledWith(
+    1,
+    expect.stringContaining("保留原稿的视角、时态、人物口吻"),
+    preferences,
+    expect.any(Function),
+  );
   expect(commands.agentComplete).toHaveBeenLastCalledWith(
     expect.stringContaining("pending_user_approval"),
     preferences,
@@ -74,16 +87,19 @@ it("读稿并生成修改建议，工具循环不执行写入", async () => {
   );
 });
 
-it("不执行参数截断或未经读取的修改建议", async () => {
+it("拒绝参数截断、无基准的修改和其他区域的删除工具", async () => {
   commands.agentComplete
     .mockResolvedValueOnce(tool("read_file", '{"path":'))
     .mockResolvedValueOnce(
       tool("propose_edit", JSON.stringify({ path, base_hash: hash, content: "改稿" })),
     )
+    .mockResolvedValueOnce(tool("propose_trash_file", JSON.stringify({ path, base_hash: hash })))
     .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "缺少原文。" }));
 
   await runHarness({
     workId: "work",
+    area: "outline",
+    permission: "trash",
     preferences,
     activePath: null,
     history: [{ role: "user", content: "修改" }],
@@ -93,7 +109,19 @@ it("不执行参数截断或未经读取的修改建议", async () => {
     onNotice: vi.fn(),
   });
   expect(commands.agentReadFile).not.toHaveBeenCalled();
-  expect(commands.agentProposeEdit).not.toHaveBeenCalled();
+  expect(commands.agentProposeChange).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenNthCalledWith(
+    1,
+    expect.stringContaining("Help develop the outline"),
+    preferences,
+    expect.any(Function),
+  );
+  expect(commands.agentComplete).toHaveBeenNthCalledWith(
+    1,
+    expect.not.stringContaining('"name":"propose_trash_file"'),
+    preferences,
+    expect.any(Function),
+  );
 });
 
 it("DeepSeek 推理会话将上轮上下文送回端点，并单独提供可见回复", async () => {
@@ -114,6 +142,8 @@ it("DeepSeek 推理会话将上轮上下文送回端点，并单独提供可见�
   );
   const reply = await runHarness({
     workId: "work",
+    area: "manuscript",
+    permission: "read",
     preferences: thinking,
     activePath: null,
     isCurrent: () => true,
@@ -134,4 +164,34 @@ it("DeepSeek 推理会话将上轮上下文送回端点，并单独提供可见�
   expect(onText.mock.calls).toEqual([["第二轮"]]);
   expect(onContext).toHaveBeenCalledWith([next]);
   expect(reply).toBe("第二轮");
+});
+
+it("仅阅读时不会把变更工具交给模型，也不会执行未开放的调用", async () => {
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("propose_create_file", '{"name":"新稿.md","content":"初稿"}'))
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path })))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已读。" }));
+  commands.agentReadFile.mockResolvedValue({ text: "原稿", hash, read_only: false });
+  const onTool = vi.fn();
+  await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "read",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "阅读第一章" }],
+    isCurrent: () => true,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onTool,
+  });
+  expect(commands.agentComplete).toHaveBeenNthCalledWith(
+    1,
+    expect.not.stringMatching(/"name":"propose_/),
+    preferences,
+    expect.any(Function),
+  );
+  expect(commands.agentProposeChange).not.toHaveBeenCalled();
+  expect(onTool.mock.calls).toEqual([["read_file"], [null]]);
 });

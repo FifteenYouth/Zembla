@@ -3,6 +3,8 @@ import { Channel } from "@tauri-apps/api/core";
 import { z } from "zod";
 import {
   commands,
+  type AgentApproval,
+  type AgentChangeRequest,
   type AffectedLinkFileInfo,
   type AppError,
   type ConflictResolutionChoice,
@@ -120,11 +122,12 @@ const agentDocumentSchema = z.object({
   hash: z.string(),
   read_only: z.boolean(),
 });
-const agentEditSchema = z.object({
+const agentChangeSchema = z.object({
   id: z.string(),
   path: z.string(),
-  before: z.string(),
-  after: z.string(),
+  kind: z.enum(["create", "edit", "trash"]),
+  before: z.string().nullable(),
+  after: z.string().nullable(),
 });
 const agentEffortSchema = z.enum(["default", "low", "medium", "high", "max"]);
 const agentSessionSummarySchema = z.object({
@@ -151,7 +154,8 @@ const agentSessionSchema = z.object({
 
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AgentSettingsStatus = z.infer<typeof agentSettingsStatusSchema>;
-export type AgentEdit = z.infer<typeof agentEditSchema>;
+export type AgentChange = z.infer<typeof agentChangeSchema>;
+export type { AgentApproval, AgentChangeRequest } from "./bindings";
 export type AgentEffort = z.infer<typeof agentEffortSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
@@ -199,20 +203,23 @@ export const agentComplete = async (
       ),
     );
 };
-export const agentListSessions = async (workId: string) =>
+export const agentListSessions = async (workId: string, area: string) =>
   agentSessionSummarySchema
     .array()
-    .parse(JSON.parse(await call(() => commands.agentListSessions(workId))));
-export const agentLoadSession = async (workId: string, id: string) =>
-  agentSessionSchema.parse(JSON.parse(await call(() => commands.agentLoadSession(workId, id))));
+    .parse(JSON.parse(await call(() => commands.agentListSessions(workId, area))));
+export const agentLoadSession = async (workId: string, area: string, id: string) =>
+  agentSessionSchema.parse(
+    JSON.parse(await call(() => commands.agentLoadSession(workId, area, id))),
+  );
 export const agentCreateSession = async (
   workId: string,
+  area: string,
   preferences: AgentSession["preferences"],
 ) =>
   agentSessionSchema.parse(
     JSON.parse(
       await call(() =>
-        commands.agentCreateSession(workId, {
+        commands.agentCreateSession(workId, area, {
           ...preferences,
           provider_id: preferences.provider_id ?? null,
         }),
@@ -221,30 +228,35 @@ export const agentCreateSession = async (
   );
 export const agentUpdateSession = async (
   workId: string,
+  area: string,
   id: string,
   update:
     | { action: "append"; messages: AgentMessage[] }
     | { action: "options"; model: string; effort: AgentEffort },
 ) =>
   agentSessionSchema.parse(
-    JSON.parse(await call(() => commands.agentUpdateSession(workId, id, JSON.stringify(update)))),
+    JSON.parse(
+      await call(() => commands.agentUpdateSession(workId, area, id, JSON.stringify(update))),
+    ),
   );
-export const agentListFiles = async (workId: string, directory: string | null) =>
-  z.array(z.string()).parse(await call(() => commands.agentListFiles(workId, directory)));
-export const agentReadFile = async (workId: string, file: string) =>
-  agentDocumentSchema.parse(await call(() => commands.agentReadFile(workId, file)));
-export const agentProposeEdit = async (
+export const agentListFiles = async (workId: string, area: string, directory: string | null) =>
+  z.array(z.string()).parse(await call(() => commands.agentListFiles(workId, area, directory)));
+export const agentReadFile = async (workId: string, area: string, file: string) =>
+  agentDocumentSchema.parse(await call(() => commands.agentReadFile(workId, area, file)));
+export const agentProposeChange = async (
   workId: string,
-  file: string,
-  baseHash: string,
-  content: string,
+  area: string,
+  request: AgentChangeRequest,
+) => agentChangeSchema.parse(await call(() => commands.agentProposeChange(workId, area, request)));
+export const agentApplyChange = async (
+  workId: string,
+  area: string,
+  changeId: string,
+  approval: AgentApproval,
 ) =>
-  agentEditSchema.parse(
-    await call(() => commands.agentProposeEdit(workId, file, baseHash, content)),
-  );
-export const agentApplyEdit = async (workId: string, editId: string) =>
-  z.string().parse(await call(() => commands.agentApplyEdit(workId, editId)));
-export const agentDiscardEdit = (editId: string) => call(() => commands.agentDiscardEdit(editId));
+  z.string().parse(await call(() => commands.agentApplyChange(workId, area, changeId, approval)));
+export const agentDiscardChange = (changeId: string) =>
+  call(() => commands.agentDiscardChange(changeId));
 
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
 const workFoldersSchema = z.array(

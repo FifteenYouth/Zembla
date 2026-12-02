@@ -24,8 +24,9 @@ const mocks = vi.hoisted(() => ({
   agentUpdateSession: vi.fn(),
   agentComplete: vi.fn(),
   agentReadFile: vi.fn(),
-  agentProposeEdit: vi.fn(),
-  agentApplyEdit: vi.fn(),
+  agentProposeChange: vi.fn(),
+  agentApplyChange: vi.fn(),
+  agentDiscardChange: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -64,8 +65,9 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentUpdateSession: mocks.agentUpdateSession,
   agentComplete: mocks.agentComplete,
   agentReadFile: mocks.agentReadFile,
-  agentProposeEdit: mocks.agentProposeEdit,
-  agentApplyEdit: mocks.agentApplyEdit,
+  agentProposeChange: mocks.agentProposeChange,
+  agentApplyChange: mocks.agentApplyChange,
+  agentDiscardChange: mocks.agentDiscardChange,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -174,6 +176,44 @@ async function enterName(value: string) {
   });
 }
 
+async function sendAgentMessage(message: string) {
+  const input = container.querySelector<HTMLTextAreaElement>("aside#writing-assistant textarea");
+  if (!input) throw new Error("找不到助手输入框");
+  await actAndFlush(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      input,
+      message,
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("发送");
+}
+
+function mockAgentConversation() {
+  let session: client.AgentSession = {
+    summary: { id: "session-1", title: null, updated_at: "2026-11-24T12:00:00Z" },
+    preferences: { endpoint: deepSeek.endpoint, model: "deepseek-flash", effort: "default" },
+    messages: [],
+  };
+  mocks.agentCreateSession.mockResolvedValue(session);
+  mocks.agentUpdateSession.mockImplementation(
+    (_workId, _area, _id, update: { messages: client.AgentMessage[] }) => {
+      session = { ...session, messages: [...session.messages, ...update.messages] };
+      return Promise.resolve(session);
+    },
+  );
+}
+
+function agentToolReply(name: string, args: Record<string, string>) {
+  return JSON.stringify({
+    role: "assistant",
+    content: null,
+    tool_calls: [
+      { id: name, type: "function", function: { name, arguments: JSON.stringify(args) } },
+    ],
+  });
+}
+
 async function openFileMenu(trigger: HTMLButtonElement) {
   await actAndFlush(() => {
     trigger.dispatchEvent(
@@ -186,70 +226,153 @@ async function openFileMenu(trigger: HTMLButtonElement) {
 }
 
 describe("一级目录导航", () => {
+  it("渲染助手的 Markdown 和文件引用，并从引用打开原路径", async () => {
+    mockAgentConversation();
+    const content = [
+      "### 改稿建议",
+      "",
+      `1. **收紧开头**：先读 \`${firstDraft}\`。`,
+      `2. *核对照应*：再看 [第二卷](${secondDraft})。`,
+      "",
+      "- 子目录 `正文/第一卷/`",
+      "- 重名文稿 `雨夜.md`，建议新增 `03-停电.md`。",
+      "- 文件以外的相对路径 `../私稿.md`。",
+      "",
+      "<img src=https://example.com/pixel>",
+    ].join("\n");
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content }));
+
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("请给出建议");
+
+    const log = container.querySelector('aside#writing-assistant [role="log"]');
+    expect(log?.querySelector("h5")?.textContent).toBe("改稿建议");
+    expect(log?.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(log?.querySelector("strong")?.textContent).toBe("收紧开头");
+    expect(log?.querySelector("em")?.textContent).toBe("核对照应");
+    expect(log?.querySelector('span[title="正文/第一卷"]')?.textContent).toBe("第一卷");
+    expect(log?.querySelector('span[title="03-停电.md"]')?.textContent).toBe("03-停电.md");
+    expect(log?.querySelector('span[title="雨夜.md"]')).not.toBeNull();
+    expect(log?.querySelector("code")?.textContent).toBe("../私稿.md");
+    expect(log?.querySelector("img")).toBeNull();
+    expect(log?.querySelectorAll('button[aria-label="打开文稿 雨夜.md"]')).toHaveLength(2);
+    expect(mocks.openFile).not.toHaveBeenCalled();
+    const reference = log?.querySelector<HTMLButtonElement>(`button[title="${secondDraft}"]`);
+    if (!reference) throw new Error("找不到第二卷的文稿引用");
+    await actAndFlush(() => reference.click());
+    expect(mocks.openFile).toHaveBeenCalledExactlyOnceWith(secondDraft);
+  });
+
   it("在助手侧栏查看工具输出并核对建议后才调用写入", async () => {
     const hash = "1".repeat(64);
-    const endpoint = "https://api.deepseek.com/chat/completions";
-    let session: client.AgentSession = {
-      summary: { id: "session-1", title: null, updated_at: "2026-11-24T12:00:00Z" },
-      preferences: { endpoint, model: "deepseek-flash", effort: "default" },
-      messages: [],
-    };
-    mocks.agentCreateSession.mockResolvedValue(session);
-    mocks.agentUpdateSession.mockImplementation(
-      (_workId, _id, update: { messages: client.AgentMessage[] }) => {
-        session = { ...session, messages: [...session.messages, ...update.messages] };
-        return Promise.resolve(session);
-      },
-    );
-    function reply(name: string, args: Record<string, string>) {
-      return JSON.stringify({
-        role: "assistant",
-        content: null,
-        tool_calls: [
-          {
-            id: name,
-            type: "function",
-            function: { name, arguments: JSON.stringify(args) },
-          },
-        ],
-      });
-    }
+    mockAgentConversation();
     mocks.agentComplete
-      .mockResolvedValueOnce(reply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
       .mockResolvedValueOnce(
-        reply("propose_edit", { path: firstDraft, base_hash: hash, content: "新的正文" }),
+        agentToolReply("propose_edit", { path: firstDraft, base_hash: hash, content: "新的正文" }),
       )
       .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "请确认。" }));
     mocks.agentReadFile.mockResolvedValue({ text: "旧的正文", hash, read_only: false });
-    mocks.agentProposeEdit.mockResolvedValue({
+    mocks.agentProposeChange.mockResolvedValue({
       id: "draft-1",
+      kind: "edit",
       path: firstDraft,
       before: "旧的正文",
       after: "新的正文",
     });
-    mocks.agentApplyEdit.mockResolvedValue(firstDraft);
+    mocks.agentApplyChange.mockResolvedValue(firstDraft);
 
     await click("写作助手");
     await click("新对话");
     const assistant = container.querySelector('aside[aria-label="写作助手"]:not([hidden])');
     if (!assistant) throw new Error("找不到写作助手侧栏");
-    const input = assistant.querySelector("textarea");
-    if (!input) throw new Error("找不到写作助手输入框");
-    await actAndFlush(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
-        input,
-        "帮我修改第一章",
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await click("发送");
+    await sendAgentMessage("帮我修改第一章");
     expect(assistant.querySelector('pre[aria-label="磁盘原文"]')?.textContent).toBe("旧的正文");
     expect(assistant.querySelector('pre[aria-label="建议内容"]')?.textContent).toBe("新的正文");
     expect(assistant.querySelector('[role="log"]')?.textContent).toContain("读取 Markdown 文件");
-    expect(mocks.agentApplyEdit).not.toHaveBeenCalled();
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
     await click("确认并应用");
-    expect(mocks.agentApplyEdit).toHaveBeenCalledWith("1", "draft-1");
+    expect(mocks.agentApplyChange).toHaveBeenCalledWith("1", "manuscript", "draft-1", {
+      kind: "write",
+    });
     expect(assistant.textContent).toContain("已应用建议");
+  });
+
+  it("新建正文需确认，移入回收站需额外核对具体文稿", async () => {
+    const hash = "2".repeat(64);
+    const reply = JSON.stringify({ role: "assistant", content: "请核对提议。" });
+    const createdPath = "正文/新稿.md";
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(
+        agentToolReply("propose_create_file", { name: "新稿.md", content: "首段" }),
+      )
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(
+        agentToolReply("propose_trash_file", { path: firstDraft, base_hash: hash }),
+      )
+      .mockResolvedValueOnce(reply);
+    mocks.agentReadFile.mockResolvedValue({ text: "旧稿", hash, read_only: false });
+    mocks.agentProposeChange
+      .mockResolvedValueOnce({
+        id: "create",
+        kind: "create",
+        path: createdPath,
+        before: null,
+        after: "首段",
+      })
+      .mockResolvedValueOnce({
+        id: "trash",
+        kind: "trash",
+        path: firstDraft,
+        before: "旧稿",
+        after: null,
+      });
+    mocks.agentApplyChange.mockResolvedValueOnce(createdPath).mockResolvedValueOnce(firstDraft);
+
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("新建文稿");
+    expect(mocks.agentProposeChange).toHaveBeenLastCalledWith("1", "manuscript", {
+      kind: "create",
+      name: "新稿.md",
+      directory: null,
+      content: "首段",
+    });
+    expect(container.querySelector('pre[aria-label="新文稿内容"]')?.textContent).toBe("首段");
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
+    await click("确认新建文稿");
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "create", {
+      kind: "write",
+    });
+
+    await click("本轮权限 · 编辑提议");
+    await click("含回收提议");
+    await sendAgentMessage("将第一章移入回收站");
+    const dialog = container.querySelector<HTMLDialogElement>("aside#writing-assistant dialog");
+    if (!dialog) throw new Error("找不到删除确认界面");
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+    expect(mocks.agentApplyChange).toHaveBeenCalledTimes(1);
+    await click("核对删除范围");
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain(firstDraft);
+    expect(mocks.agentApplyChange).toHaveBeenCalledTimes(1);
+    await click("返回提议");
+    expect(dialog.open).toBe(false);
+    expect(mocks.agentApplyChange).toHaveBeenCalledTimes(1);
+    await click("核对删除范围");
+    await click("确认移入回收站");
+    expect(mocks.agentApplyChange).toHaveBeenLastCalledWith("1", "manuscript", "trash", {
+      kind: "trash",
+      confirmed_path: firstDraft,
+    });
   });
 
   it("切换会话时恢复各自消息、模型与推理强度", async () => {
@@ -263,7 +386,7 @@ describe("一级目录导航", () => {
       messages: [{ role: "assistant", content: `回复 ${id}` }],
     }));
     mocks.agentListSessions.mockResolvedValue(sessions.map(({ summary }) => summary));
-    mocks.agentLoadSession.mockImplementation((_workId, id) =>
+    mocks.agentLoadSession.mockImplementation((_workId, _area, id) =>
       Promise.resolve(sessions.find((session) => session.summary.id === id)),
     );
     await click("写作助手");
@@ -343,12 +466,36 @@ describe("一级目录导航", () => {
     });
     mocks.agentCreateSession.mockRejectedValue(new Error("模拟会话创建失败"));
     await click("发送");
-    expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", {
+    expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", "manuscript", {
       provider_id: "gateway",
       endpoint: gateway.endpoint,
       model: "writing-demo",
       effort: "high",
     });
+  });
+
+  it("切区后打开对应助手，并只加载该区域的会话历史", async () => {
+    mocks.agentListSessions.mockImplementation((_workId, area: string) =>
+      Promise.resolve([{ id: area, title: `历史 ${area}`, updated_at: "2026-11-24T12:00:00Z" }]),
+    );
+
+    for (const [tab, area, title] of [
+      ["After", "manuscript", "写作助手"],
+      ["Vague", "outline", "剧情助手"],
+      ["Before", "entry", "创作助手"],
+      ["Clips", "material", "资料助手"],
+      ["Forge", "board", "工作台助手"],
+      ["Preference", "preference", "偏好助手"],
+      ["After", "manuscript", "写作助手"],
+    ] as const) {
+      await click(tab);
+      expect(container.querySelector("aside#writing-assistant:not([hidden])")).toBeNull();
+      await click(title);
+      const assistant = container.querySelector(`aside[aria-label="${title}"]:not([hidden])`);
+      expect(assistant?.querySelector("h2")?.textContent).toBe(title);
+      expect(assistant?.querySelector("li span[title]")?.textContent).toBe(`历史 ${area}`);
+      expect(mocks.agentListSessions).toHaveBeenLastCalledWith("1", area);
+    }
   });
 
   it("就地展开同名旧稿并保存到所选原路径", async () => {

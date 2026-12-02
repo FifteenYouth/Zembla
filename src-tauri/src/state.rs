@@ -34,7 +34,7 @@ pub struct OpenWork {
 /// 作品会话、最近作品存储、文件监听及窗口关闭放行标志。
 #[derive(Default)]
 pub struct WorkServices {
-    pub(crate) agent_edit: Arc<Mutex<HashMap<String, crate::commands::agent::PendingEdit>>>,
+    pub(crate) agent_changes: Arc<Mutex<HashMap<String, crate::commands::agent::PendingChange>>>,
     pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
     pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,

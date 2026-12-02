@@ -86,7 +86,7 @@ pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec
         .collect()
 }
 
-fn writing_directory(groups: &Groups, kind: FileKind) -> Result<WorkPath> {
+pub(crate) fn writing_directory(groups: &Groups, kind: FileKind) -> Result<WorkPath> {
     let directory = match kind {
         FileKind::Outline => &groups.outline,
         FileKind::Manuscript => &groups.manuscript,
@@ -100,7 +100,7 @@ fn is_inside(path: &str, directory: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-fn validate_target(groups: &Groups, kind: FileKind, target: &WorkPath) -> Result<()> {
+pub(crate) fn validate_target(groups: &Groups, kind: FileKind, target: &WorkPath) -> Result<()> {
     let directory = writing_directory(groups, kind)?;
     let path = comparison_key(target.as_str());
     if !is_inside(&path, &comparison_key(directory.as_str())) {
