@@ -289,7 +289,7 @@ fn collect_external_events(
             }
             EventKind::Create(_) => {
                 for p in &ev.paths {
-                    if registry.is_self_write(p) || p.is_dir() {
+                    if registry.is_self_write(p) {
                         continue;
                     }
                     if let Some(rel) = to_work_rel_path(canonical_root, p)

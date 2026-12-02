@@ -87,9 +87,9 @@ React / Zustand → src/ipc/client.ts → src/ipc/bindings.ts
 | Preference | `preference` | 无内容目录 | 暂定面板 |
 
 - **布局和标签。** [FolderNavigation](src/features/workspace/FolderNavigation.tsx) 渲染共享的 [ActivityRailView](src/features/tree/ActivityRail.tsx)，加上可折叠、可拖宽的导航栏。默认选中 After。活动栏仍可在导航栏收起时切换。导航栏搜索框当前是占位。活动栏底部的设置按钮打开[双栏设置页](src/features/settings/settings-dialog.tsx)，提供模型配置和配色的前端样例。区域显示名与目录中文名放在 [zh-CN.ts](src/i18n/zh-CN.ts)。`Vague` 对应 `outline`，磁盘目录仍由作品清单决定。
-- **列表。** `useWorkFolders` → `listWorkFolders` → `file_list_folders` → `work_folders::list_folders`。`list_folders` 读取 SQLite 活跃索引，用 `Manifest.groups` 的真目录名分组。旧子目录中的文件照常平铺展示，较深路径带补充路径，打开时传完整作品相对路径，以区分同名稿件。文件变动或创建后用 `folderRevision` 更新列表。[前端列表](src/features/workspace/FolderNavigation.tsx) · [文件命令](src-tauri/src/commands/file.rs#L124) · [目录存储](crates/storage/src/work_folders.rs)
+- **列表。** `useWorkFolders` → `listWorkFolders` → `file_list_folders` → `work_folders::list_folders`。存储层按 `Manifest.groups` 分组，并枚举大纲和正文的磁盘子目录。[WritingFileTree](src/features/workspace/writing-file-tree.tsx) 就地展开文件夹，打开文稿时仍传完整作品相对路径。文件变化后用 `folderRevision` 更新列表。[文件命令](src-tauri/src/commands/file.rs) · [目录存储](crates/storage/src/work_folders.rs)
 - **切区。** `App.onSelectFolder` → `selectFolder` → `openTargetFile(null)`。编辑器必须通过保存和输入法检查并清除活动文稿，区域才会切换。`isWritingFolder` 将编辑器、编辑操作与应用级编辑快捷键限制在 After、Vague。当前区域内打开文稿由 `App.onOpenFile` 调 `openTargetFile(path)`。[区域状态](src/features/workspace/useWorkspaceFolder.ts) · [App](src/app/App.tsx)
-- **新建文稿。** 左侧分组的新增按钮 → `App.onCreateDraft` → `createWorkDraft` → `file_create_draft` → `work_folders::create_draft`。前端先保护旧文稿，后端用清单目录、标题校验与原子排他创建得到空白 Markdown，返回的 `FileOpenResult` 交给编辑器。若文件已建成而后续打开失败，`DraftCreated` 路径可告知文件已经存在。兼容旧树的 `file_create_manuscript(outline_path)` 属于另一条链。[App](src/app/App.tsx) · [命令](src-tauri/src/commands/file.rs#L151) · [新建草稿](crates/storage/src/work_folders.rs#L62)
+- **文件管理。** 一级目录和子目录都可排他新建 Markdown 文件或文件夹。删除通过 `file_preview_trash` 展示磁盘条目，再由 `file_trash_entry` 比对确认清单并走操作日志回收。若目标包含当前文稿，前端先保存并退出该文稿。兼容旧树的 `file_create_manuscript` 和层级操作仍走原有命令。[App](src/app/App.tsx) · [文件区存储](crates/storage/src/work_folders.rs)
 
 ### 编辑器加载与内容往返
 

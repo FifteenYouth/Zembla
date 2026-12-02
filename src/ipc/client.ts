@@ -90,14 +90,29 @@ export const createWork = (parentDir: string, title: string) =>
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
-const workFoldersSchema = z.array(z.object({ id: workFolderIdSchema, files: z.array(z.string()) }));
+const workFoldersSchema = z.array(
+  z.object({
+    id: workFolderIdSchema,
+    directory: z.string(),
+    files: z.array(z.string()),
+    directories: z.array(z.string()),
+  }),
+);
+const workFileEntrySchema = z.object({ path: z.string(), is_dir: z.boolean() });
 
 export type WorkFolderId = z.infer<typeof workFolderIdSchema>;
 export type WorkFolder = z.infer<typeof workFoldersSchema>[number];
+export type WorkFileEntry = z.infer<typeof workFileEntrySchema>;
 export const listWorkFolders = async (): Promise<WorkFolder[]> =>
   workFoldersSchema.parse(await call(() => commands.fileListFolders()));
-export const createWorkDraft = async (folder: WorkFolderId, title: string) =>
-  fileOpenResultSchema.parse(await call(() => commands.fileCreateDraft(folder, title)));
+export const createWorkDraft = async (folder: WorkFolderId, title: string, parent: string | null) =>
+  fileOpenResultSchema.parse(await call(() => commands.fileCreateDraft(folder, title, parent)));
+export const createWorkFolder = (folder: WorkFolderId, title: string, parent: string | null) =>
+  call(() => commands.fileCreateFolder(folder, title, parent));
+export const previewWorkTrash = async (folder: WorkFolderId, path: string) =>
+  z.array(workFileEntrySchema).parse(await call(() => commands.filePreviewTrash(folder, path)));
+export const trashWorkEntry = (folder: WorkFolderId, path: string, confirmed: WorkFileEntry[]) =>
+  call(() => commands.fileTrashEntry(folder, path, confirmed));
 
 export const listWorkTree = () => call(() => commands.treeList());
 export const previewTreeImpact = (path: string) => call(() => commands.treePreviewImpact(path));

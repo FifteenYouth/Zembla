@@ -6,6 +6,7 @@ use specta::Type;
 use std::sync::{Arc, atomic::Ordering};
 use tauri::Manager;
 use zembla_core::path::WorkPath;
+use zembla_core::work::FileKind;
 use zembla_snapshot::{SnapshotSource, create_snapshot};
 use zembla_storage::{
     db::WorkDb,
@@ -14,7 +15,8 @@ use zembla_storage::{
         ConflictResolution, OpenedFile, convert_file_to_utf8, create_manuscript_for_outline,
         open_file, resolve_file_conflict, save_file,
     },
-    work_fs::WorkRoot,
+    work_folders,
+    work_fs::{WorkEntry, WorkRoot},
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
@@ -118,7 +120,9 @@ fn ensure_writable(read_only: bool) -> Result<(), AppError> {
 #[derive(Debug, Serialize, Type)]
 pub struct WorkFolderInfo {
     pub id: String,
+    pub directory: String,
     pub files: Vec<String>,
+    pub directories: Vec<String>,
 }
 
 /// 列出作品一级内容目录及其中的文件。
@@ -127,18 +131,21 @@ pub struct WorkFolderInfo {
 pub async fn file_list_folders(
     services: tauri::State<'_, crate::state::WorkServices>,
 ) -> Result<Vec<WorkFolderInfo>, AppError> {
-    let (_, db, manifest, _) = active_work_context(&services)?;
+    let (work_path, db, manifest, _) = active_work_context(&services)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let folders = zembla_storage::work_folders::list_folders(&db, &manifest.groups)?;
+        let root = WorkRoot::new(&work_path)?;
+        let folders = work_folders::list_folders(&root, &db, &manifest.groups)?;
         Ok(folders
             .into_iter()
             .map(|folder| WorkFolderInfo {
                 id: folder.kind.as_str().to_owned(),
+                directory: folder.directory,
                 files: folder
                     .files
                     .into_iter()
                     .map(|path| path.to_string())
                     .collect(),
+                directories: folder.directories.iter().map(ToString::to_string).collect(),
             })
             .collect())
     })
@@ -148,21 +155,31 @@ pub async fn file_list_folders(
     })?
 }
 
-/// 在一级内容目录创建空白 Markdown 文稿。
+fn parse_work_folder(folder: &str) -> Result<FileKind, AppError> {
+    FileKind::parse(folder)
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, "请选择作品内容目录。"))
+}
+
+fn parse_work_path(path: String) -> Result<WorkPath, AppError> {
+    WorkPath::new(path).map_err(|err| AppError::from(zembla_storage::Error::from(err)))
+}
+
+/// 在大纲或正文中创建空白 Markdown 文稿。
 #[tauri::command]
 #[specta::specta]
 pub async fn file_create_draft(
     services: tauri::State<'_, crate::state::WorkServices>,
     folder: String,
     title: String,
+    parent: Option<String>,
 ) -> Result<FileOpenResult, AppError> {
     let (work_path, db, manifest, read_only) = active_work_context(&services)?;
     ensure_writable(read_only)?;
-    let kind = zembla_core::work::FileKind::parse(&folder)
-        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, "请选择作品内容目录。"))?;
+    let kind = parse_work_folder(&folder)?;
+    let parent = parent.map(parse_work_path).transpose()?;
     let opened = tauri::async_runtime::spawn_blocking(move || {
         let root = WorkRoot::new(&work_path)?;
-        zembla_storage::work_folders::create_draft(&root, &db, &manifest, kind, &title)
+        work_folders::create_draft(&root, &db, &manifest, kind, &title, parent.as_ref())
     })
     .await
     .map_err(|err| {
@@ -176,6 +193,103 @@ pub async fn file_create_draft(
         other => AppError::from(other),
     })?;
     Ok(opened.into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn file_create_folder(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    folder: String,
+    title: String,
+    parent: Option<String>,
+) -> Result<(), AppError> {
+    let (work_path, _, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let kind = parse_work_folder(&folder)?;
+    let parent = parent.map(parse_work_path).transpose()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        work_folders::create_folder(&root, &manifest.groups, kind, &title, parent.as_ref()).map_err(
+            |err| match err {
+                zembla_storage::Error::AlreadyExists => AppError::new(
+                    ErrorCode::AlreadyExists,
+                    "当前目录已有同名条目，请换一个名字。",
+                ),
+                other => other.into(),
+            },
+        )
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "新建文件夹时发生错误。").with_detail(err.to_string())
+    })?
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub struct WorkFileEntryInfo {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn file_preview_trash(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    folder: String,
+    path: String,
+) -> Result<Vec<WorkFileEntryInfo>, AppError> {
+    let (work_path, _, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let kind = parse_work_folder(&folder)?;
+    let target = parse_work_path(path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        Ok(
+            work_folders::preview_trash(&root, &manifest.groups, kind, &target)?
+                .into_iter()
+                .map(|entry| WorkFileEntryInfo {
+                    path: entry.path.to_string(),
+                    is_dir: entry.is_dir,
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "读取删除范围时发生错误。").with_detail(err.to_string())
+    })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn file_trash_entry(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    folder: String,
+    path: String,
+    confirmed: Vec<WorkFileEntryInfo>,
+) -> Result<(), AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let kind = parse_work_folder(&folder)?;
+    let target = parse_work_path(path)?;
+    let confirmed = confirmed
+        .into_iter()
+        .map(|entry| {
+            Ok(WorkEntry {
+                path: parse_work_path(entry.path)?,
+                is_dir: entry.is_dir,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        work_folders::trash_confirmed(&root, &db, &manifest, kind, &target, &confirmed)?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "移入回收站时发生错误。").with_detail(err.to_string())
+    })?
 }
 
 /// 打开受管文本文件（含编码/BOM/换行检测与 `base_hash`）。

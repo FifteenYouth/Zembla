@@ -178,6 +178,9 @@ pub enum PlannedStep {
     DeleteDir {
         path: WorkPath,
     },
+    DeleteEmptyDir {
+        path: WorkPath,
+    },
 }
 
 /// 启动恢复统计信息。
@@ -277,8 +280,9 @@ where
     let prepared = prepare_op(work_root, db, &op_id, &plan)?;
     update_op_status(db, &op_id, OpStatus::Executing)?;
 
-    for (idx, step) in prepared.iter().enumerate() {
-        if let Err(err) = execute_single_step(work_root, db, step) {
+    for (idx, (step, planned)) in prepared.iter().zip(&plan.steps).enumerate() {
+        let empty_dir_only = matches!(planned, PlannedStep::DeleteEmptyDir { .. });
+        if let Err(err) = execute_single_step(work_root, db, step, empty_dir_only) {
             tracing::warn!(op_id = %op_id, seq = step.seq, error = %err, "文件操作步骤失败，开始回滚");
             if let Err(rb_err) = rollback_op(work_root, db, &op_id) {
                 tracing::error!(op_id = %op_id, error = %rb_err, "运行期回滚失败，将由下次启动恢复");
@@ -440,7 +444,7 @@ fn prepare_op(
                     prev_bytes,
                 });
             }
-            PlannedStep::DeleteDir { path } => {
+            PlannedStep::DeleteDir { path } | PlannedStep::DeleteEmptyDir { path } => {
                 payloads.push(StepPayload::DeleteDir { path: path.clone() });
             }
         }
@@ -583,7 +587,12 @@ fn prepare_op(
     })
 }
 
-fn execute_single_step(work_root: &WorkRoot, db: &WorkDb, step: &PreparedStep) -> Result<()> {
+fn execute_single_step(
+    work_root: &WorkRoot,
+    db: &WorkDb,
+    step: &PreparedStep,
+    empty_dir_only: bool,
+) -> Result<()> {
     match step.kind {
         StepKind::RenamePath => {
             let src = step
@@ -691,7 +700,7 @@ fn execute_single_step(work_root: &WorkRoot, db: &WorkDb, step: &PreparedStep) -
         StepKind::DeleteFile => {
             update_step_status(db, &step.id, StepStatus::Running)?;
             let now_utc = crate::work::current_utc()?;
-            work_root.trash_entry(&step.dst_path)?;
+            work_root.trash_file(&step.dst_path)?;
             db.with_conn(|conn| {
                 let tx = conn.transaction()?;
                 tx.execute(
@@ -708,7 +717,11 @@ fn execute_single_step(work_root: &WorkRoot, db: &WorkDb, step: &PreparedStep) -
         }
         StepKind::DeleteDir => {
             update_step_status(db, &step.id, StepStatus::Running)?;
-            work_root.trash_entry(&step.dst_path)?;
+            if empty_dir_only {
+                work_root.trash_empty_dir(&step.dst_path)?;
+            } else {
+                work_root.trash_entry(&step.dst_path)?;
+            }
             update_step_status(db, &step.id, StepStatus::Done)?;
         }
     }

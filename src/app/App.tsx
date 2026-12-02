@@ -12,7 +12,14 @@ import {
   useEditorStore,
 } from "../features/editor/store";
 import { zhCN } from "../i18n/zh-CN";
-import { closeWork, createWorkDraft, type WorkFolderId } from "../ipc/client";
+import {
+  closeWork,
+  createWorkDraft,
+  createWorkFolder,
+  trashWorkEntry,
+  type WorkFileEntry,
+  type WorkFolderId,
+} from "../ipc/client";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import {
@@ -221,7 +228,7 @@ export function App() {
     }
   }
 
-  async function onCreateDraft(folder: WorkFolderId, title: string) {
+  async function onCreateDraft(folder: WorkFolderId, title: string, parent: string | null) {
     if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
       throw new Error(tf.createFailed);
     }
@@ -229,13 +236,45 @@ export function App() {
     try {
       const saved = await flushBeforeSwitchOrClose();
       if (!saved || useEditorStore.getState().dirty) throw new Error(tf.saveBeforeCreate);
-      const draft = await createWorkDraft(folder, title);
+      const draft = await createWorkDraft(folder, title, parent);
       setFolderRevision((revision) => revision + 1);
       await openTargetFile(draft.path, draft);
       if (useEditorStore.getState().activePath !== draft.path) {
         setDraftNotice(tf.draftCreated);
       }
     } finally {
+      endFileAction();
+    }
+  }
+
+  async function onCreateFolder(folder: WorkFolderId, title: string, parent: string | null) {
+    if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
+      throw new Error(tf.createFolderFailed);
+    }
+    try {
+      await createWorkFolder(folder, title, parent);
+      setFolderRevision((revision) => revision + 1);
+    } finally {
+      endFileAction();
+    }
+  }
+
+  async function onTrash(folder: WorkFolderId, path: string, confirmed: WorkFileEntry[]) {
+    if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
+      throw new Error(tf.trashFailed);
+    }
+    try {
+      const active = useEditorStore.getState().activePath?.toLowerCase();
+      if (
+        active &&
+        confirmed.some((entry) => !entry.is_dir && entry.path.toLowerCase() === active)
+      ) {
+        await openTargetFile(null);
+        if (useEditorStore.getState().activePath !== null) throw new Error(tf.saveBeforeTrash);
+      }
+      await trashWorkEntry(folder, path, confirmed);
+    } finally {
+      setFolderRevision((revision) => revision + 1);
       endFileAction();
     }
   }
@@ -273,6 +312,8 @@ export function App() {
             canEditFiles={canEditFiles}
             onOpen={onOpenFile}
             onCreate={onCreateDraft}
+            onCreateFolder={onCreateFolder}
+            onTrash={onTrash}
           />
           <main className="flex min-w-0 flex-1 flex-col bg-bg">
             <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-6 text-[12px] text-ink-soft">

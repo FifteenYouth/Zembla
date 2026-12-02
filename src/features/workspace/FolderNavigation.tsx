@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   Archive,
   BookOpen,
@@ -9,15 +9,20 @@ import {
   LayoutGrid,
   Paperclip,
   PenLine,
-  Plus,
   Search,
   SlidersHorizontal,
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
-import { listWorkFolders, type WorkFolder, type WorkFolderId } from "../../ipc/client";
+import {
+  listWorkFolders,
+  type WorkFileEntry,
+  type WorkFolder,
+  type WorkFolderId,
+} from "../../ipc/client";
 import { ActivityRailView } from "../tree/ActivityRail";
 import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "../tree/store";
 import type { WorkspaceArea } from "./useWorkspaceFolder";
+import { WritingFileTree } from "./writing-file-tree";
 
 const t = zhCN.workFolders;
 const tt = zhCN.tree;
@@ -80,7 +85,9 @@ interface FolderNavigationProps {
   readOnly: boolean;
   canEditFiles: boolean;
   onOpen: (path: string) => Promise<void>;
-  onCreate: (folder: WorkFolderId, title: string) => Promise<void>;
+  onCreate: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
+  onCreateFolder: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
+  onTrash: (folder: WorkFolderId, path: string, entries: WorkFileEntry[]) => Promise<void>;
 }
 
 function useWorkFolders(revision: number) {
@@ -121,17 +128,15 @@ export function FolderNavigation({
   canEditFiles,
   onOpen,
   onCreate,
+  onCreateFolder,
+  onTrash,
 }: FolderNavigationProps) {
-  const [draftTitle, setDraftTitle] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
   const [collapsed, setCollapsed] = useState<Partial<Record<WorkFolderId, boolean>>>({});
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [resizing, setResizing] = useState(false);
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const { folders, error, retry } = useWorkFolders(revision);
   const area = t.areas[selected];
-  const FileRow = canEditFiles ? "button" : "span";
 
   function startResize(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -153,42 +158,12 @@ export function FolderNavigation({
     setResizing(false);
   }
 
-  async function submitDraft(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const title = draftTitle?.trim();
-    if (
-      !title ||
-      creating ||
-      readOnly ||
-      !canEditFiles ||
-      (selected !== "outline" && selected !== "manuscript")
-    )
-      return;
-    setCreating(true);
-    setCreateError("");
-    try {
-      await onCreate(selected, title);
-      setDraftTitle(null);
-    } catch (err) {
-      setCreateError(err instanceof Error ? err.message : t.createFailed);
-    } finally {
-      setCreating(false);
-    }
-  }
-
   return (
     <div className="relative flex h-full shrink-0">
       <ActivityRailView
         items={railItems}
         selected={selected}
-        disabled={creating}
-        onSelect={(id) => {
-          void onSelect(id).then((changed) => {
-            if (!changed) return;
-            setDraftTitle(null);
-            setCreateError("");
-          });
-        }}
+        onSelect={(id) => void onSelect(id)}
       />
       <aside
         aria-label={area.en}
@@ -243,7 +218,22 @@ export function FolderNavigation({
                 <p className="px-2 py-2 text-[12px] text-ink-faint">{t.loading}</p>
               ) : (
                 areaFolders[selected].map((id) => {
-                  const files = folders.find((folder) => folder.id === id)?.files ?? [];
+                  const folder = folders.find((folder) => folder.id === id);
+                  if (canEditFiles && folder) {
+                    return (
+                      <WritingFileTree
+                        key={id}
+                        folder={folder}
+                        activePath={activePath}
+                        readOnly={readOnly}
+                        onOpen={onOpen}
+                        onCreateFile={(title, parent) => onCreate(id, title, parent)}
+                        onCreateFolder={(title, parent) => onCreateFolder(id, title, parent)}
+                        onTrash={(path, entries) => onTrash(id, path, entries)}
+                      />
+                    );
+                  }
+                  const files = folder?.files ?? [];
                   const Icon = sectionIcons[id];
                   const Chevron = collapsed[id] ? ChevronRight : ChevronDown;
                   return (
@@ -261,68 +251,12 @@ export function FolderNavigation({
                           <Icon size={14} strokeWidth={1.5} className="shrink-0" />
                           <span>{t.folders[id]}</span>
                         </button>
-                        {canEditFiles && !readOnly && (
-                          <button
-                            type="button"
-                            title={t.create}
-                            aria-label={t.create}
-                            onClick={() => {
-                              setCollapsed((current) => ({ ...current, [id]: false }));
-                              setDraftTitle("");
-                            }}
-                            className="flex h-5 w-5 items-center justify-center rounded-sm text-ink-faint opacity-0 transition-opacity group-focus-within/sec:opacity-100 group-hover/sec:opacity-100 hover:bg-bg-muted hover:text-ink"
-                          >
-                            <Plus size={13} strokeWidth={1.6} />
-                          </button>
-                        )}
                         {files.length > 0 && (
                           <span className="ml-1 font-normal text-ink-faint tabular-nums">
                             {files.length}
                           </span>
                         )}
                       </div>
-                      {canEditFiles && !readOnly && draftTitle !== null && (
-                        <form
-                          className="px-[9px] py-2"
-                          onSubmit={(event) => void submitDraft(event)}
-                        >
-                          <label htmlFor="draft-title" className="block text-[12px] text-ink-soft">
-                            {t.draftTitle}
-                          </label>
-                          <input
-                            id="draft-title"
-                            value={draftTitle}
-                            disabled={creating}
-                            onChange={(event) => setDraftTitle(event.target.value)}
-                            className="mt-1 h-8 w-full rounded-sm border border-line bg-bg px-2 text-[13px] text-ink"
-                          />
-                          {createError && (
-                            <p role="alert" className="mt-2 text-[12px] text-danger">
-                              {createError}
-                            </p>
-                          )}
-                          <div className="mt-2 flex justify-end gap-2">
-                            <button
-                              type="button"
-                              disabled={creating}
-                              onClick={() => {
-                                setDraftTitle(null);
-                                setCreateError("");
-                              }}
-                              className="h-7 rounded-sm px-2 text-[12px] text-ink-soft hover:bg-row-hover"
-                            >
-                              {t.cancel}
-                            </button>
-                            <button
-                              type="submit"
-                              disabled={creating || !draftTitle.trim()}
-                              className="h-7 rounded-sm bg-accent px-3 text-[12px] text-white disabled:opacity-50"
-                            >
-                              {t.confirmCreate}
-                            </button>
-                          </div>
-                        </form>
-                      )}
                       {!collapsed[id] &&
                         (files.length === 0 ? (
                           <p className="px-6 py-1 text-[12px] text-ink-faint">{t.empty}</p>
@@ -330,13 +264,7 @@ export function FolderNavigation({
                           <ul aria-label={t.folders[id]} className="m-0 list-none p-0 pt-0.5">
                             {files.map((path) => (
                               <li key={path} title={path}>
-                                <FileRow
-                                  type={canEditFiles ? "button" : undefined}
-                                  aria-label={canEditFiles ? path : undefined}
-                                  aria-current={path === activePath ? "true" : undefined}
-                                  onClick={canEditFiles ? () => void onOpen(path) : undefined}
-                                  className={`relative flex min-h-[34px] w-full items-center gap-1.5 rounded-sm pr-2 pl-[27px] text-left text-[13px] ${path === activePath ? "bg-accent-soft font-semibold text-ink before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-accent" : "text-ink"} ${canEditFiles && path !== activePath ? "hover:bg-row-hover" : ""}`}
-                                >
+                                <span className="flex min-h-[34px] w-full items-center gap-1.5 pr-2 pl-[27px] text-left text-[13px] text-ink">
                                   <FileText
                                     aria-hidden="true"
                                     size={14}
@@ -351,7 +279,7 @@ export function FolderNavigation({
                                       </span>
                                     )}
                                   </span>
-                                </FileRow>
+                                </span>
                               </li>
                             ))}
                           </ul>

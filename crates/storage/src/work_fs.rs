@@ -36,6 +36,13 @@ pub struct ScannedDiskFile {
     pub mtime_ns: i64,
 }
 
+/// 文件区使用的磁盘条目，枚举时不读取文件内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntry {
+    pub path: WorkPath,
+    pub is_dir: bool,
+}
+
 /// 扫描目录树时的跳过统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WalkSummary {
@@ -56,6 +63,12 @@ pub struct WorkRoot {
 struct DirChain {
     _guards: Vec<DirGuard>,
     path: PathBuf,
+}
+
+enum TrashTarget {
+    Entry,
+    File,
+    EmptyDirectory,
 }
 
 impl WorkRoot {
@@ -243,6 +256,18 @@ impl WorkRoot {
 
     /// 将作品内的文件或文件夹移入系统回收站（不存在时幂等返回 `Ok(())`）。
     pub fn trash_entry(&self, path: &WorkPath) -> Result<()> {
+        self.trash_entry_impl(path, TrashTarget::Entry)
+    }
+
+    pub(crate) fn trash_file(&self, path: &WorkPath) -> Result<()> {
+        self.trash_entry_impl(path, TrashTarget::File)
+    }
+
+    pub(crate) fn trash_empty_dir(&self, path: &WorkPath) -> Result<()> {
+        self.trash_entry_impl(path, TrashTarget::EmptyDirectory)
+    }
+
+    fn trash_entry_impl(&self, path: &WorkPath, expected: TrashTarget) -> Result<()> {
         let (dirs, name) = split(path);
         let chain = self.walk(&dirs, false)?;
         let target = chain.path.join(name);
@@ -253,11 +278,58 @@ impl WorkRoot {
                 if is_surrogate_entry(&target, &meta)? {
                     return Err(link_rejected());
                 }
+                match expected {
+                    TrashTarget::File if !meta.is_file() => {
+                        return Err(Error::InvalidPath(
+                            "文件类型已变化，请重新确认删除。".into(),
+                        ));
+                    }
+                    TrashTarget::EmptyDirectory
+                        if !meta.is_dir()
+                            || fs::read_dir(&target)?.next().transpose()?.is_some() =>
+                    {
+                        return Err(Error::InvalidPath(
+                            "文件夹内容已变化，请重新确认删除。".into(),
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         let _trash_guard = crate::watcher::global_self_write_registry().register(&target);
         trash::delete(&target).map_err(|err| Error::Io(io::Error::other(err.to_string())))?;
         Ok(())
+    }
+
+    /// 列出目录中的安全子项。删除预览使用严格模式，遇到无法安全列出的条目时拒绝。
+    pub(crate) fn list_directory_entries(
+        &self,
+        dir: &WorkPath,
+        strict: bool,
+    ) -> Result<Vec<WorkEntry>> {
+        let segments: Vec<&str> = dir.as_str().split('/').collect();
+        let chain = self.walk(&segments, false)?;
+        let mut entries = Vec::new();
+        collect_directory_entries(&chain.path, dir, strict, &mut entries)?;
+        entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+        Ok(entries)
+    }
+
+    pub(crate) fn inspect_entry(&self, path: &WorkPath) -> Result<WorkEntry> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = chain.path.join(name);
+        let metadata = fs::symlink_metadata(&target)?;
+        if is_surrogate_entry(&target, &metadata)? {
+            return Err(link_rejected());
+        }
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(Error::InvalidPath("目标不是普通文件或文件夹。".into()));
+        }
+        Ok(WorkEntry {
+            path: path.clone(),
+            is_dir: metadata.is_dir(),
+        })
     }
 
     /// 安全遍历作品根下所有受管与普通文件（不跟随符号链接或 junction）。
@@ -510,6 +582,60 @@ fn is_ignored_file_name(name: &str) -> bool {
     }
     let len = name.len();
     len >= 4 && name.is_char_boundary(len - 4) && name[len - 4..].eq_ignore_ascii_case(".tmp")
+}
+
+fn collect_directory_entries(
+    dir: &Path,
+    prefix: &WorkPath,
+    strict: bool,
+    out: &mut Vec<WorkEntry>,
+) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Ok(path) = name
+            .to_str()
+            .ok_or_else(|| Error::InvalidPath("目录内有无法识别的文件名。".into()))
+            .and_then(|name| WorkPath::new(format!("{prefix}/{name}")).map_err(Error::from))
+        else {
+            if strict {
+                return Err(Error::InvalidPath("目录内有无法安全处理的路径。".into()));
+            }
+            continue;
+        };
+        let disk_path = entry.path();
+        let metadata = match fs::symlink_metadata(&disk_path) {
+            Err(error) if !strict && error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if is_surrogate_entry(&disk_path, &metadata)? {
+            if strict {
+                return Err(link_rejected());
+            }
+            continue;
+        }
+        if metadata.is_dir() {
+            let guard = match DirGuard::open(&disk_path) {
+                Err(Error::InvalidPath(_)) if !strict => continue,
+                Err(Error::Io(error)) if !strict && error.kind() == io::ErrorKind::NotFound => {
+                    continue;
+                }
+                result => result?,
+            };
+            collect_directory_entries(&disk_path, &path, strict, out)?;
+            drop(guard);
+        } else if !metadata.is_file() {
+            if strict {
+                return Err(Error::InvalidPath("目录内有无法安全处理的条目。".into()));
+            }
+            continue;
+        }
+        out.push(WorkEntry {
+            path,
+            is_dir: metadata.is_dir(),
+        });
+    }
+    Ok(())
 }
 
 fn is_surrogate_entry(path: &Path, meta: &fs::Metadata) -> Result<bool> {

@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   recentWorks: vi.fn(),
   listWorkFolders: vi.fn(),
   createWorkDraft: vi.fn(),
+  createWorkFolder: vi.fn(),
+  previewWorkTrash: vi.fn(),
+  trashWorkEntry: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -34,6 +37,9 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   recentWorks: mocks.recentWorks,
   listWorkFolders: mocks.listWorkFolders,
   createWorkDraft: mocks.createWorkDraft,
+  createWorkFolder: mocks.createWorkFolder,
+  previewWorkTrash: mocks.previewWorkTrash,
+  trashWorkEntry: mocks.trashWorkEntry,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -43,6 +49,11 @@ import { registerEditorContentGetter, useEditorStore } from "../features/editor/
 
 const firstDraft = "正文/第一卷/雨夜.md";
 const secondDraft = "正文/第二卷/雨夜.md";
+const manuscriptFolders = ["正文/第一卷", "正文/第二卷"];
+
+function manuscript(files = [firstDraft, secondDraft], directories = manuscriptFolders) {
+  return { id: "manuscript", directory: "正文", files, directories };
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -59,12 +70,12 @@ beforeEach(async () => {
     recent_saved: true,
   });
   mocks.listWorkFolders.mockResolvedValue([
-    { id: "outline", files: ["大纲/_大纲.md"] },
-    { id: "manuscript", files: [firstDraft, secondDraft] },
-    { id: "entry", files: ["设定/林晚.md"] },
-    { id: "material", files: [] },
-    { id: "guide", files: [] },
-    { id: "board", files: [] },
+    { id: "outline", directory: "大纲", files: ["大纲/_大纲.md"], directories: [] },
+    manuscript(),
+    { id: "entry", directory: "设定", files: ["设定/林晚.md"], directories: [] },
+    { id: "material", directory: "资料", files: [], directories: [] },
+    { id: "guide", directory: "指南", files: [], directories: [] },
+    { id: "board", directory: "工作台", files: [], directories: [] },
   ]);
   mocks.openFile.mockImplementation((path: string) =>
     Promise.resolve({
@@ -109,8 +120,29 @@ async function click(label: string) {
   await actAndFlush(() => button?.click());
 }
 
+async function enterName(value: string) {
+  const input = container.querySelector<HTMLInputElement>("aside form input");
+  expect(input).not.toBeNull();
+  const valueProperty = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  await actAndFlush(() => {
+    valueProperty?.set?.call(input, value);
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function openFileMenu(trigger: HTMLButtonElement) {
+  await actAndFlush(() => {
+    trigger.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    );
+  });
+  const menu = document.body.querySelector('[role="menu"][aria-label="文件操作"]');
+  if (!menu) throw new Error("找不到文件区右键菜单");
+  return menu;
+}
+
 describe("一级目录导航", () => {
-  it("平铺显示同名旧稿并保存到所选原路径", async () => {
+  it("就地展开同名旧稿并保存到所选原路径", async () => {
     const navigation = container.querySelector('nav[aria-label="工作区分类"]');
     expect(
       Array.from(
@@ -134,14 +166,66 @@ describe("一级目录导航", () => {
     expect(container.textContent).not.toContain("_大纲.md");
     expect(container.textContent).toContain("第一卷");
     expect(container.textContent).toContain("第二卷");
+    expect(container.querySelector(`button[aria-label="${secondDraft}"]`)).toBeNull();
+    await click("正文/第二卷");
     await click(secondDraft);
     expect(mocks.openFile).toHaveBeenLastCalledWith(secondDraft);
 
     registerEditorContentGetter(() => "只修改第二卷。");
     await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    await click("正文/第一卷");
     await click(firstDraft);
     expect(mocks.saveFile).toHaveBeenCalledWith(secondDraft, "只修改第二卷。", "hash-v1", "auto");
     expect(mocks.openFile).toHaveBeenLastCalledWith(firstDraft);
+  });
+
+  it("使用独立根目录图标，右键按条目类型显示操作", async () => {
+    const manuscriptRoot = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="正文"] button',
+    );
+    if (!manuscriptRoot) throw new Error("找不到正文根目录");
+    expect(manuscriptRoot.querySelector(".lucide-book-open-text")).not.toBeNull();
+    const rootMenu = await openFileMenu(manuscriptRoot);
+    expect(
+      Array.from(rootMenu.querySelectorAll('[role="menuitem"]'), (item) => item.textContent),
+    ).toEqual(["新建文稿", "新建文件夹"]);
+    await actAndFlush(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(document.body.contains(rootMenu)).toBe(false);
+    expect(document.activeElement).toBe(manuscriptRoot);
+
+    const parent = manuscriptFolders[0];
+    if (!parent) throw new Error("缺少测试文件夹路径");
+    const folder = container.querySelector<HTMLButtonElement>(`button[aria-label="${parent}"]`);
+    if (!folder) throw new Error("找不到子文件夹");
+    expect(folder.querySelector(".lucide-folder")).not.toBeNull();
+    const folderMenu = await openFileMenu(folder);
+    expect(
+      Array.from(folderMenu.querySelectorAll('[role="menuitem"]'), (item) => item.textContent),
+    ).toEqual(["新建文稿", "新建文件夹", "删除文件夹"]);
+    await actAndFlush(() => {
+      folderMenu.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.click();
+    });
+    expect(container.querySelector("aside form")?.textContent).toContain(parent);
+    await click("取消");
+
+    const file = container.querySelector<HTMLButtonElement>(`button[aria-label="${firstDraft}"]`);
+    if (!file) throw new Error("找不到展开的文稿");
+    const fileMenu = await openFileMenu(file);
+    expect(
+      Array.from(fileMenu.querySelectorAll('[role="menuitem"]'), (item) => item.textContent),
+    ).toEqual(["删除文件"]);
+    expect(mocks.trashWorkEntry).not.toHaveBeenCalled();
+    await actAndFlush(() => {
+      file.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(document.body.contains(fileMenu)).toBe(false);
+
+    await click("Vague");
+    expect(container.querySelector('section[aria-label="大纲"] .lucide-list-tree')).not.toBeNull();
   });
 
   it("收起导航栏后保留原活动栏和区域切换", async () => {
@@ -206,6 +290,7 @@ describe("一级目录导航", () => {
 
   it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {
     await click("After");
+    await click("正文/第一卷");
     await click(firstDraft);
     registerEditorContentGetter(() => "切换前保存。");
     await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
@@ -220,6 +305,7 @@ describe("一级目录导航", () => {
       expect(container.querySelector("main h1")?.textContent).toBe(label);
       expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).toBeNull();
       expect(container.querySelector(`button[aria-label="新建文稿"]`)).toBeNull();
+      expect(container.querySelector(`button[aria-label="新建文件夹"]`)).toBeNull();
       if (label === "设定") {
         expect(container.querySelector('li[title="设定/林晚.md"]')?.textContent).toContain(
           "林晚.md",
@@ -247,6 +333,7 @@ describe("一级目录导航", () => {
     });
     mocks.saveFile.mockReturnValueOnce(saving);
     await click("After");
+    await click("正文/第一卷");
     await click(firstDraft);
     const paragraph = container.querySelector("main .ProseMirror p");
     expect(paragraph?.textContent).toBe("原来的正文。");
@@ -270,6 +357,7 @@ describe("一级目录导航", () => {
 
   it("打开的正文被外部移到设定时显示暂定面板", async () => {
     await click("After");
+    await click("正文/第一卷");
     await click(firstDraft);
     const movedPath = "设定/雨夜.md";
     const folders = [{ id: "entry", files: [movedPath] }];
@@ -285,11 +373,10 @@ describe("一级目录导航", () => {
 
   it("外部新增文稿时刷新列表并保留当前文稿", async () => {
     await click("After");
+    await click("正文/第二卷");
     await click(secondDraft);
     const newDraft = "正文/晴天.md";
-    mocks.listWorkFolders.mockResolvedValueOnce([
-      { id: "manuscript", files: [firstDraft, secondDraft, newDraft] },
-    ]);
+    mocks.listWorkFolders.mockResolvedValueOnce([manuscript([firstDraft, secondDraft, newDraft])]);
     await actAndFlush(() => {
       mocks.listeners.get("fs:changed")?.({ payload: { path: newDraft, kind: "created" } });
     });
@@ -300,8 +387,9 @@ describe("一级目录导航", () => {
     expect(mocks.openFile).toHaveBeenCalledTimes(1);
   });
 
-  it("从正文目录创建独立文稿并立即打开", async () => {
-    const path = "正文/新稿.md";
+  it("在正文子目录中新建文件夹和 Markdown 文稿", async () => {
+    const parent = "正文/第一卷";
+    const path = `${parent}/新稿.md`;
     mocks.createWorkDraft.mockResolvedValue({
       file_id: "new-draft",
       path,
@@ -312,23 +400,66 @@ describe("一级目录导航", () => {
       line_ending: "lf",
       read_only: false,
     });
-    await click("After");
-    await click("新建文稿");
-    const input = container.querySelector<HTMLInputElement>("#draft-title");
-    expect(input).not.toBeNull();
-    const valueProperty = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    await actAndFlush(() => {
-      valueProperty?.set?.call(input, "新稿");
-      input?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    mocks.createWorkFolder.mockResolvedValue(undefined);
+    const createdFolder = `${parent}/第二幕`;
+    mocks.listWorkFolders.mockResolvedValueOnce([
+      manuscript([firstDraft, secondDraft], [...manuscriptFolders, createdFolder]),
+    ]);
+    await click(`新建文件夹：${parent}`);
+    await enterName("第二幕");
     await click("创建");
-    expect(mocks.createWorkDraft).toHaveBeenCalledWith("manuscript", "新稿");
+    expect(mocks.createWorkFolder).toHaveBeenCalledWith("manuscript", "第二幕", parent);
+    expect(container.querySelector(`button[aria-label="${createdFolder}"]`)).not.toBeNull();
+
+    await click(`新建文稿：${parent}`);
+    await enterName("新稿");
+    await click("创建");
+    expect(mocks.createWorkDraft).toHaveBeenCalledWith("manuscript", "新稿", parent);
     expect(useEditorStore.getState().activePath).toBe(path);
     expect(mocks.openFile).not.toHaveBeenCalled();
   });
 
+  it("确认回收目录前列出子项并保护正在编辑的文稿", async () => {
+    const parent = "正文/第一卷";
+    const entries = [
+      { path: parent, is_dir: true },
+      { path: firstDraft, is_dir: false },
+    ];
+    mocks.previewWorkTrash.mockResolvedValue(entries);
+    mocks.trashWorkEntry.mockResolvedValue(undefined);
+    const dialog = container.querySelector<HTMLDialogElement>("aside dialog");
+    if (!dialog) throw new Error("找不到删除确认");
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+
+    await click(parent);
+    await click(firstDraft);
+    registerEditorContentGetter(() => "需要先保存的内容。");
+    await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    await click(`删除文件夹：${parent}`);
+    expect(dialog.textContent).toContain(firstDraft);
+    await click("取消");
+    expect(mocks.trashWorkEntry).not.toHaveBeenCalled();
+
+    await click(`删除文件夹：${parent}`);
+    mocks.saveFile.mockRejectedValueOnce(new Error("磁盘忙"));
+    await click("移入回收站");
+    expect(mocks.trashWorkEntry).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().activePath).toBe(firstDraft);
+
+    await click(`删除文件夹：${parent}`);
+    await click("移入回收站");
+    expect(mocks.trashWorkEntry).toHaveBeenCalledWith("manuscript", parent, entries);
+    expect(useEditorStore.getState().activePath).toBeNull();
+  });
+
   it("保存失败或输入法组合期间留在当前正文", async () => {
     await click("After");
+    await click("正文/第一卷");
     await click(firstDraft);
     registerEditorContentGetter(() => "还在编辑。");
     await actAndFlush(() => {
@@ -352,10 +483,12 @@ describe("一级目录导航", () => {
 
   it("上一份文稿保存失败时保留编辑内容和当前路径", async () => {
     await click("After");
+    await click("正文/第一卷");
     await click(firstDraft);
     mocks.saveFile.mockRejectedValue(new Error("磁盘忙"));
     registerEditorContentGetter(() => "等保存成功再切换。");
     await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    await click("正文/第二卷");
     await click(secondDraft);
     expect(mocks.openFile).toHaveBeenCalledTimes(1);
     expect(useEditorStore.getState().dirty).toBe(true);
