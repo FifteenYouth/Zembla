@@ -47,6 +47,18 @@ impl SettingsStore {
         parse_recent(&settings)
     }
 
+    pub(crate) fn remove_recycled(&self, id: &str, path: &str) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let mut recent = parse_recent(&settings)?;
+        recent.retain(|entry| entry.path != path || entry.id != id);
+        settings.insert("recentWorks".into(), serde_json::to_value(recent)?);
+        write_settings(&self.path, &settings)
+    }
+
     pub fn harness_config(&self) -> Result<Option<Value>> {
         let _guard = self
             .guard

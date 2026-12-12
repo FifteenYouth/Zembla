@@ -34,6 +34,14 @@ pub enum AccessError {
     OlderVersion,
     #[error("操作未完成：{0}")]
     Io(#[from] io::Error),
+    #[error(
+        "Windows 拒绝当前进程将这部作品移入回收站。若从受限开发环境启动，请在系统桌面直接启动微火后重试。"
+    )]
+    RecycleDenied(#[source] trash::Error),
+    #[error("作品内有文件仍被占用，请关闭使用这些文件的程序后重试。")]
+    RecycleInUse(#[source] trash::Error),
+    #[error("系统回收站未能接收这部作品。")]
+    RecycleFailed(#[source] trash::Error),
     #[error("{0}")]
     Storage(#[from] Error),
 }
@@ -79,12 +87,12 @@ fn open_private_dir(root: &Dir) -> io::Result<Dir> {
     }
     root.open_dir_nofollow(".zembla")
 }
-fn open_lock(private: &Dir) -> io::Result<std::fs::File> {
+fn open_lock(private: &Dir, create: bool) -> io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
     options
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .follow(FollowSymlinks::No);
     Ok(private.open_with("lock", &options)?.into_std())
 }
@@ -103,6 +111,62 @@ fn root_path(path: &Path) -> io::Result<String> {
     Ok(canonical.to_string_lossy().into_owned())
 }
 
+fn recycle_error(error: trash::Error) -> AccessError {
+    // Win32 与 Windows Shell 分别使用系统错误码与 HRESULT。
+    match &error {
+        trash::Error::Os { code, .. } => match *code as u32 {
+            5 | 0x8007_0005 | 0x8027_0021 => AccessError::RecycleDenied(error),
+            32 | 33 | 0x8007_0020 | 0x8007_0021 | 0x8027_0027 => AccessError::RecycleInUse(error),
+            _ => AccessError::RecycleFailed(error),
+        },
+        _ => AccessError::RecycleFailed(error),
+    }
+}
+
+/// 回收最近作品前，用受控记录、规范路径、清单 ID 和作品锁共同校验目标。
+pub fn trash_recent(
+    manager: &WorkManager,
+    settings: &SettingsStore,
+    id: &str,
+    path: &str,
+) -> std::result::Result<bool, AccessError> {
+    if manager.active().is_some() {
+        return Err(AccessError::Locked);
+    }
+    let invalid = || Error::InvalidPath("最近作品的位置或标识已变化，请重新打开作品核对。".into());
+    if !settings
+        .recent_works()?
+        .iter()
+        .any(|entry| entry.id == id && entry.path == path)
+    {
+        return Err(invalid().into());
+    }
+    let target = Path::new(path);
+    if !target.is_absolute() || target.parent().is_none() || root_path(target)? != path {
+        return Err(invalid().into());
+    }
+    let root = open_root(target)?;
+    let private = root.open_dir_nofollow(".zembla")?;
+    let lock =
+        crate::lock::WorkLock::try_acquire(open_lock(&private, false)?).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                AccessError::Locked
+            } else {
+                AccessError::Io(error)
+            }
+        })?;
+    let manifest: Manifest = serde_json::from_slice(&read_file(manifest_file(&root)?)?)
+        .map_err(|_| AccessError::InvalidManifest)?;
+    if manifest.id != id || root_path(target)? != path {
+        return Err(invalid().into());
+    }
+    drop(private);
+    drop(root);
+    trash::delete(target).map_err(recycle_error)?;
+    drop(lock);
+    Ok(settings.remove_recycled(id, path).is_ok())
+}
+
 /// 打开已存在清单的作品。未找到清单时不创建任何文件。
 pub fn open_work(
     manager: &mut WorkManager,
@@ -116,7 +180,7 @@ pub fn open_work(
         Err(e) => return Err(e.into()),
     };
     let (work_root, private) = open_private(&root, path)?;
-    let lock = open_lock(&private)?;
+    let lock = open_lock(&private, true)?;
     let canonical = root_path(path)?;
     Ok(manager.open_with_db(
         canonical,
@@ -152,7 +216,7 @@ pub fn import_work(
         Err(e) => return Err(e.into()),
     }
     let (work_root, private) = open_private(&root, path)?;
-    let lock = open_lock(&private)?;
+    let lock = open_lock(&private, true)?;
     let canonical = root_path(path)?;
     let result = manager.open_with_db(
         canonical,
@@ -242,6 +306,64 @@ mod tests {
         assert_eq!(settings.recent_works().unwrap().len(), 1);
         manager.close();
         assert!(open_work(&mut manager, &book, &settings).is_ok());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn trash_recent_checks_identity_and_lock_before_recycling_the_whole_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let book = crate::work::create_work(tmp.path(), "新书", levels()).unwrap();
+        let settings = SettingsStore::new(tmp.path().join("settings.json"));
+        let mut manager = WorkManager::new();
+        let opened = open_work(&mut manager, &book, &settings).unwrap();
+        let path = Path::new(&opened.path);
+        assert_eq!(
+            path.parent().unwrap(),
+            dunce::canonicalize(tmp.path()).unwrap()
+        );
+        assert!(matches!(
+            trash_recent(&WorkManager::new(), &settings, &opened.id, &opened.path),
+            Err(AccessError::Locked)
+        ));
+        let session = manager.active().unwrap();
+        let database = Arc::downgrade(session.db());
+        let watcher = crate::watcher::WorkWatcher::start(
+            path.to_owned(),
+            Arc::clone(session.db()),
+            Arc::new(std::sync::Mutex::new(session.manifest().clone())),
+            |_| {},
+        )
+        .unwrap();
+        watcher.stop();
+        manager.close();
+        assert!(database.upgrade().is_none());
+        let original = settings.recent_works().unwrap().pop().unwrap();
+        let mut stale = original.clone();
+        stale.id = "stale".into();
+        settings.record_opened(stale).unwrap();
+        assert!(trash_recent(&manager, &settings, "stale", &opened.path).is_err());
+        assert!(path.join("zembla.json").is_file());
+        assert_eq!(settings.recent_works().unwrap().len(), 1);
+        settings.record_opened(original).unwrap();
+        assert!(trash_recent(&manager, &settings, &opened.id, &opened.path).unwrap());
+        assert!(!path.exists());
+        assert!(settings.recent_works().unwrap().is_empty());
+        if let Ok(items) = trash::os_limited::list() {
+            let matches = items
+                .into_iter()
+                .filter(|item| item.original_path() == path);
+            trash::os_limited::restore_all(matches).unwrap();
+        }
+    }
+
+    #[test]
+    fn recycle_reports_shell_denial_as_a_readable_error() {
+        let error = recycle_error(trash::Error::Os {
+            code: 0x8027_0021_u32 as i32,
+            description: "access denied to the source".into(),
+        });
+        assert!(matches!(error, AccessError::RecycleDenied(_)));
+        assert!(error.to_string().contains("Windows 拒绝当前进程"));
+        assert!(!error.to_string().contains("access denied to the source"));
     }
     #[cfg(unix)]
     #[test]

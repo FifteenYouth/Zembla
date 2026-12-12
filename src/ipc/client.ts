@@ -92,6 +92,8 @@ export const createWork = (parentDir: string, title: string) =>
   call(() => commands.workCreate(parentDir, title, []));
 export const closeWork = () => call(() => commands.workClose());
 export const recentWorks = () => call(() => commands.workRecent());
+export const trashRecentWork = (id: string, path: string) =>
+  call(() => commands.workTrashRecent(id, path));
 const agentAdvancedSchema = z.object({
   temperature: z.number().nullable(),
   max_output_tokens: z.number().int().nullable(),

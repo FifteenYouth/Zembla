@@ -169,10 +169,15 @@ pub enum FsWatchEvent {
 
 /// 作品目录监听器；离开作用域时自动停止后台监听线程。
 pub struct WorkWatcher {
-    _debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
+    debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
 }
 
 impl WorkWatcher {
+    /// 等待最后一批事件处理结束，释放回调持有的项目数据库。
+    pub fn stop(self) {
+        self.debouncer.stop();
+    }
+
     /// 启动对 `work_root` 的递归监听（300ms 去抖）；外部变更自动更新数据库后触发 `on_events`。
     pub fn start<F>(
         work_root_path: PathBuf,
@@ -210,9 +215,7 @@ impl WorkWatcher {
             .watch(&canonical_root, RecursiveMode::Recursive)
             .map_err(|e| Error::Io(std::io::Error::other(format!("监听作品目录失败：{e}"))))?;
 
-        Ok(Self {
-            _debouncer: debouncer,
-        })
+        Ok(Self { debouncer })
     }
 }
 

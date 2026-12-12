@@ -83,6 +83,30 @@ pub struct RecentWorkInfo {
     pub path: String,
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn work_trash_recent(
+    app: tauri::AppHandle,
+    services: tauri::State<'_, crate::state::WorkServices>,
+    id: String,
+    path: String,
+) -> Result<bool, AppError> {
+    checked_path(&path)?;
+    let settings = settings(&app, &services)?;
+    let manager = Arc::clone(&services.manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = manager
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
+        zembla_storage::work_access::trash_recent(&manager, &settings, &id, &path)
+            .map_err(access_error)
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "回收作品时发生错误。").with_detail(err.to_string())
+    })?
+}
+
 pub(crate) fn settings(
     app: &tauri::AppHandle,
     services: &crate::state::WorkServices,
@@ -112,6 +136,13 @@ fn access_error(error: AccessError) -> AppError {
         AccessError::AlreadyExists => ErrorCode::AlreadyExists,
         AccessError::ImportRequired => ErrorCode::NotFound,
         AccessError::InvalidManifest | AccessError::OlderVersion => ErrorCode::Parse,
+        AccessError::RecycleDenied(ref source) | AccessError::RecycleFailed(ref source) => {
+            return AppError::new(ErrorCode::Io, error.to_string()).with_detail(source.to_string());
+        }
+        AccessError::RecycleInUse(ref source) => {
+            return AppError::new(ErrorCode::FileLocked, error.to_string())
+                .with_detail(source.to_string());
+        }
         AccessError::Storage(e) => return e.into(),
         AccessError::Io(_) => ErrorCode::Io,
     };
@@ -263,13 +294,26 @@ pub async fn work_import(
 pub async fn work_close(
     services: tauri::State<'_, crate::state::WorkServices>,
 ) -> Result<(), AppError> {
-    stop_work_watcher(&services);
-    services
-        .manager
+    let watcher = services
+        .watcher
         .lock()
         .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?
-        .close();
-    Ok(())
+        .take();
+    let manager = Arc::clone(&services.manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut manager = manager
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        manager.close();
+        Ok(())
+    })
+    .await
+    .map_err(|error| {
+        AppError::new(ErrorCode::Internal, "关闭作品时发生错误。").with_detail(error.to_string())
+    })?
 }
 
 /// 读取最近作品列表。

@@ -225,6 +225,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::work::work_import,
             commands::work::work_close,
             commands::work::work_recent,
+            commands::work::work_trash_recent,
             commands::tree::tree_list,
             commands::tree::tree_preview_impact,
             commands::tree::tree_create_node,

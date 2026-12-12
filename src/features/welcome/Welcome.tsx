@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Trash2 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   AppErrorException,
@@ -8,6 +9,7 @@ import {
   importWork,
   openWork,
   recentWorks,
+  trashRecentWork,
 } from "../../ipc/client";
 import type { RecentWorkInfo, WorkInfo } from "../../ipc/bindings";
 
@@ -40,6 +42,9 @@ export function Welcome({
 }) {
   const [recent, setRecent] = useState<RecentWorkInfo[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [trash, setTrash] = useState<RecentWorkInfo | null>(null);
+  const trashDialog = useRef<HTMLDialogElement>(null);
+  const [trashError, setTrashError] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -58,6 +63,32 @@ export function Welcome({
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (trash && !trashDialog.current?.open) trashDialog.current?.showModal();
+  }, [trash]);
+
+  function closeTrash() {
+    trashDialog.current?.close();
+    setTrash(null);
+    setTrashError("");
+  }
+
+  async function confirmTrash() {
+    if (!trash || busy) return;
+    setBusy(true);
+    setTrashError("");
+    try {
+      const historySaved = await trashRecentWork(trash.id, trash.path);
+      setRecent((items) => items.filter((item) => item.path !== trash.path || item.id !== trash.id));
+      setNotice(historySaved ? t.recycled : t.recycledHistoryFailed);
+      closeTrash();
+    } catch (err) {
+      setTrashError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function refreshRecent() {
     try {
@@ -194,17 +225,27 @@ export function Welcome({
             ) : (
               <ul className="space-y-1">
                 {recent.map((item) => (
-                  <li key={item.path}>
+                  <li key={item.path} className="group flex items-center gap-1 rounded-md border border-line hover:bg-bg-muted">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void openPath(item.path)}
-                      className="w-full rounded-sm border border-line px-3 py-2 text-left hover:bg-bg-muted disabled:opacity-50"
+                      className="min-w-0 flex-1 rounded-md px-3 py-2 text-left disabled:opacity-50"
                     >
                       <span className="block text-ink">{item.title}</span>
                       <span className="block break-all text-[11px] text-ink-faint">
                         {item.path}
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`${t.deleteWork}：${item.title}`}
+                      title={t.deleteWork}
+                      disabled={busy}
+                      onClick={() => { setTrash(item); setNotice(""); setError(""); }}
+                      className="mr-2 grid size-8 shrink-0 place-items-center rounded-md text-ink-soft hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+                    >
+                      <Trash2 aria-hidden="true" size={16} strokeWidth={1.6} />
                     </button>
                   </li>
                 ))}
@@ -276,6 +317,31 @@ export function Welcome({
             </div>
           </form>
         </div>
+      )}
+      {trash && (
+        <dialog
+          ref={trashDialog}
+          aria-labelledby="recent-trash-heading"
+          aria-describedby="recent-trash-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!busy) closeTrash();
+          }}
+          className="fixed inset-0 m-auto w-[min(440px,calc(100%-2rem))] rounded-xl border border-line bg-bg p-6 text-left text-ink shadow-pop backdrop:bg-black/40"
+        >
+          <div className="mb-3 grid size-9 place-items-center rounded-lg bg-danger/10 text-danger"><Trash2 size={18} strokeWidth={1.6} /></div>
+          <h2 id="recent-trash-heading" className="text-[16px] font-semibold">{t.deleteHeading}</h2>
+          <p id="recent-trash-description" className="mt-2 text-[13px] leading-relaxed text-ink-soft">{t.deleteDescription}</p>
+          <div className="my-4 rounded-md border border-line bg-panel px-3 py-2">
+            <p className="wrap-anywhere font-medium">{trash.title}</p>
+            <p className="selectable wrap-anywhere text-[12px] text-ink-soft">{trash.path}</p>
+          </div>
+          {trashError && <p role="alert" className="mb-3 text-[13px] text-danger">{trashError}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className={button} autoFocus disabled={busy} onClick={closeTrash}>{t.cancel}</button>
+            <button type="button" className="h-8 rounded-sm bg-danger px-3 text-[13px] text-white disabled:opacity-50" disabled={busy} onClick={() => void confirmTrash()}>{t.confirmDelete}</button>
+          </div>
+        </dialog>
       )}
     </div>
   );

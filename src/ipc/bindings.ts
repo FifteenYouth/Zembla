@@ -37,6 +37,7 @@ export const commands = {
 	workClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("work_close", undefined, options),
 	/**  读取最近作品列表。 */
 	workRecent: (options?: InvokeOptions) => __TAURI_INVOKE<RecentWorkInfo[]>("work_recent", undefined, options),
+	workTrashRecent: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("work_trash_recent", { id, path }, options),
 	/**  读取当前已打开作品的合并文件树（大纲与正文合并，其余按分组列出）。 */
 	treeList: (options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("tree_list", undefined, options),
 	/**  改名或删除前预览受影响的链接文件与将删除的文件列表。 */
