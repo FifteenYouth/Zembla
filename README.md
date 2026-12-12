@@ -6,7 +6,7 @@
 
 ## 代码阅读指南
 
-接手项目时，从 [CODEBASE.md](CODEBASE.md) 查源码入口、前后端调用链和验证命令。
+接手项目时，先读 [HANDOFF.md](HANDOFF.md) 核对当前进度和待验证事项，再从 [CODEBASE.md](CODEBASE.md) 查源码入口、调用链和验证命令。
 
 ## 技术栈
 
