@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IndentIncrease, MessageCircle, PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
@@ -26,6 +26,9 @@ import {
 import { AgentSidebar } from "../features/agent/agent-sidebar";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
+import { EntryDialog, type EntryTarget } from "../features/workspace/entry-dialog";
+import { EntryLibrary } from "../features/workspace/entry-library";
+import { MaterialLibrary } from "../features/workspace/material-library";
 import { useWorkFolders } from "../features/workspace/use-work-folders";
 import {
   isWritingFolder,
@@ -58,6 +61,10 @@ export function App() {
   } | null>(null);
   const [applyingAgentChange, setApplyingAgentChange] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
+  const [entryDirectory, setEntryDirectory] = useState<string | null>(null);
+  const [materialShelf, setMaterialShelf] = useState<string | null>(null);
+  const [entryTarget, setEntryTarget] = useState<EntryTarget | null>(null);
+  const entryCloseRequest = useRef<(() => void) | null>(null);
   const folderState = useWorkFolders(work, folderRevision);
   const [draftNotice, setDraftNotice] = useState("");
   const {
@@ -123,6 +130,11 @@ export function App() {
           const parsed = fsRenamedPayloadSchema.safeParse(event.payload);
           if (!parsed.success) return;
           void followRenamedFile(parsed.data.from, parsed.data.to, () => active);
+          const { from, to } = parsed.data;
+          setEntryDirectory((directory) => {
+            if (directory === from) return to;
+            return directory?.startsWith(`${from}/`) ? to + directory.slice(from.length) : directory;
+          });
           setFolderRevision((revision) => revision + 1);
         }),
       ])
@@ -182,7 +194,8 @@ export function App() {
     let active = true;
     try {
       void listen("app:close-requested", () => {
-        void handleCloseRequested();
+        if (entryCloseRequest.current) entryCloseRequest.current();
+        else void handleCloseRequested();
       })
         .then((fn) => {
           if (active) {
@@ -217,6 +230,8 @@ export function App() {
       }
       clearEditor();
       resetFolder();
+      setEntryDirectory(null);
+      setMaterialShelf(null);
       setAgentView(null);
       setDraftNotice("");
       setWork(null);
@@ -236,6 +251,12 @@ export function App() {
   }
 
   async function onOpenFile(path: string) {
+    if (selectedFolder === "entry" || selectedFolder === "material") {
+      if (folderState.folders?.find((folder) => folder.id === selectedFolder)?.files.includes(path)) {
+        setEntryTarget({ kind: selectedFolder === "entry" ? "existing" : "material", path });
+      }
+      return;
+    }
     if (!canEditFiles || !beginFileAction()) return;
     setDraftNotice("");
     try {
@@ -243,6 +264,16 @@ export function App() {
     } finally {
       endFileAction();
     }
+  }
+
+  async function showEntryDirectory(directory: string | null) {
+    if (selectedFolder !== "entry" && !(await onSelectFolder("entry"))) return false;
+    setEntryDirectory(directory);
+    return true;
+  }
+
+  async function showMaterialShelf(shelf: string | null) {
+    if (selectedFolder === "material" || await onSelectFolder("material")) setMaterialShelf(shelf);
   }
 
   async function onCreateDraft(folder: WorkFolderId, title: string, parent: string | null) {
@@ -265,7 +296,9 @@ export function App() {
   }
 
   async function onCreateFolder(folder: WorkFolderId, title: string, parent: string | null) {
-    if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
+    const available = folder === selectedFolder && canEditFiles ||
+      folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material");
+    if (!available || !beginFileAction()) {
       throw new Error(tf.createFolderFailed);
     }
     try {
@@ -277,7 +310,9 @@ export function App() {
   }
 
   async function onTrash(folder: WorkFolderId, path: string, confirmed: WorkFileEntry[]) {
-    if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
+    const available = folder === selectedFolder && canEditFiles ||
+      folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material");
+    if (!available || !beginFileAction()) {
       throw new Error(tf.trashFailed);
     }
     try {
@@ -290,6 +325,11 @@ export function App() {
         if (useEditorStore.getState().activePath !== null) throw new Error(tf.saveBeforeTrash);
       }
       await trashWorkEntry(folder, path, confirmed);
+      if (folder === "entry") {
+        setEntryDirectory((directory) =>
+          directory === path || directory?.startsWith(`${path}/`) ? null : directory,
+        );
+      }
     } finally {
       setFolderRevision((revision) => revision + 1);
       endFileAction();
@@ -351,6 +391,15 @@ export function App() {
             folderState={folderState}
             readOnly={work.read_only || closing}
             canEditFiles={canEditFiles}
+            entryDirectory={entryDirectory}
+            onSelectEntryDirectory={(directory) => void showEntryDirectory(directory)}
+            onCreateEntry={(parent) => {
+              void showEntryDirectory(parent).then((shown) => {
+                if (shown) setEntryTarget({ kind: "new", parent });
+              });
+            }}
+            materialShelf={materialShelf}
+            onSelectMaterialShelf={(shelf) => void showMaterialShelf(shelf)}
             onOpen={onOpenFile}
             onCreate={onCreateDraft}
             onCreateFolder={onCreateFolder}
@@ -483,7 +532,20 @@ export function App() {
                 {draftNotice}
               </p>
             )}
-            {!canEditFiles ? (
+            {selectedFolder === "entry" ? (
+              <EntryLibrary
+                key={entryDirectory ?? ""}
+                directory={entryDirectory}
+                revision={folderRevision}
+                readOnly={work.read_only || closing}
+                onOpen={(path) => setEntryTarget({ kind: "existing", path })}
+                onCreate={() => setEntryTarget({ kind: "new", parent: entryDirectory })}
+                onTrash={(path, entries) => onTrash("entry", path, entries)}
+              />
+            ) : selectedFolder === "material" ? (
+              <MaterialLibrary folder={folderState.folders?.find((folder) => folder.id === "material")}
+                shelf={materialShelf} onOpen={(path) => void onOpenFile(path)} />
+            ) : !canEditFiles ? (
               <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
                 <div className="w-full max-w-[68ch]">
                   <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
@@ -504,6 +566,16 @@ export function App() {
               </div>
             )}
           </main>
+          {entryTarget && (
+            <EntryDialog
+              target={entryTarget}
+              rootDirectory={folderState.folders?.find((folder) => folder.id === "entry")?.directory ?? tf.folders.entry}
+              readOnly={work.read_only}
+              closeRequestRef={entryCloseRequest}
+              onClose={() => setEntryTarget(null)}
+              onSaved={() => setFolderRevision((revision) => revision + 1)}
+            />
+          )}
           <AgentSidebar
             key={`${work.id}:${selectedFolder}`}
             workId={work.id}

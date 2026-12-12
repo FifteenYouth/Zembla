@@ -4,7 +4,7 @@ use crate::{
     db::WorkDb,
     encoding::detect_text,
     file_io::{ensure_file_indexed, normalize_to_lf},
-    index::{list_active_files, scan_work},
+    index::{LinkTargetIndex, Resolution, list_active_files, scan_work},
     op_log::{OpKind, OpPlan, PlannedStep, execute_op},
     work_folders::{validate_target, writing_directory},
     work_fs::WorkRoot,
@@ -26,6 +26,66 @@ pub struct Document {
     pub read_only: bool,
 }
 
+pub struct EntryReference {
+    pub field: &'static str,
+    pub target: String,
+    pub candidates: Vec<WorkPath>,
+}
+
+pub fn entry_references(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    path: &WorkPath,
+    text: &str,
+) -> Result<Vec<EntryReference>> {
+    if !matches!(
+        classify_file(path, &manifest.groups),
+        FileKind::Outline | FileKind::Manuscript
+    ) {
+        return Ok(Vec::new());
+    }
+    let targets = zembla_core::entry::field_targets(text);
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let index = LinkTargetIndex::from_work_kind(root, db, manifest, Some(FileKind::Entry))?;
+    Ok(targets
+        .into_iter()
+        .map(|(field, target)| {
+            let ids = match index.resolve(&target) {
+                Resolution::Resolved(id) => vec![id],
+                Resolution::Ambiguous(ids) => ids,
+                Resolution::Unresolved => Vec::new(),
+            };
+            let mut candidates: Vec<_> = ids
+                .iter()
+                .filter_map(|id| index.get(id))
+                .map(|entry| entry.path.clone())
+                .collect();
+            // 路径引用具有优先权。只有短名或别名有歧义时才按目录类别缩小范围。
+            let preferred = match field {
+                "pov" | "characters" => "人物",
+                "places" => "地点",
+                _ => "",
+            };
+            let matches_category =
+                |path: &WorkPath| path.as_str().rsplit('/').nth(1) == Some(preferred);
+            if candidates.len() > 1
+                && !target.contains(['/', '\\'])
+                && candidates.iter().any(matches_category)
+            {
+                candidates.retain(matches_category);
+            }
+            EntryReference {
+                field,
+                target,
+                candidates,
+            }
+        })
+        .collect())
+}
+
 fn readable(path: &WorkPath, manifest: &Manifest) -> bool {
     path.to_relative_path_buf()
         .extension()
@@ -37,14 +97,12 @@ pub fn list_markdown(
     db: &WorkDb,
     manifest: &Manifest,
     prefix: Option<&WorkPath>,
-    manuscript_only: bool,
 ) -> Result<Vec<String>> {
     let prefix =
         prefix.map(|path| format!("{}/", zembla_core::naming::comparison_key(path.as_str())));
     Ok(list_active_files(db)?
         .into_iter()
         .filter(|item| readable(&item.path, manifest))
-        .filter(|item| !manuscript_only || require_manuscript(manifest, &item.path).is_ok())
         .filter(|item| {
             prefix.as_ref().is_none_or(|prefix| {
                 zembla_core::naming::comparison_key(item.path.as_str()).starts_with(prefix)
@@ -58,7 +116,7 @@ pub fn list_markdown(
 pub fn require_manuscript(manifest: &Manifest, path: &WorkPath) -> Result<()> {
     if classify_file(path, &manifest.groups) != FileKind::Manuscript {
         return Err(Error::InvalidPath(
-            "正文助手只能操作正文 Markdown 文稿。".into(),
+            "正文助手只能变更正文 Markdown 文稿。".into(),
         ));
     }
     validate_target(&manifest.groups, FileKind::Manuscript, path)
@@ -115,10 +173,7 @@ pub fn verify_edit(
     hash: &str,
     next: &str,
 ) -> Result<Document> {
-    if !matches!(
-        classify_file(path, &manifest.groups),
-        FileKind::Outline | FileKind::Manuscript
-    ) {
+    if !editable_document(manifest, path) {
         return Err(Error::InvalidPath("当前只支持修改大纲和正文文稿。".into()));
     }
     validate_content(next)?;
@@ -130,6 +185,13 @@ pub fn verify_edit(
         return Err(Error::InvalidPath("建议未改变文稿内容。".into()));
     }
     Ok(current)
+}
+
+pub fn editable_document(manifest: &Manifest, path: &WorkPath) -> bool {
+    matches!(
+        classify_file(path, &manifest.groups),
+        FileKind::Outline | FileKind::Manuscript
+    )
 }
 
 pub fn manuscript_destination(
@@ -235,7 +297,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manuscript_scope_and_exclusive_creation_preserve_existing_files() {
+    fn reads_across_work_but_keeps_manuscript_mutations_scoped() {
         let temp = tempfile::tempdir().unwrap();
         let directory = crate::work::create_work(temp.path(), "正文助手", vec![]).unwrap();
         let root = WorkRoot::new(&directory).unwrap();
@@ -245,10 +307,13 @@ mod tests {
         .unwrap();
         let db = WorkDb::open_in_memory().unwrap();
         let address = manuscript_destination(&manifest, None, "新稿.md").unwrap();
-        let out_of_scope = WorkPath::new("大纲/不能访问.md").unwrap();
+        let out_of_scope = WorkPath::new("大纲/剧情.md").unwrap();
         root.write(&out_of_scope, b"outline").unwrap();
+        let outline = read_markdown(&root, &manifest, &out_of_scope).unwrap();
+        assert_eq!(outline.text, "outline");
         assert!(require_manuscript(&manifest, &out_of_scope).is_err());
         assert!(verify_create(&root, &manifest, &out_of_scope, "new").is_err());
+        assert!(verify_trash(&root, &manifest, &out_of_scope, &outline.hash).is_err());
         assert!(manuscript_destination(&manifest, None, "子文件夹/文稿.md").is_err());
 
         verify_create(&root, &manifest, &address, "新稿正文").unwrap();
@@ -266,9 +331,72 @@ mod tests {
             second
         );
         assert_eq!(root.read(&second).unwrap(), "新稿正文".as_bytes());
-        let listed = list_markdown(&db, &manifest, None, true).unwrap();
-        assert_eq!(listed.len(), 2);
-        assert!(!listed.contains(&out_of_scope.to_string()));
+        let listed = list_markdown(&db, &manifest, None).unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.contains(&out_of_scope.to_string()));
+    }
+
+    #[test]
+    fn setting_references_prefer_the_category_for_ambiguous_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = crate::work::create_work(temp.path(), "设定引用", vec![]).unwrap();
+        let root = WorkRoot::new(&directory).unwrap();
+        let manifest = serde_json::from_slice::<Manifest>(
+            &root.read(&WorkPath::new("zembla.json").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        for (path, text) in [
+            (
+                "设定/人物/林晚.md",
+                "---\ntitle: 林晚\naliases: [译者]\nfields: [places]\n---\n",
+            ),
+            ("设定/地点/林晚.md", "---\ntitle: 林晚\n---\n"),
+            ("设定/旧/林晚.md", "旧设定"),
+            ("正文/译者.md", "# 同名正文"),
+        ] {
+            let path = WorkPath::new(path).unwrap();
+            let (parent, _) = path.as_str().rsplit_once('/').unwrap();
+            root.create_dir_all(&WorkPath::new(parent).unwrap())
+                .unwrap();
+            root.write(&path, text.as_bytes()).unwrap();
+        }
+        scan_work(&root, &db, &manifest).unwrap();
+        let path = WorkPath::new("大纲/章节.md").unwrap();
+        let text = "---\npov: '[[译者]]'\ncharacters: ['[[林晚]]', '[[人物/林晚|译者]]']\nplaces: ['[[林晚]]', '[[地点/林晚]]', '[[人物/林晚]]', '[[未知]]']\n---\n";
+        let refs = entry_references(&root, &db, &manifest, &path, text).unwrap();
+        let candidates = |field: &str, target: &str| {
+            &refs
+                .iter()
+                .find(|reference| reference.field == field && reference.target == target)
+                .unwrap()
+                .candidates
+        };
+        assert_eq!(
+            candidates("pov", "译者"),
+            &[WorkPath::new("设定/人物/林晚.md").unwrap()]
+        );
+        assert_eq!(
+            candidates("characters", "林晚"),
+            &[WorkPath::new("设定/人物/林晚.md").unwrap()]
+        );
+        assert_eq!(
+            candidates("characters", "人物/林晚"),
+            &[WorkPath::new("设定/人物/林晚.md").unwrap()]
+        );
+        assert_eq!(
+            candidates("places", "地点/林晚"),
+            &[WorkPath::new("设定/地点/林晚.md").unwrap()]
+        );
+        assert_eq!(
+            candidates("places", "林晚"),
+            &[WorkPath::new("设定/地点/林晚.md").unwrap()]
+        );
+        assert_eq!(
+            candidates("places", "人物/林晚"),
+            &[WorkPath::new("设定/人物/林晚.md").unwrap()]
+        );
+        assert!(candidates("places", "未知").is_empty());
     }
 
     #[test]

@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useRef,
   useState,
@@ -9,9 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Archive,
   BookOpenText,
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   FilePlus,
   FileText,
   Folder,
@@ -22,6 +23,9 @@ import {
 import { zhCN } from "../../i18n/zh-CN";
 import { previewWorkTrash, type WorkFileEntry, type WorkFolder } from "../../ipc/client";
 import { FileAreaContextMenu } from "./file-area-context-menu";
+import { categoryTone } from "./entry-category";
+import { WorkTrashDialog } from "./work-trash-dialog";
+import { SidebarSectionHeading } from "./sidebar-section-heading";
 
 const t = zhCN.workFolders;
 
@@ -32,7 +36,11 @@ type MenuTarget = { kind: "root" } | { kind: "folder" | "file"; path: string };
 type ContextMenu = { target: MenuTarget; x: number; y: number; trigger: HTMLElement };
 
 function parentKey(path: string) {
-  return path.slice(0, path.lastIndexOf("/")).normalize("NFC").toLowerCase();
+  return directoryKey(path.slice(0, path.lastIndexOf("/")));
+}
+
+function directoryKey(path: string) {
+  return path.normalize("NFC").toLowerCase();
 }
 
 function entryName(path: string) {
@@ -74,6 +82,7 @@ export function WritingFileTree({
   onCreateFile,
   onCreateFolder,
   onTrash,
+  entryView,
 }: {
   folder: WorkFolder;
   activePath: string | null;
@@ -82,6 +91,12 @@ export function WritingFileTree({
   onCreateFile: CreateEntry;
   onCreateFolder: CreateEntry;
   onTrash: (path: string, entries: WorkFileEntry[]) => Promise<void>;
+  entryView?: {
+    directory: string | null;
+    active: boolean;
+    onSelect: (directory: string | null) => void;
+    onCreate: (directory: string | null) => void;
+  };
 }) {
   const [rootOpen, setRootOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -90,15 +105,14 @@ export function WritingFileTree({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const rootButtonRef = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
   const draftId = useId();
+  const categoriesId = useId();
   const trashTarget = trash?.[0];
-
-  useEffect(() => {
-    if (trash && dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal();
-  }, [trash]);
+  const createLabel = entryView ? zhCN.before.create : t.create;
+  const folderLabel = entryView ? zhCN.before.createFolder : t.createFolder;
+  const deleteFolderLabel = entryView ? zhCN.before.deleteFolder : t.deleteFolder;
+  const deleteFileLabel = entryView ? zhCN.before.deleteEntry : t.deleteFile;
 
   const childrenByParent = new Map<string, WorkFileEntry[]>();
   for (const entry of [
@@ -115,6 +129,10 @@ export function WritingFileTree({
     setRootOpen(true);
     if (parent) setExpanded((current) => ({ ...current, [parent]: true }));
     setError("");
+    if (kind === "file" && entryView) {
+      entryView.onCreate(parent);
+      return;
+    }
     setCreation({ kind, parent, title: "" });
   }
 
@@ -158,7 +176,6 @@ export function WritingFileTree({
   }
 
   function closeTrash() {
-    dialogRef.current?.close();
     setTrash(null);
     setError("");
   }
@@ -183,7 +200,7 @@ export function WritingFileTree({
     return (
       <>
         <EntryAction
-          label={t.create}
+          label={createLabel}
           path={parent ?? undefined}
           disabled={busy}
           onClick={() => startCreation("file", parent)}
@@ -191,7 +208,7 @@ export function WritingFileTree({
           <FilePlus size={14} strokeWidth={1.5} aria-hidden="true" />
         </EntryAction>
         <EntryAction
-          label={t.createFolder}
+          label={folderLabel}
           path={parent ?? undefined}
           disabled={busy}
           onClick={() => startCreation("folder", parent)}
@@ -229,13 +246,13 @@ export function WritingFileTree({
     const actions = [];
     if (target.kind !== "file") {
       actions.push(
-        { label: t.create, Icon: FilePlus, run: () => startCreation("file", parent) },
-        { label: t.createFolder, Icon: FolderPlus, run: () => startCreation("folder", parent) },
+        { label: createLabel, Icon: FilePlus, run: () => startCreation("file", parent) },
+        { label: folderLabel, Icon: FolderPlus, run: () => startCreation("folder", parent) },
       );
     }
     if (target.kind !== "root") {
       actions.push({
-        label: target.kind === "folder" ? t.deleteFolder : t.deleteFile,
+        label: target.kind === "folder" ? deleteFolderLabel : deleteFileLabel,
         Icon: Trash2,
         destructive: true,
         run: () => void requestTrash(target.path),
@@ -244,8 +261,61 @@ export function WritingFileTree({
     return actions;
   }
 
+  function renderCategories(parent: string, depth = 0): ReactNode {
+    const children = childrenByParent.get(directoryKey(parent)) ?? [];
+    const categories = children.filter((entry) => entry.is_dir);
+    if (categories.length === 0) return null;
+    return (
+      <ul className={`space-y-1 ${depth ? "ml-4 mt-1 border-l border-line pl-2" : ""}`}>
+        {categories.map(({ path }) => {
+          const name = entryName(path);
+          const tone = categoryTone(name);
+          const selected = entryView?.active && path === entryView.directory;
+          const branch = path === entryView?.directory || entryView?.directory?.startsWith(`${path}/`);
+          const count = childrenByParent.get(directoryKey(path))?.filter((entry) => !entry.is_dir).length ?? 0;
+          const target: MenuTarget = { kind: "folder", path };
+          return (
+            <li key={path}>
+              <div
+                className={`group/category relative flex items-center rounded-md border transition-colors ${selected ? `${tone.tint} ${tone.edge}` : "border-transparent hover:border-line hover:bg-row-hover"}`}
+                onContextMenu={(event) => {
+                  const trigger = event.currentTarget.querySelector("button");
+                  if (trigger) openPointerMenu(event, target, trigger);
+                }}
+              >
+                <button type="button" title={path} aria-label={path} aria-current={selected ? "true" : undefined}
+                  aria-keyshortcuts={readOnly ? undefined : "Shift+F10"}
+                  onKeyDown={(event) => openKeyboardMenu(event, target)}
+                  onClick={() => entryView?.onSelect(path)}
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left">
+                  <span aria-hidden="true" className={`grid size-5 shrink-0 place-items-center rounded-md ${tone.tint}`}>
+                    <span className={`size-[7px] rounded-full ${tone.mark}`} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{name}</span>
+                  <span className="text-[12px] text-ink-soft tabular-nums group-hover/category:pr-6 group-focus-within/category:pr-6" title={zhCN.before.entryCount(count)}>{count}</span>
+                </button>
+                {!readOnly && (
+                  <button type="button" aria-label={`${zhCN.before.openActions}：${name}`} disabled={busy}
+                    className="pointer-events-none absolute right-1.5 grid size-6 place-items-center rounded-md text-ink-soft opacity-0 hover:bg-bg-muted focus:pointer-events-auto focus:opacity-100 group-hover/category:pointer-events-auto group-hover/category:opacity-100"
+                    onClick={(event) => {
+                      const trigger = event.currentTarget;
+                      const { left, bottom } = trigger.getBoundingClientRect();
+                      setContextMenu({ target, x: left, y: bottom, trigger });
+                    }}>
+                    <Ellipsis size={15} />
+                  </button>
+                )}
+              </div>
+              {branch && renderCategories(path, depth + 1)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
   function renderChildren(parent: string, depth: number): ReactNode {
-    const children = childrenByParent.get(parent.normalize("NFC").toLowerCase());
+    const children = childrenByParent.get(directoryKey(parent));
     if (!children?.length) return null;
     return (
       <ul className="m-0 list-none p-0">
@@ -262,7 +332,7 @@ export function WritingFileTree({
                   const trigger = event.currentTarget.querySelector("button");
                   if (trigger) openPointerMenu(event, target, trigger);
                 }}
-                className={`group/row flex min-h-[34px] items-center rounded-sm pr-1 hover:bg-row-hover ${selected ? "bg-accent-soft text-accent" : "text-ink"}`}
+                className={`group/row flex min-h-[34px] items-center rounded-md pr-1 hover:bg-row-hover ${selected ? "bg-accent-soft text-accent" : "text-ink"}`}
               >
                 <button
                   type="button"
@@ -297,7 +367,7 @@ export function WritingFileTree({
                   <div className="flex shrink-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
                     {isDir && creationActions(path)}
                     <EntryAction
-                      label={isDir ? t.deleteFolder : t.deleteFile}
+                      label={isDir ? deleteFolderLabel : deleteFileLabel}
                       path={path}
                       disabled={busy}
                       onClick={() => void requestTrash(path)}
@@ -318,22 +388,30 @@ export function WritingFileTree({
   const RootChevron = rootOpen ? ChevronDown : ChevronRight;
   const RootIcon = folder.id === "outline" ? ListTree : BookOpenText;
   const rootTarget: MenuTarget = { kind: "root" };
+  const uncategorized = childrenByParent.get(directoryKey(folder.directory))?.filter((entry) => !entry.is_dir).length ?? 0;
   return (
     <section
       aria-label={t.folders[folder.id]}
-      className="min-h-full pb-3"
+      className={entryView ? "" : "min-h-full pb-3"}
       onContextMenu={(event) => {
         if (rootButtonRef.current) openPointerMenu(event, rootTarget, rootButtonRef.current);
       }}
     >
-      <div className="mb-1 flex h-10 items-center gap-1 rounded-sm border border-rail-line bg-row-hover px-2 text-[13px] font-semibold text-ink">
+      {entryView ? (
+        <SidebarSectionHeading label={zhCN.before.categories} Icon={Archive}
+          expanded={rootOpen} controls={categoriesId} buttonRef={rootButtonRef}
+          onKeyDown={(event) => openKeyboardMenu(event, rootTarget)}
+          onToggle={() => setRootOpen((open) => !open)}
+          actions={!readOnly && creationActions(null)} />
+      ) : (
+      <div className="mb-1 flex h-10 items-center gap-1 rounded-md border border-rail-line bg-row-hover px-2 text-[13px] font-semibold text-ink">
         <button
           ref={rootButtonRef}
           type="button"
           aria-expanded={rootOpen}
           aria-keyshortcuts={readOnly ? undefined : "Shift+F10"}
           onKeyDown={(event) => openKeyboardMenu(event, rootTarget)}
-          onClick={() => setRootOpen(!rootOpen)}
+          onClick={() => setRootOpen((open) => !open)}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
         >
           <RootChevron size={12} strokeWidth={1.5} className="text-ink-faint" aria-hidden="true" />
@@ -347,6 +425,7 @@ export function WritingFileTree({
         </button>
         {!readOnly && creationActions(null)}
       </div>
+      )}
 
       {creation && !readOnly && (
         <form
@@ -355,7 +434,7 @@ export function WritingFileTree({
           onSubmit={(event) => void submitCreation(event)}
         >
           <label htmlFor={draftId} className="block text-[12px] text-ink-soft">
-            {creation.kind === "folder" ? t.folderTitle : t.draftTitle}
+            {creation.kind === "folder" ? (entryView ? zhCN.before.folderTitle : t.folderTitle) : t.draftTitle}
           </label>
           {creation.parent && (
             <p className="mt-1 truncate text-[11px] text-ink-soft" title={creation.parent}>
@@ -404,7 +483,22 @@ export function WritingFileTree({
           {error}
         </p>
       )}
-      {rootOpen &&
+      {entryView ? (
+        <div id={categoriesId} hidden={!rootOpen} className="space-y-1 px-1.5 pt-1">
+          {uncategorized > 0 && (
+            <button type="button" onClick={() => entryView.onSelect(null)}
+              aria-current={entryView.active && entryView.directory === null ? "true" : undefined}
+              className={`flex h-9 w-full items-center gap-2.5 rounded-md border px-2.5 text-left text-[12px] ${entryView.active && entryView.directory === null ? "border-line bg-bg-muted" : "border-transparent hover:bg-row-hover"}`}>
+              <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md bg-bg-muted">
+                <span className="size-[7px] rounded-full bg-ink-faint" />
+              </span>
+              <span className="flex-1 font-medium">{zhCN.before.uncategorized}</span>
+              <span className="text-ink-soft tabular-nums">{uncategorized}</span>
+            </button>
+          )}
+          {renderCategories(folder.directory)}
+        </div>
+      ) : rootOpen &&
         (renderChildren(folder.directory, 0) ?? (
           <p className="px-6 py-1 text-[12px] text-ink-faint">{t.empty}</p>
         ))}
@@ -420,54 +514,9 @@ export function WritingFileTree({
         />
       )}
 
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        onClose={() => setTrash(null)}
-        onCancel={(event) => {
-          if (busy) event.preventDefault();
-        }}
-        onKeyDown={(event) => event.stopPropagation()}
-        className="m-auto w-[calc(100%_-_3rem)] max-w-[460px] rounded-[10px] border border-line bg-bg p-6 text-ink shadow-pop backdrop:bg-ink/35"
-      >
-        {trashTarget && (
-          <>
-            <h2 id={titleId} className="text-[15px] font-semibold">
-              {trashTarget.is_dir ? t.deleteFolder : t.deleteFile}
-            </h2>
-            <p className="mt-2 text-[12px] text-ink-soft">{t.trashDescription}</p>
-            <ul
-              className="mt-2 max-h-52 overflow-y-auto rounded-sm bg-bg-subtle px-3 py-2 text-[12px] break-all"
-              aria-label={t.trashDescription}
-            >
-              {trash?.map((entry) => (
-                <li key={entry.path}>
-                  {entry.path}
-                  {entry.is_dir ? "/" : ""}
-                </li>
-              ))}
-            </ul>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={closeTrash}
-                className="h-7 rounded-sm border border-line px-3 text-[12px] hover:bg-bg-muted"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void submitTrash()}
-                className="h-7 rounded-sm bg-danger px-3 text-[12px] text-white disabled:opacity-50"
-              >
-                {t.trashConfirm}
-              </button>
-            </div>
-          </>
-        )}
-      </dialog>
+      <WorkTrashDialog entries={trash} busy={busy}
+        title={trashTarget?.is_dir ? deleteFolderLabel : deleteFileLabel}
+        onClose={() => setTrash(null)} onConfirm={() => void submitTrash()} />
     </section>
   );
 }

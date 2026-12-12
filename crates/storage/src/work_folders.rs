@@ -58,8 +58,10 @@ pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec
                 .filter(|(key, _)| key.starts_with(&prefix))
                 .map(|(_, path)| path.clone())
                 .collect();
-            let directories = if matches!(kind, FileKind::Outline | FileKind::Manuscript)
-                && let Ok(path) = WorkPath::new(directory.as_str())
+            let directories = if matches!(
+                kind,
+                FileKind::Outline | FileKind::Manuscript | FileKind::Entry
+            ) && let Ok(path) = WorkPath::new(directory.as_str())
             {
                 match root.list_directory_entries(&path, false) {
                     Ok(entries) => entries
@@ -90,7 +92,8 @@ pub(crate) fn writing_directory(groups: &Groups, kind: FileKind) -> Result<WorkP
     let directory = match kind {
         FileKind::Outline => &groups.outline,
         FileKind::Manuscript => &groups.manuscript,
-        _ => return Err(Error::InvalidPath("请选择大纲或正文目录。".into())),
+        FileKind::Entry => &groups.entries,
+        _ => return Err(Error::InvalidPath("请选择大纲、正文或设定目录。".into())),
     };
     Ok(WorkPath::new(normalize_directory(directory))?)
 }
@@ -104,9 +107,7 @@ pub(crate) fn validate_target(groups: &Groups, kind: FileKind, target: &WorkPath
     let directory = writing_directory(groups, kind)?;
     let path = comparison_key(target.as_str());
     if !is_inside(&path, &comparison_key(directory.as_str())) {
-        return Err(Error::InvalidPath(
-            "目标必须在所选的大纲或正文目录内。".into(),
-        ));
+        return Err(Error::InvalidPath("目标必须在所选的作品分区内。".into()));
     }
     for (other, directory) in content_folders(groups) {
         if other == kind {
@@ -148,6 +149,9 @@ pub fn create_draft(
     title: &str,
     parent: Option<&WorkPath>,
 ) -> Result<OpenedFile> {
+    if !matches!(kind, FileKind::Outline | FileKind::Manuscript) {
+        return Err(Error::InvalidPath("请选择大纲或正文目录。".into()));
+    }
     let title = title.trim();
     let stem = match title
         .len()
@@ -165,6 +169,57 @@ pub fn create_draft(
         path,
         source: Box::new(source),
     })
+}
+
+pub fn create_entry(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    parent: Option<&WorkPath>,
+    content: &str,
+) -> Result<OpenedFile> {
+    let title = zembla_core::entry::check_card(content)?;
+    validate_display_name(&title)?;
+    let name = format!("{}.md", to_file_stem(&title));
+    let destination = create_destination(root, &manifest.groups, FileKind::Entry, parent, &name)?;
+    let path = root.create_file(&destination, content.as_bytes())?;
+    open_file(root, db, manifest, &path).map_err(|source| Error::DraftCreated {
+        path,
+        source: Box::new(source),
+    })
+}
+
+pub fn list_entry_cards(
+    root: &WorkRoot,
+    db: &WorkDb,
+    groups: &Groups,
+    directory: Option<&WorkPath>,
+) -> Result<Vec<(WorkPath, zembla_core::entry::EntryMetadata)>> {
+    let entry_root = writing_directory(groups, FileKind::Entry)?;
+    let directory = directory.unwrap_or(&entry_root);
+    if directory != &entry_root {
+        validate_target(groups, FileKind::Entry, directory)?;
+    }
+    let directory_key = comparison_key(directory.as_str());
+    Ok(list_active_files(db)?
+        .into_iter()
+        .filter(|file| {
+            file.kind == FileKind::Entry
+                && file
+                    .path
+                    .as_str()
+                    .rsplit_once('/')
+                    .is_some_and(|(parent, _)| comparison_key(parent) == directory_key)
+        })
+        .map(|file| {
+            let metadata = root
+                .read_head(&file.path, 8192)
+                .ok()
+                .map(|bytes| zembla_core::entry::metadata(&String::from_utf8_lossy(&bytes)))
+                .unwrap_or_default();
+            (file.path, metadata)
+        })
+        .collect())
 }
 
 pub fn create_folder(

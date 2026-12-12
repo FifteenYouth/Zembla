@@ -7,7 +7,10 @@ use zembla_storage::{
     recent::SettingsStore,
     work::create_work,
     work_access::{import_work, open_work},
-    work_folders::{create_draft, create_folder, list_folders, preview_trash, trash_confirmed},
+    work_folders::{
+        create_draft, create_entry, create_folder, list_entry_cards, list_folders, preview_trash,
+        trash_confirmed,
+    },
     work_fs::WorkRoot,
     work_manager::WorkManager,
 };
@@ -159,7 +162,7 @@ fn manages_nested_markdown_and_recycles_only_confirmed_entries() {
         list_folders(&root, db, &manifest.groups).unwrap()[1].directories,
         [volume.clone(), empty]
     );
-    assert!(create_folder(&root, &manifest.groups, FileKind::Entry, "越界", None).is_err());
+    assert!(create_folder(&root, &manifest.groups, FileKind::Material, "越界", None).is_err());
     assert!(create_draft(&root, db, manifest, kind, "越界", Some(&outline)).is_err());
     assert!(
         preview_trash(
@@ -190,4 +193,36 @@ fn manages_nested_markdown_and_recycles_only_confirmed_entries() {
     assert!(path.join(outline.to_relative_path_buf()).is_dir());
     let group = &list_folders(&root, db, &manifest.groups).unwrap()[1];
     assert!(group.files.is_empty() && group.directories.is_empty());
+}
+
+#[test]
+fn lists_direct_entry_cards_and_keeps_legacy_markdown_compatible() {
+    let tmp = tempdir().unwrap();
+    let path = create_work(tmp.path(), "设定卡", vec![]).unwrap();
+    let root = WorkRoot::new(&path).unwrap();
+    let settings = SettingsStore::new(tmp.path().join("settings.json"));
+    let mut manager = WorkManager::new();
+    open_work(&mut manager, &path, &settings).unwrap();
+    let session = manager.active().unwrap();
+    let (db, manifest) = (session.db(), session.manifest());
+    create_folder(&root, &manifest.groups, FileKind::Entry, "人物", None).unwrap();
+    let directory = WorkPath::new("设定/人物").unwrap();
+    let draft = "---\ntitle: 林晚\nsummary: 雨城译者\n---\n\n全文";
+    assert!(create_entry(&root, db, manifest, Some(&directory), "缺少设定属性").is_err());
+    let created = create_entry(&root, db, manifest, Some(&directory), draft).unwrap();
+    assert_eq!(created.path.as_str(), "设定/人物/林晚.md");
+    assert!(matches!(
+        create_entry(&root, db, manifest, Some(&directory), draft),
+        Err(Error::AlreadyExists)
+    ));
+    let old = WorkPath::new("设定/旧条目.md").unwrap();
+    root.write(&old, b"legacy").unwrap();
+    open_file(&root, db, manifest, &old).unwrap();
+    let cards = list_entry_cards(&root, db, &manifest.groups, Some(&directory)).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].1.summary.as_deref(), Some("雨城译者"));
+    let root_cards = list_entry_cards(&root, db, &manifest.groups, None).unwrap();
+    assert_eq!(root_cards.len(), 1);
+    assert_eq!(root_cards[0].0, old);
+    assert!(root_cards[0].1.title.is_none());
 }

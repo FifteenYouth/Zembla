@@ -255,9 +255,21 @@ impl LinkTargetIndex {
 
     /// 从当前已打开作品的数据库与磁盘读取头部 frontmatter，构建链接解析索引。
     pub fn from_work(work_root: &WorkRoot, db: &WorkDb, manifest: &Manifest) -> Result<Self> {
+        Self::from_work_kind(work_root, db, manifest, None)
+    }
+
+    pub(crate) fn from_work_kind(
+        work_root: &WorkRoot,
+        db: &WorkDb,
+        manifest: &Manifest,
+        kind: Option<FileKind>,
+    ) -> Result<Self> {
         let active = list_active_files(db)?;
         let mut entries = Vec::with_capacity(active.len());
-        for file in active {
+        for file in active
+            .into_iter()
+            .filter(|file| kind.is_none_or(|kind| file.kind == kind))
+        {
             let fm = if ends_with_ascii_ci(file.path.as_str(), ".md") {
                 match work_root.read_head(&file.path, FRONTMATTER_HEAD_BYTES) {
                     Ok(bytes) => extract_frontmatter_summary(&String::from_utf8_lossy(&bytes)),

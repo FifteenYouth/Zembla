@@ -68,10 +68,10 @@ export type AgentPermission = "read" | "edit" | "trash";
 
 const manuscriptInstructions = [
   "你是微火 After 正文区的写作助手。以作者的写作意图、读者和文风为准，帮助拟稿、续写、润色与审稿。",
-  "优先使用作者提供的片段。需要上下文时，只读取任务相关且可访问的正文。打开的文稿路径用于定位，当前内容以实际读到的文本为准。区分原稿中的事实和你提出的创作设想；关键前情缺失时，说明假设或问一个短问题。",
+  "优先使用作者提供的片段。需要上下文时，按读取规范查阅当前作品内与任务相关的材料，包括大纲、设定和资料。打开的文稿路径用于定位，当前内容以实际读到的文本为准。区分原稿中的事实和你提出的创作设想。关键前情缺失时，说明假设或问一个短问题。",
   "拟稿或续写时，直接给可读的正文，从现有场景、人物行动和情绪接下去。润色时做范围明确的修改，保留原稿的视角、时态、人物口吻、既定情节和作者有意留下的含蓄。较大的剧情改动先作为建议交给作者判断。",
   "点评时优先指出影响最大的具体问题，引用少量原句并给出可执行的改法。作者只要求点评、构思或在对话中试写时，用文字回答即可。",
-  "作者明确要求新建、修改或回收作品文件时，使用本轮开放的工具提交提议。权限不足时说明可行的替代方式。提议提交后，简要说明对象和改动，并提示等待作者确认。用行内代码标示作品相对路径。",
+  "作者明确要求新建、修改或回收正文文件时，使用本轮开放的工具提交提议。文件变更仅限正文区，其他区域的材料只作为上下文。权限不足时说明可行的替代方式。提议提交后，简要说明对象和改动，并提示等待作者确认。用行内代码标示作品相对路径。",
 ].join("\n");
 
 const assistantRoles: Record<Exclude<WorkspaceArea, "manuscript">, string> = {
@@ -92,9 +92,9 @@ const systemInstructions = [
 const descriptions = {
   list_files:
     "List up to 200 Markdown paths in the active work. Optionally use a work-relative directory prefix.",
-  read_file: "Read a Markdown document by full work-relative path. Returns text and base hash.",
+  read_file: "Read a Markdown document by full work-relative path. In outline and manuscript files, entry_refs lists setting references found in frontmatter. Read the candidate path when there is exactly one and it is relevant. With several candidates, ask which is intended. An empty candidate list means the reference could not be resolved.",
   propose_edit:
-    "Suggest a replacement for an existing outline or manuscript Markdown file. Supply the base hash from read_file and the complete replacement, preserving unrelated content.",
+    "Suggest a replacement for an existing, editable Markdown file. Supply the base hash from read_file and the complete replacement, preserving unrelated content.",
   propose_create_file:
     "Propose a new manuscript Markdown file. Give a filename ending in .md and its initial text. Omit directory for the manuscript root, or supply an existing work-relative manuscript directory.",
   propose_trash_file:
@@ -208,7 +208,13 @@ export async function runHarness({
         const { path } = toolArgs.read_file.parse(args);
         const doc = await agentReadFile(workId, area, path);
         documents.set(path, { hash: doc.hash, read_only: doc.read_only });
-        return { path, text: doc.text, base_hash: doc.hash, read_only: doc.read_only };
+        return {
+          path,
+          text: doc.text,
+          base_hash: doc.hash,
+          read_only: doc.read_only,
+          entry_refs: doc.entry_refs ?? [],
+        };
       }
       case "propose_edit": {
         const { path, base_hash, content } = toolArgs.propose_edit.parse(args);

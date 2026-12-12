@@ -123,6 +123,11 @@ const agentDocumentSchema = z.object({
   text: z.string(),
   hash: z.string(),
   read_only: z.boolean(),
+  entry_refs: z.array(z.object({
+    field: z.string(),
+    target: z.string(),
+    candidates: z.array(z.string()),
+  })).default([]),
 });
 const agentChangeSchema = z.object({
   id: z.string(),
@@ -278,6 +283,16 @@ export const listWorkFolders = async (): Promise<WorkFolder[]> =>
   workFoldersSchema.parse(await call(() => commands.fileListFolders()));
 export const createWorkDraft = async (folder: WorkFolderId, title: string, parent: string | null) =>
   fileOpenResultSchema.parse(await call(() => commands.fileCreateDraft(folder, title, parent)));
+const entryCardSchema = z.object({
+  path: z.string(),
+  title: z.string().nullable(),
+  summary: z.string().nullable(),
+});
+export type EntryCard = z.infer<typeof entryCardSchema>;
+export const listEntryCards = async (directory: string | null) =>
+  z.array(entryCardSchema).parse(await call(() => commands.fileListEntryCards(directory)));
+export const createEntry = async (parent: string | null, content: string) =>
+  fileOpenResultSchema.parse(await call(() => commands.fileCreateEntry(parent, content)));
 export const createWorkFolder = (folder: WorkFolderId, title: string, parent: string | null) =>
   call(() => commands.fileCreateFolder(folder, title, parent));
 export const previewWorkTrash = async (folder: WorkFolderId, path: string) =>

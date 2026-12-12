@@ -19,6 +19,7 @@ import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "../tree/store";
 import type { WorkspaceArea } from "./useWorkspaceFolder";
 import type { useWorkFolders } from "./use-work-folders";
 import { WritingFileTree } from "./writing-file-tree";
+import { MaterialShelf } from "./material-shelf";
 
 const t = zhCN.workFolders;
 const tt = zhCN.tree;
@@ -43,7 +44,6 @@ const railItems = [
   { id: "manuscript", ...t.areas.manuscript, icon: <BookOpen size={20} strokeWidth={1.5} /> },
   { id: "outline", ...t.areas.outline, icon: <VagueIcon /> },
   { id: "entry", ...t.areas.entry, icon: <Archive size={20} strokeWidth={1.5} /> },
-  { id: "material", ...t.areas.material, icon: <Paperclip size={20} strokeWidth={1.5} /> },
   { id: "board", ...t.areas.board, icon: <LayoutGrid size={20} strokeWidth={1.5} /> },
   {
     id: "preference",
@@ -55,8 +55,8 @@ const railItems = [
 const areaFolders: Record<WorkspaceArea, readonly WorkFolderId[]> = {
   manuscript: ["manuscript"],
   outline: ["outline"],
-  entry: ["entry"],
-  material: ["material"],
+  entry: ["entry", "material"],
+  material: ["entry", "material"],
   board: ["guide", "board"],
   preference: [],
 };
@@ -80,6 +80,11 @@ interface FolderNavigationProps {
   folderState: ReturnType<typeof useWorkFolders>;
   readOnly: boolean;
   canEditFiles: boolean;
+  entryDirectory: string | null;
+  onSelectEntryDirectory: (directory: string | null) => void;
+  onCreateEntry: (directory: string | null) => void;
+  materialShelf: string | null;
+  onSelectMaterialShelf: (shelf: string | null) => void;
   onOpen: (path: string) => Promise<void>;
   onCreate: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
   onCreateFolder: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
@@ -96,6 +101,11 @@ export function FolderNavigation({
   folderState,
   readOnly,
   canEditFiles,
+  entryDirectory,
+  onSelectEntryDirectory,
+  onCreateEntry,
+  materialShelf,
+  onSelectMaterialShelf,
   onOpen,
   onCreate,
   onCreateFolder,
@@ -106,7 +116,9 @@ export function FolderNavigation({
   const [resizing, setResizing] = useState(false);
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const { folders, error, retry } = folderState;
-  const area = t.areas[selected];
+  const inBefore = selected === "entry" || selected === "material";
+  const railSelection = inBefore ? "entry" : selected;
+  const area = t.areas[railSelection];
 
   function startResize(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -132,7 +144,7 @@ export function FolderNavigation({
     <div className="relative flex h-full shrink-0">
       <ActivityRailView
         items={railItems}
-        selected={selected}
+        selected={railSelection}
         onSelect={(id) => void onSelect(id)}
       />
       <aside
@@ -163,13 +175,15 @@ export function FolderNavigation({
               </h1>
               <span className="text-[12.5px] text-ink-soft">{area.cn}</span>
             </div>
-            <div className="flex h-9 items-center gap-2 rounded-[7px] border border-line bg-row-hover px-2.5 text-[12.5px] text-ink-soft">
-              <Search size={14} strokeWidth={1.5} className="shrink-0" />
-              <span>{tt.searchPlaceholder}</span>
-              <kbd className="ml-auto font-[family-name:var(--font-sans)] text-[11px] text-ink-faint">
-                {tt.searchShortcut}
-              </kbd>
-            </div>
+            {!inBefore && (
+              <div className="flex h-9 items-center gap-2 rounded-[7px] border border-line bg-row-hover px-2.5 text-[12.5px] text-ink-soft">
+                <Search size={14} strokeWidth={1.5} className="shrink-0" />
+                <span>{tt.searchPlaceholder}</span>
+                <kbd className="ml-auto font-[family-name:var(--font-sans)] text-[11px] text-ink-faint">
+                  {tt.searchShortcut}
+                </kbd>
+              </div>
+            )}
           </div>
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-5">
             {selected !== "preference" &&
@@ -189,7 +203,11 @@ export function FolderNavigation({
               ) : (
                 areaFolders[selected].map((id) => {
                   const folder = folders.find((folder) => folder.id === id);
-                  if (canEditFiles && folder) {
+                  if (id === "material") {
+                    return folder && <MaterialShelf key={id} folder={folder}
+                      selection={materialShelf} active={selected === "material"} onSelect={onSelectMaterialShelf} />;
+                  }
+                  if (folder && (canEditFiles || id === "entry")) {
                     return (
                       <WritingFileTree
                         key={id}
@@ -200,6 +218,14 @@ export function FolderNavigation({
                         onCreateFile={(title, parent) => onCreate(id, title, parent)}
                         onCreateFolder={(title, parent) => onCreateFolder(id, title, parent)}
                         onTrash={(path, entries) => onTrash(id, path, entries)}
+                        {...(id === "entry" ? {
+                          entryView: {
+                            directory: entryDirectory,
+                            active: selected === "entry",
+                            onSelect: onSelectEntryDirectory,
+                            onCreate: onCreateEntry,
+                          },
+                        } : {})}
                       />
                     );
                   }

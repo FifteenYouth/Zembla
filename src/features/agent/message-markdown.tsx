@@ -18,15 +18,15 @@ export function MessageMarkdown({
   references,
 }: {
   content: string;
-  references: ReferenceView;
+  references?: ReferenceView;
 }) {
   const tree = useMemo(() => markdown.parse(content), [content]);
   const source = (node: MarkdownNode) => content.slice(node.from, node.to);
 
   function renderText(text: string, offset: number): ReactNode[] {
     return text.split(/([\s，。；：？！、‘’“”《》【】「」（）()]+)/u).map((part, index) => {
-      const reference = /[./\\]/u.test(part) ? references.lookup(part) : null;
-      return reference ? (
+      const reference = /[./\\]/u.test(part) ? references?.lookup(part) : null;
+      return reference && references ? (
         <ReferenceChip
           key={`${offset}-${index}`}
           reference={reference}
@@ -68,8 +68,8 @@ export function MessageMarkdown({
         const value = content
           .slice(node.firstChild?.to ?? node.from, node.lastChild?.from ?? node.to)
           .replace(/\r?\n/g, " ");
-        const reference = references.lookup(value, true);
-        return reference ? (
+        const reference = references?.lookup(value, true);
+        return reference && references ? (
           <ReferenceChip reference={reference} onOpen={references.onOpen} />
         ) : (
           <code className="rounded-sm bg-bg-muted px-1 font-mono text-[0.88em] wrap-anywhere">
@@ -81,8 +81,8 @@ export function MessageMarkdown({
       case "Image": {
         const [opening, closing] = node.getChildren("LinkMark");
         const url = node.getChild("URL");
-        const reference = url && references.lookup(source(url).replace(/^<|>$/g, ""), true);
-        if (reference) return <ReferenceChip reference={reference} onOpen={references.onOpen} />;
+        const reference = url && references?.lookup(source(url).replace(/^<|>$/g, ""), true);
+        if (reference && references) return <ReferenceChip reference={reference} onOpen={references.onOpen} />;
         return (
           <span title={url ? source(url) : undefined}>
             {inlineContent(node, opening?.to, closing?.from)}

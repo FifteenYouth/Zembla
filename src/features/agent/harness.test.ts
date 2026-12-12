@@ -87,6 +87,39 @@ it("读稿并生成修改建议，工具循环不执行写入", async () => {
   );
 });
 
+it("正文助手可读取大纲作为上下文，但不为它生成修改提议", async () => {
+  const outline = "大纲/剧情.md";
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path: outline })))
+    .mockResolvedValueOnce(
+      tool("propose_edit", JSON.stringify({ path: outline, base_hash: hash, content: "改稿" })),
+    )
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已参考大纲。" }));
+  commands.agentReadFile.mockResolvedValue({ text: "剧情上下文", hash, read_only: true });
+
+  await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "edit",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "参考大纲续写" }],
+    isCurrent: () => true,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(commands.agentReadFile).toHaveBeenCalledWith("work", "manuscript", outline);
+  expect(commands.agentComplete).toHaveBeenNthCalledWith(
+    2,
+    expect.stringContaining("剧情上下文"),
+    preferences,
+    expect.any(Function),
+  );
+  expect(commands.agentProposeChange).not.toHaveBeenCalled();
+});
+
 it("拒绝参数截断、无基准的修改和其他区域的删除工具", async () => {
   commands.agentComplete
     .mockResolvedValueOnce(tool("read_file", '{"path":'))

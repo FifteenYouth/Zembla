@@ -164,6 +164,60 @@ fn parse_work_path(path: String) -> Result<WorkPath, AppError> {
     WorkPath::new(path).map_err(|err| AppError::from(zembla_storage::Error::from(err)))
 }
 
+#[derive(Debug, Serialize, Type)]
+pub struct EntryCard {
+    pub path: String,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn file_list_entry_cards(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    directory: Option<String>,
+) -> Result<Vec<EntryCard>, AppError> {
+    let (work_path, db, manifest, _) = active_work_context(&services)?;
+    let directory = directory.map(parse_work_path).transpose()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        Ok(
+            work_folders::list_entry_cards(&root, &db, &manifest.groups, directory.as_ref())?
+                .into_iter()
+                .map(|(path, info)| EntryCard {
+                    path: path.to_string(),
+                    title: info.title,
+                    summary: info.summary,
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "读取设定目录时发生错误。").with_detail(err.to_string())
+    })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn file_create_entry(
+    services: tauri::State<'_, crate::state::WorkServices>,
+    parent: Option<String>,
+    content: String,
+) -> Result<FileOpenResult, AppError> {
+    let (work_path, db, manifest, read_only) = active_work_context(&services)?;
+    ensure_writable(read_only)?;
+    let parent = parent.map(parse_work_path).transpose()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = WorkRoot::new(&work_path)?;
+        Ok(work_folders::create_entry(&root, &db, &manifest, parent.as_ref(), &content)?.into())
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "创建设定时发生错误。").with_detail(err.to_string())
+    })?
+}
+
 /// 在大纲或正文中创建空白 Markdown 文稿。
 #[tauri::command]
 #[specta::specta]

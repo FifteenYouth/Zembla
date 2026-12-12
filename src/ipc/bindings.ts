@@ -68,6 +68,8 @@ export const commands = {
 	fileListFolders: (options?: InvokeOptions) => __TAURI_INVOKE<WorkFolderInfo[]>("file_list_folders", undefined, options),
 	/**  在大纲或正文中创建空白 Markdown 文稿。 */
 	fileCreateDraft: (folder: string, title: string, parent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_draft", { folder, title, parent }, options),
+	fileCreateEntry: (parent: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_entry", { parent, content }, options),
+	fileListEntryCards: (directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EntryCard_Serialize[]>("file_list_entry_cards", { directory }, options),
 	fileCreateFolder: (folder: string, title: string, parent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_create_folder", { folder, title, parent }, options),
 	filePreviewTrash: (folder: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkFileEntryInfo[]>("file_preview_trash", { folder, path }, options),
 	fileTrashEntry: (folder: string, path: string, confirmed: WorkFileEntryInfo[], options?: InvokeOptions) => __TAURI_INVOKE<null>("file_trash_entry", { folder, path, confirmed }, options),
@@ -142,6 +144,13 @@ export type AgentDocument = {
 	text: string,
 	hash: string,
 	read_only: boolean,
+	entry_refs: AgentEntryReference[],
+};
+
+export type AgentEntryReference = {
+	field: string,
+	target: string,
+	candidates: string[],
 };
 
 export type AgentProvider = "deep_seek" | "open_ai" | "compatible";
@@ -224,6 +233,20 @@ export type AppError_Serialize = {
 };
 
 export type ConflictResolutionChoice = "keep_editor" | "use_disk" | "keep_both";
+
+export type EntryCard = EntryCard_Serialize | EntryCard_Deserialize;
+
+export type EntryCard_Deserialize = {
+	path: string,
+	title?: string | null,
+	summary?: string | null,
+};
+
+export type EntryCard_Serialize = {
+	path: string,
+	title: string | null,
+	summary: string | null,
+};
 
 /**
  *  错误码。

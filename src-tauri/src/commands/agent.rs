@@ -375,6 +375,14 @@ pub struct AgentDocument {
     pub text: String,
     pub hash: String,
     pub read_only: bool,
+    pub entry_refs: Vec<AgentEntryReference>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentEntryReference {
+    pub field: String,
+    pub target: String,
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -560,7 +568,7 @@ pub async fn agent_list_files(
     directory: Option<String>,
 ) -> Result<Vec<String>, AppError> {
     let manager = services.manager.clone();
-    let area = conversation_area(area)?;
+    conversation_area(area)?;
     let directory = directory.map(path).transpose()?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
@@ -569,7 +577,6 @@ pub async fn agent_list_files(
             work.db(),
             work.manifest(),
             directory.as_ref(),
-            area == conversations::Area::Manuscript,
         )?)
     })
     .await
@@ -589,14 +596,30 @@ pub async fn agent_read_file(
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
-        if area == conversations::Area::Manuscript {
-            agent::require_manuscript(work.manifest(), &file)?;
-        }
         let doc = agent::read_markdown(&root, work.manifest(), &file)?;
+        let entry_refs =
+            agent::entry_references(&root, work.db(), work.manifest(), &file, &doc.text)?;
+        let editable = if area == conversations::Area::Manuscript {
+            agent::require_manuscript(work.manifest(), &file).is_ok()
+        } else {
+            agent::editable_document(work.manifest(), &file)
+        };
         Ok(AgentDocument {
             text: doc.text,
             hash: doc.hash,
-            read_only: doc.read_only || work.read_only(),
+            read_only: doc.read_only || work.read_only() || !editable,
+            entry_refs: entry_refs
+                .into_iter()
+                .map(|reference| AgentEntryReference {
+                    field: reference.field.to_owned(),
+                    target: reference.target,
+                    candidates: reference
+                        .candidates
+                        .into_iter()
+                        .map(|path| path.to_string())
+                        .collect(),
+                })
+                .collect(),
         })
     })
     .await

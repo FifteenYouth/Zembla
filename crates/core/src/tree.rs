@@ -38,13 +38,34 @@ pub struct FrontmatterSummary {
 /// - 先剥离 UTF-8 BOM 再检查第一行是否为 `---`；
 /// - YAML 解析失败时不报错，静默返回空摘要。
 pub fn extract_frontmatter_summary(head: &str) -> FrontmatterSummary {
-    let text = head.strip_prefix('\u{feff}').unwrap_or(head);
-    let mut lines = text.lines();
-    let Some(first) = lines.next() else {
+    let Some(mapping) = frontmatter_mapping(head) else {
         return FrontmatterSummary::default();
     };
+
+    let title = mapping
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let status = mapping
+        .get("status")
+        .and_then(|v| v.as_str())
+        .and_then(NodeStatus::parse);
+    let aliases = strings(mapping.get("aliases"));
+    FrontmatterSummary {
+        title,
+        status,
+        aliases,
+    }
+}
+
+pub(crate) fn frontmatter_mapping(head: &str) -> Option<yaml_serde::Mapping> {
+    let text = head.strip_prefix('\u{feff}').unwrap_or(head);
+    let mut lines = text.lines();
+    let first = lines.next()?;
     if first.trim_end_matches([' ', '\t']) != "---" {
-        return FrontmatterSummary::default();
+        return None;
     }
 
     let mut yaml_lines = Vec::new();
@@ -58,30 +79,15 @@ pub fn extract_frontmatter_summary(head: &str) -> FrontmatterSummary {
         yaml_lines.push(line);
     }
     if !closed {
-        return FrontmatterSummary::default();
+        return None;
     }
 
     let yaml = yaml_lines.join("\n");
-    let Ok(doc) = yaml_serde::from_str::<yaml_serde::Value>(&yaml) else {
-        return FrontmatterSummary::default();
-    };
-    let Some(mapping) = doc.as_mapping() else {
-        return FrontmatterSummary::default();
-    };
+    yaml_serde::from_str(&yaml).ok()
+}
 
-    let title = mapping
-        .get(yaml_serde::Value::String("title".into()))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
-    let status = mapping
-        .get(yaml_serde::Value::String("status".into()))
-        .and_then(|v| v.as_str())
-        .and_then(NodeStatus::parse);
-
-    let aliases = match mapping.get(yaml_serde::Value::String("aliases".into())) {
+pub(crate) fn strings(value: Option<&yaml_serde::Value>) -> Vec<String> {
+    match value {
         Some(yaml_serde::Value::Sequence(items)) => items
             .iter()
             .filter_map(|v| v.as_str())
@@ -98,12 +104,6 @@ pub fn extract_frontmatter_summary(head: &str) -> FrontmatterSummary {
             }
         }
         _ => Vec::new(),
-    };
-
-    FrontmatterSummary {
-        title,
-        status,
-        aliases,
     }
 }
 

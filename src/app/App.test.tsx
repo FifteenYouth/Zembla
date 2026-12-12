@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   openWork: vi.fn(),
   recentWorks: vi.fn(),
   listWorkFolders: vi.fn(),
+  listEntryCards: vi.fn(),
   createWorkDraft: vi.fn(),
   createWorkFolder: vi.fn(),
   previewWorkTrash: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   openWork: mocks.openWork,
   recentWorks: mocks.recentWorks,
   listWorkFolders: mocks.listWorkFolders,
+  listEntryCards: mocks.listEntryCards,
   createWorkDraft: mocks.createWorkDraft,
   createWorkFolder: mocks.createWorkFolder,
   previewWorkTrash: mocks.previewWorkTrash,
@@ -104,6 +106,9 @@ beforeEach(async () => {
   vi.resetAllMocks();
   useEditorStore.getState().clearEditor();
   mocks.recentWorks.mockResolvedValue([]);
+  mocks.listEntryCards.mockResolvedValue([
+    { path: "设定/林晚.md", title: "林晚", summary: "雨城译者" },
+  ]);
   mocks.getAgentSettings.mockResolvedValue([deepSeek]);
   mocks.agentListSessions.mockResolvedValue([]);
   mocks.select.mockResolvedValue("D:\\雨城");
@@ -117,7 +122,7 @@ beforeEach(async () => {
     { id: "outline", directory: "大纲", files: ["大纲/_大纲.md"], directories: [] },
     manuscript(),
     { id: "entry", directory: "设定", files: ["设定/林晚.md"], directories: [] },
-    { id: "material", directory: "资料", files: [], directories: [] },
+    { id: "material", directory: "资料", files: ["资料/取材/雨城旧报.md", "资料/笔记.md"], directories: [] },
     { id: "guide", directory: "指南", files: [], directories: [] },
     { id: "board", directory: "工作台", files: [], directories: [] },
   ]);
@@ -483,7 +488,7 @@ describe("一级目录导航", () => {
       ["After", "manuscript", "写作助手"],
       ["Vague", "outline", "剧情助手"],
       ["Before", "entry", "创作助手"],
-      ["Clips", "material", "资料助手"],
+      ["全部资料", "material", "资料助手"],
       ["Forge", "board", "工作台助手"],
       ["Preference", "preference", "偏好助手"],
       ["After", "manuscript", "写作助手"],
@@ -505,7 +510,7 @@ describe("一级目录导航", () => {
         navigation?.querySelectorAll("button[aria-pressed]") ?? [],
         (item) => item.textContent,
       ),
-    ).toEqual(["After", "Vague", "Before", "Clips", "Forge", "Preference"]);
+    ).toEqual(["After", "Vague", "Before", "Forge", "Preference"]);
     const outlineIcon = navigation?.querySelector('button[title="Vague · 大纲"] svg');
     const manuscriptIcon = navigation?.querySelector('button[title="After · 正文"] svg');
     expect(outlineIcon?.getAttribute("width")).toBe("20");
@@ -761,7 +766,7 @@ describe("一级目录导航", () => {
     ).toBe(baseUrl);
   });
 
-  it("切到四个暂定区域后保留文件名单，右侧显示对应面板", async () => {
+  it("切到设定与其他非编辑区域时保留文稿并显示对应面板", async () => {
     await click("After");
     await click("正文/第一卷");
     await click(firstDraft);
@@ -770,7 +775,7 @@ describe("一级目录导航", () => {
 
     for (const [tab, label] of [
       ["Before", "设定"],
-      ["Clips", "资料与灵感"],
+      ["全部资料", "资料与灵感"],
       ["Forge", "工作台"],
       ["Preference", "偏好"],
     ] as const) {
@@ -779,11 +784,9 @@ describe("一级目录导航", () => {
       expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).toBeNull();
       expect(container.querySelector(`button[aria-label="新建文稿"]`)).toBeNull();
       expect(container.querySelector(`button[aria-label="新建文件夹"]`)).toBeNull();
-      if (label === "设定") {
-        expect(container.querySelector('li[title="设定/林晚.md"]')?.textContent).toContain(
-          "林晚.md",
-        );
-        expect(container.querySelector('button[aria-label="设定/林晚.md"]')).toBeNull();
+      if (tab === "Before") {
+        expect(container.querySelector('aside button[aria-label="设定/林晚.md"]')).toBeNull();
+        expect(container.querySelector('main button[title="设定/林晚.md"]')?.textContent).toContain("雨城译者");
       }
     }
 
@@ -797,6 +800,29 @@ describe("一级目录导航", () => {
     await click("Vague");
     await click("大纲/_大纲.md");
     expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
+  });
+
+  it("Before 可收起设定分类，资料书架切换卷宗范围", async () => {
+    await click("Before");
+    const toggle = [...container.querySelectorAll("aside button")].find(
+      (button) => button.textContent?.trim() === "设定分类",
+    );
+    const settingsSection = toggle?.closest("section");
+    const materialsSection = container.querySelector('aside section[aria-label="资料书架"]');
+    expect(settingsSection?.parentElement).toBe(materialsSection?.parentElement);
+    expect(settingsSection?.querySelector("h2 button svg")).not.toBeNull();
+    expect(materialsSection?.querySelector("h2 button svg")).not.toBeNull();
+    expect(container.querySelector("aside")?.textContent).not.toContain("设定目录");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    await click("设定分类");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await click("取材");
+    expect(container.querySelector('nav button[aria-pressed="true"]')?.textContent).toBe("Before");
+    expect(container.querySelector('main button[title="资料/取材/雨城旧报.md"]')).not.toBeNull();
+    expect(container.querySelector('main button[title="资料/笔记.md"]')).toBeNull();
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await click("全部资料");
+    expect(container.querySelector('main button[title="资料/笔记.md"]')).not.toBeNull();
   });
 
   it("输入后立即切区会保存最新内容，并等待保存完成", async () => {
@@ -828,19 +854,20 @@ describe("一级目录导航", () => {
     expect(container.querySelector("main h1")?.textContent).toBe("设定");
   });
 
-  it("打开的正文被外部移到设定时显示暂定面板", async () => {
+  it("打开的正文被外部移到设定时退出正文编辑并显示设定卡", async () => {
     await click("After");
     await click("正文/第一卷");
     await click(firstDraft);
     const movedPath = "设定/雨夜.md";
-    const folders = [{ id: "entry", files: [movedPath] }];
+    const folders = [{ id: "entry", directory: "设定", files: [movedPath], directories: [] }];
     mocks.listWorkFolders.mockResolvedValue(folders);
+    mocks.listEntryCards.mockResolvedValue([{ path: movedPath, title: null, summary: null }]);
     await actAndFlush(() => {
       mocks.listeners.get("fs:renamed")?.({ payload: { from: firstDraft, to: movedPath } });
     });
     expect(container.querySelector("main h1")?.textContent).toBe("设定");
     expect(container.querySelector("main .ProseMirror")).toBeNull();
-    expect(container.querySelector(`li[title="${movedPath}"]`)).not.toBeNull();
+    expect(container.querySelector(`main button[title="${movedPath}"]`)?.textContent).toContain("雨夜");
     expect(mocks.saveFile).not.toHaveBeenCalled();
   });
 
