@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IndentIncrease, MessageCircle, PanelLeft } from "lucide-react";
+import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
 import { TitleBar } from "./TitleBar";
@@ -76,6 +76,7 @@ export function App() {
     resetFolder,
   } = useWorkspaceFolder();
   const agentPanel = agentView?.area === selectedFolder ? agentView.panel : "closed";
+  const assistantTrigger = useRef<HTMLButtonElement>(null);
   const agentVisible = agentPanel !== "closed";
   const canEditFiles = isWritingFolder(selectedFolder);
   const selectedPath = useEditorStore((s) => s.activePath);
@@ -405,38 +406,38 @@ export function App() {
             onCreateFolder={onCreateFolder}
             onTrash={onTrash}
           />
-          <main className="flex min-w-0 flex-1 flex-col bg-bg">
-            <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-6 text-[12px] text-ink-soft">
-              <div className="flex min-w-0 items-center gap-2.5">
+          <main className="@container/document flex min-w-0 flex-1 flex-col bg-bg">
+            <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line px-2 py-1 text-[12px] whitespace-nowrap text-ink-soft @max-[240px]/document:px-1 @min-[560px]/document:px-4">
+              <div className="flex min-w-0 flex-1 items-center gap-2 @max-[320px]/document:basis-full">
                 <button
                   type="button"
                   title={tf.toggle}
                   aria-label={tf.toggle}
                   aria-pressed={sidebarVisible}
                   onClick={() => setSidebarVisible((visible) => !visible)}
-                  className="flex h-6 w-6 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink"
+                  className="flex size-6 shrink-0 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink"
                 >
                   <PanelLeft size={15} strokeWidth={1.5} />
                 </button>
-                <span className="truncate font-medium text-ink">{selectedLabel ?? work.title}</span>
+                <span title={selectedLabel ?? work.title} className="truncate font-medium text-ink">{selectedLabel ?? work.title}</span>
                 {selectedLabel && canEditFiles && (
-                  <span className="shrink-0 rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[11px] text-ink-soft">
+                  <span className="hidden shrink-0 rounded-sm bg-bg-subtle px-1.5 @min-[650px]/document:inline py-0.5 text-[11px] text-ink-soft">
                     {tf.areas[selectedFolder].cn}
                   </span>
                 )}
                 {(selectedStatus === "draft" ||
                   selectedStatus === "revising" ||
                   selectedStatus === "done") && (
-                  <span className="shrink-0 text-[11px] text-ink-faint">
+                  <span className="hidden shrink-0 text-[11px] text-ink-soft @min-[720px]/document:inline">
                     {zhCN.tree.statusLabels[selectedStatus]}
                   </span>
                 )}
                 {work.read_only && <span className="text-[11px] text-accent">{tw.readonly}</span>}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="ml-auto flex shrink-0 items-center gap-1 @min-[560px]/document:gap-2 @max-[240px]/document:gap-px @max-[240px]/document:[&>button]:w-[26px] @max-[240px]/document:[&>button]:justify-center @max-[240px]/document:[&>button]:px-0">
                 {saveIndicator && (
-                  <span className="text-[11px] text-ink-faint">{saveIndicator}</span>
+                  <span className="hidden text-[11px] text-ink-soft @min-[720px]/document:inline">{saveIndicator}</span>
                 )}
 
                 {selectedPath && effectiveMode === "edit" && (
@@ -453,7 +454,7 @@ export function App() {
                     }`}
                   >
                     <IndentIncrease size={13} strokeWidth={1.5} />
-                    <span>{te.indentToggleLabel}</span>
+                    <span className="hidden @min-[610px]/document:inline">{te.indentToggleLabel}</span>
                   </button>
                 )}
 
@@ -468,7 +469,7 @@ export function App() {
                       type="button"
                       aria-pressed={editorMode === "edit"}
                       onClick={() => setEditorMode("edit")}
-                      className={`h-[24px] rounded-[5px] px-2.5 text-[11.5px] transition-colors ${
+                      className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
                         editorMode === "edit"
                           ? "bg-bg font-medium text-ink"
                           : "text-ink-soft hover:text-ink"
@@ -480,7 +481,7 @@ export function App() {
                       type="button"
                       aria-pressed={editorMode === "source"}
                       onClick={() => setEditorMode("source")}
-                      className={`h-[24px] rounded-[5px] px-2.5 text-[11.5px] transition-colors ${
+                      className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
                         editorMode === "source"
                           ? "bg-bg font-medium text-ink"
                           : "text-ink-soft hover:text-ink"
@@ -496,13 +497,19 @@ export function App() {
                     type="button"
                     disabled={saving}
                     onClick={() => void saveCurrent("manual")}
-                    className="h-7 rounded-sm border border-line bg-bg px-2.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50"
+                    aria-label={te.saveButton}
+                    title={te.saveButton}
+                    className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[540px]/document:px-2.5"
                   >
-                    {te.saveButton}
+                    <Save size={14} strokeWidth={1.5} aria-hidden="true" className="@min-[540px]/document:hidden" />
+                    <span className="hidden @min-[540px]/document:inline">{te.saveButton}</span>
                   </button>
                 )}
                 <button
                   type="button"
+                  ref={assistantTrigger}
+                  aria-label={zhCN.agent.titles[selectedFolder]}
+                  title={zhCN.agent.titles[selectedFolder]}
                   aria-controls="writing-assistant"
                   aria-pressed={agentVisible}
                   onClick={() =>
@@ -511,15 +518,18 @@ export function App() {
                   className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[12px] hover:bg-bg-muted ${agentVisible ? "bg-accent-soft text-accent" : "bg-bg text-ink"}`}
                 >
                   <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
-                  {zhCN.agent.titles[selectedFolder]}
+                  <span className="hidden @min-[450px]/document:inline">{zhCN.agent.titles[selectedFolder]}</span>
                 </button>
                 <button
                   type="button"
                   disabled={closing}
                   onClick={() => void onCloseWork()}
-                  className="h-7 rounded-sm border border-line bg-bg px-3 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50"
+                  aria-label={tw.closeWork}
+                  title={tw.closeWork}
+                  className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[570px]/document:px-3"
                 >
-                  {tw.closeWork}
+                  <FolderClosed size={14} strokeWidth={1.5} className="@min-[570px]/document:hidden" aria-hidden="true" />
+                  <span className="hidden @min-[570px]/document:inline">{tw.closeWork}</span>
                 </button>
               </div>
             </div>
@@ -591,7 +601,10 @@ export function App() {
                 current?.area === selectedFolder ? { area: selectedFolder, panel } : current,
               )
             }
-            onClose={() => setAgentView(null)}
+            onClose={() => {
+              setAgentView(null);
+              assistantTrigger.current?.focus();
+            }}
           />
         </div>
       ) : (

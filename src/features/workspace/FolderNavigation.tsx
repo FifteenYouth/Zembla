@@ -9,13 +9,12 @@ import {
   LayoutGrid,
   Paperclip,
   PenLine,
-  Search,
   SlidersHorizontal,
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkFileEntry, WorkFolderId } from "../../ipc/client";
 import { ActivityRailView } from "../tree/ActivityRail";
-import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "../tree/store";
+import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "../tree/store";
 import type { WorkspaceArea } from "./useWorkspaceFolder";
 import type { useWorkFolders } from "./use-work-folders";
 import { WritingFileTree } from "./writing-file-tree";
@@ -169,21 +168,12 @@ export function FolderNavigation({
                 <ChevronLeft size={15} strokeWidth={1.5} />
               </button>
             </div>
-            <div className="mt-1.5 mb-[15px] flex items-baseline gap-2.5">
+            <div className="mt-1.5 mb-1 flex items-baseline gap-2.5">
               <h1 className="font-[family-name:var(--font-serif)] text-[23px] leading-tight font-semibold tracking-[0.01em] text-ink">
                 {area.en}
               </h1>
-              <span className="text-[12.5px] text-ink-soft">{area.cn}</span>
+              <span className="text-[12.5px] text-ink-soft">{inBefore ? tt.tabMeta.before.cn : area.cn}</span>
             </div>
-            {!inBefore && (
-              <div className="flex h-9 items-center gap-2 rounded-[7px] border border-line bg-row-hover px-2.5 text-[12.5px] text-ink-soft">
-                <Search size={14} strokeWidth={1.5} className="shrink-0" />
-                <span>{tt.searchPlaceholder}</span>
-                <kbd className="ml-auto font-[family-name:var(--font-sans)] text-[11px] text-ink-faint">
-                  {tt.searchShortcut}
-                </kbd>
-              </div>
-            )}
           </div>
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-5">
             {selected !== "preference" &&
@@ -286,7 +276,7 @@ export function FolderNavigation({
               ))}
           </div>
           <div className="shrink-0 border-t border-line px-[19px] py-3 text-[11px] leading-relaxed text-ink-faint">
-            <strong className="block text-[12px] font-medium text-ink-soft">{workTitle}</strong>
+            <strong title={workTitle} className="block truncate text-[12px] font-medium text-ink-soft">{workTitle}</strong>
           </div>
         </div>
       </aside>
@@ -295,10 +285,20 @@ export function FolderNavigation({
           role="separator"
           aria-orientation="vertical"
           aria-label={tt.resizeSidebar}
+          tabIndex={0}
+          aria-valuenow={sidebarWidth}
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            setSidebarWidth(clampSidebarWidth(sidebarWidth + (event.key === "ArrowLeft" ? -10 : 10)));
+          }}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
           onPointerDown={startResize}
           onPointerMove={moveResize}
           onLostPointerCapture={finishResize}
-          className="absolute top-0 right-0 z-10 h-full w-[6px] translate-x-1/2 cursor-col-resize touch-none"
+          className="absolute top-0 right-0 z-10 h-full w-[6px] translate-x-1/2 cursor-col-resize touch-none hover:bg-accent/20 focus-visible:bg-accent/25 focus-visible:outline-offset-[-2px]"
         />
       )}
     </div>

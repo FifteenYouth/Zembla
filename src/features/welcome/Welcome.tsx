@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Trash2 } from "lucide-react";
+import { BookOpen, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   AppErrorException,
@@ -43,6 +43,7 @@ export function Welcome({
   const [recent, setRecent] = useState<RecentWorkInfo[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [trash, setTrash] = useState<RecentWorkInfo | null>(null);
+  const workDialog = useRef<HTMLDialogElement>(null);
   const trashDialog = useRef<HTMLDialogElement>(null);
   const [trashError, setTrashError] = useState("");
   const [title, setTitle] = useState("");
@@ -68,6 +69,20 @@ export function Welcome({
     if (trash && !trashDialog.current?.open) trashDialog.current?.showModal();
   }, [trash]);
 
+  useEffect(() => {
+    const dialog = workDialog.current;
+    if (!pending || !dialog) return;
+    dialog.showModal();
+    dialog.querySelector("input")?.select();
+  }, [pending]);
+
+  function cancelPending() {
+    if (busy) return;
+    workDialog.current?.close();
+    setPending(null);
+    setError("");
+  }
+
   function closeTrash() {
     trashDialog.current?.close();
     setTrash(null);
@@ -80,7 +95,9 @@ export function Welcome({
     setTrashError("");
     try {
       const historySaved = await trashRecentWork(trash.id, trash.path);
-      setRecent((items) => items.filter((item) => item.path !== trash.path || item.id !== trash.id));
+      setRecent((items) =>
+        items.filter((item) => item.path !== trash.path || item.id !== trash.id),
+      );
       setNotice(historySaved ? t.recycled : t.recycledHistoryFailed);
       closeTrash();
     } catch (err) {
@@ -198,43 +215,68 @@ export function Welcome({
         </>
       ) : (
         <>
-          <h1 className="text-[15px] font-medium text-ink">{t.heading}</h1>
-          <p className="max-w-[42ch] text-ink-soft">{t.body}</p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className={button}
-              disabled={busy}
-              onClick={() => void chooseFolder("open")}
-            >
-              {t.openFolder}
-            </button>
-            <button
-              type="button"
-              className={primary}
-              disabled={busy}
-              onClick={() => void chooseFolder("create")}
-            >
-              {t.createWork}
-            </button>
+          <div className="w-full max-w-lg text-left">
+            <div className="mb-5 flex items-baseline gap-3">
+              <span className="font-[family-name:var(--font-mark)] text-[34px] leading-none font-semibold italic">
+                <span className="text-accent">{zhCN.app.name[0]}</span>
+                {zhCN.app.name.slice(1)}
+              </span>
+              <span className="tracking-[0.22em] text-ink-soft">{zhCN.app.tagline}</span>
+            </div>
+            <h1 className="sr-only">{t.heading}</h1>
+            <p className="mb-5 text-ink-soft">{t.body}</p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                className={`${primary} inline-flex items-center gap-1.5`}
+                disabled={busy}
+                onClick={() => void chooseFolder("create")}
+              >
+                <Plus size={15} strokeWidth={1.6} aria-hidden="true" />
+                {t.createWork}
+              </button>
+              <button
+                type="button"
+                className={`${button} inline-flex items-center gap-1.5`}
+                disabled={busy}
+                onClick={() => void chooseFolder("open")}
+              >
+                <FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />
+                {t.openFolder}
+              </button>
+            </div>
           </div>
           <section className="mt-4 w-full max-w-lg text-left" aria-label={t.recent}>
-            <h2 className="mb-2 font-medium text-ink-soft">{t.recent}</h2>
+            <h2 className="mb-2 border-b border-line pb-2 text-[12px] font-semibold text-ink-soft">
+              {t.recent}
+            </h2>
             {recent.length === 0 ? (
-              <p className="text-ink-faint">{t.noRecent}</p>
+              <p className="py-3 text-ink-soft">{t.noRecent}</p>
             ) : (
-              <ul className="space-y-1">
+              <ul className="max-h-[42vh] space-y-1 overflow-y-auto overscroll-contain p-1">
                 {recent.map((item) => (
-                  <li key={item.path} className="group flex items-center gap-1 rounded-md border border-line hover:bg-bg-muted">
+                  <li
+                    key={item.path}
+                    className="group flex items-center gap-1 rounded-md bg-bg-subtle/60 hover:bg-bg-subtle focus-within:bg-bg-subtle"
+                  >
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void openPath(item.path)}
-                      className="min-w-0 flex-1 rounded-md px-3 py-2 text-left disabled:opacity-50"
+                      title={item.path}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-50"
                     >
-                      <span className="block text-ink">{item.title}</span>
-                      <span className="block break-all text-[11px] text-ink-faint">
-                        {item.path}
+                      <BookOpen
+                        size={17}
+                        strokeWidth={1.5}
+                        className="shrink-0 text-accent"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-ink">{item.title}</span>
+                        <span className="mt-0.5 block truncate text-[12px] text-ink-soft">
+                          {item.path}
+                        </span>
                       </span>
                     </button>
                     <button
@@ -242,7 +284,11 @@ export function Welcome({
                       aria-label={`${t.deleteWork}：${item.title}`}
                       title={t.deleteWork}
                       disabled={busy}
-                      onClick={() => { setTrash(item); setNotice(""); setError(""); }}
+                      onClick={() => {
+                        setTrash(item);
+                        setNotice("");
+                        setError("");
+                      }}
                       className="mr-2 grid size-8 shrink-0 place-items-center rounded-md text-ink-soft hover:bg-danger/10 hover:text-danger disabled:opacity-50"
                     >
                       <Trash2 aria-hidden="true" size={16} strokeWidth={1.6} />
@@ -265,23 +311,23 @@ export function Welcome({
         </p>
       )}
       {pending && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-6"
-          role="dialog"
-          aria-modal="true"
+        <dialog
+          ref={workDialog}
+          onCancel={(event) => {
+            event.preventDefault();
+            cancelPending();
+          }}
+          className="m-auto w-full max-w-md rounded-[10px] border border-line bg-bg text-ink shadow-pop backdrop:bg-ink/35"
           aria-labelledby="work-dialog-title"
         >
-          <form
-            onSubmit={(event) => void submit(event)}
-            className="w-full max-w-md rounded-lg border border-line bg-bg p-6 text-left shadow-pop"
-          >
+          <form onSubmit={(event) => void submit(event)} className="p-6 text-left">
             <h2 id="work-dialog-title" className="text-[15px] font-medium">
               {pending.kind === "import" ? t.importHeading : t.createHeading}
             </h2>
             <p className="mt-2 text-ink-soft">
               {pending.kind === "import" ? t.importDescription : t.createDescription}
             </p>
-            <p className="selectable mt-3 break-all text-[11px] text-ink-faint">
+            <p className="selectable mt-3 max-h-28 overflow-auto rounded-sm bg-bg-subtle px-3 py-2 text-[12px] break-all text-ink-soft">
               {t.pathLabel}：{pending.path}
             </p>
             <label className="mt-4 block text-ink-soft" htmlFor="work-title">
@@ -300,15 +346,7 @@ export function Welcome({
               </p>
             )}
             <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                className={button}
-                disabled={busy}
-                onClick={() => {
-                  setPending(null);
-                  setError("");
-                }}
-              >
+              <button type="button" className={button} disabled={busy} onClick={cancelPending}>
                 {t.cancel}
               </button>
               <button type="submit" className={primary} disabled={busy || !title.trim()}>
@@ -316,7 +354,7 @@ export function Welcome({
               </button>
             </div>
           </form>
-        </div>
+        </dialog>
       )}
       {trash && (
         <dialog
@@ -327,19 +365,41 @@ export function Welcome({
             event.preventDefault();
             if (!busy) closeTrash();
           }}
-          className="fixed inset-0 m-auto w-[min(440px,calc(100%-2rem))] rounded-xl border border-line bg-bg p-6 text-left text-ink shadow-pop backdrop:bg-black/40"
+          className="fixed inset-0 m-auto w-[min(440px,calc(100%-2rem))] rounded-[10px] border border-line bg-bg p-6 text-left text-ink shadow-pop backdrop:bg-ink/35"
         >
-          <div className="mb-3 grid size-9 place-items-center rounded-lg bg-danger/10 text-danger"><Trash2 size={18} strokeWidth={1.6} /></div>
-          <h2 id="recent-trash-heading" className="text-[16px] font-semibold">{t.deleteHeading}</h2>
-          <p id="recent-trash-description" className="mt-2 text-[13px] leading-relaxed text-ink-soft">{t.deleteDescription}</p>
-          <div className="my-4 rounded-md border border-line bg-panel px-3 py-2">
+          <div className="mb-3 grid size-9 place-items-center rounded-lg bg-danger/10 text-danger">
+            <Trash2 size={18} strokeWidth={1.6} />
+          </div>
+          <h2 id="recent-trash-heading" className="text-[16px] font-semibold">
+            {t.deleteHeading}
+          </h2>
+          <p
+            id="recent-trash-description"
+            className="mt-2 text-[13px] leading-relaxed text-ink-soft"
+          >
+            {t.deleteDescription}
+          </p>
+          <div className="my-4 max-h-40 overflow-auto rounded-md border border-line bg-panel px-3 py-2">
             <p className="wrap-anywhere font-medium">{trash.title}</p>
             <p className="selectable wrap-anywhere text-[12px] text-ink-soft">{trash.path}</p>
           </div>
-          {trashError && <p role="alert" className="mb-3 text-[13px] text-danger">{trashError}</p>}
+          {trashError && (
+            <p role="alert" className="mb-3 text-[13px] text-danger">
+              {trashError}
+            </p>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" className={button} autoFocus disabled={busy} onClick={closeTrash}>{t.cancel}</button>
-            <button type="button" className="h-8 rounded-sm bg-danger px-3 text-[13px] text-white disabled:opacity-50" disabled={busy} onClick={() => void confirmTrash()}>{t.confirmDelete}</button>
+            <button type="button" className={button} autoFocus disabled={busy} onClick={closeTrash}>
+              {t.cancel}
+            </button>
+            <button
+              type="button"
+              className="h-8 rounded-sm bg-danger px-3 text-[13px] text-white disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void confirmTrash()}
+            >
+              {t.confirmDelete}
+            </button>
           </div>
         </dialog>
       )}

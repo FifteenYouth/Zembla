@@ -97,7 +97,7 @@ export function PropertiesBar({ frontmatter, readOnly, onChangeStatus }: Propert
     <section
       aria-label={tp.heading}
       data-testid="frontmatter-properties-bar"
-      className="shrink-0 px-8 pt-5 pb-1"
+      className="max-h-[42%] shrink-0 overflow-y-auto overscroll-contain px-4 pt-5 pb-1 @min-[440px]/document:px-8"
     >
       <div className="mx-auto max-w-[68ch]">
         <div className="border-b border-line/80 pb-2.5">
@@ -107,7 +107,7 @@ export function PropertiesBar({ frontmatter, readOnly, onChangeStatus }: Propert
             onClick={() => setExpanded((prev) => !prev)}
             className="group flex w-full items-center justify-between gap-3 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-panel/80"
           >
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere [&>span]:max-w-full">
               <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium tracking-[0.03em] text-ink-soft">
                 {expanded ? (
                   <ChevronDown size={13} strokeWidth={1.6} className="text-ink-faint" />
@@ -206,7 +206,7 @@ export function PropertiesBar({ frontmatter, readOnly, onChangeStatus }: Propert
                       <div
                         role="radiogroup"
                         aria-label={tp.labels.status}
-                        className="inline-flex items-center gap-0.5 rounded-[6px] bg-bg-muted/80 p-[2px]"
+                        className="inline-flex flex-wrap items-center gap-0.5 rounded-[6px] bg-bg-muted/80 p-[2px]"
                       >
                         {statusChoices.map((opt) => {
                           const active = fields.status === opt;
@@ -460,7 +460,7 @@ function PropertyRow({
   return (
     <div className="flex items-start gap-3">
       <dt className="w-[62px] shrink-0 pt-[2px] text-[11.5px] text-ink-faint">{label}</dt>
-      <dd className="m-0 min-w-0 flex-1">{children}</dd>
+      <dd className="m-0 min-w-0 flex-1 wrap-anywhere">{children}</dd>
     </div>
   );
 }

@@ -427,7 +427,7 @@ export function EditEditor({
 
       <div
         data-testid="edit-editor-milkdown"
-        className="min-h-0 flex-1 overflow-y-auto px-8 pb-20"
+        className="min-h-0 flex-1 overflow-y-auto px-4 pb-20 @min-[440px]/document:px-8"
         style={{ paddingTop: hasPropertiesHeader ? "24px" : "44px" }}
       >
         <div className="relative mx-auto max-w-[68ch]">

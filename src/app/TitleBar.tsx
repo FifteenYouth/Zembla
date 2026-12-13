@@ -40,7 +40,7 @@ export function TitleBar({
       data-tauri-drag-region
       className="flex h-10 shrink-0 items-center justify-between border-b border-line bg-bg-subtle pl-3 select-none"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2">
+      <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
         <img
           src={appIcon}
           alt=""
@@ -48,7 +48,7 @@ export function TitleBar({
           data-tauri-drag-region
           className="pointer-events-none h-5 w-5 shrink-0 rounded-[4px] object-cover"
         />
-        <div data-tauri-drag-region className="flex items-baseline gap-2">
+        <div data-tauri-drag-region className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
           <span
             data-tauri-drag-region
             className="font-[family-name:var(--font-mark)] text-[18px] leading-none font-semibold tracking-[0.02em] italic text-ink"
@@ -58,7 +58,7 @@ export function TitleBar({
           </span>
           <span className="text-[11px] tracking-[0.18em] text-ink-soft">{zhCN.app.tagline}</span>
           {workTitle && (
-            <span className="ml-2 text-[12px] text-ink-soft">
+            <span data-tauri-drag-region title={activeLabel ? `${workTitle} · ${activeLabel}` : workTitle} className="ml-2 truncate text-[12px] text-ink-soft">
               {workTitle}
               {activeLabel ? ` · ${activeLabel}` : ""}
             </span>
@@ -67,7 +67,7 @@ export function TitleBar({
       </div>
 
       {/* 按钮区：不加 data-tauri-drag-region，点击才不会被拖拽吃掉 */}
-      <div className="flex h-full">
+      <div className="flex h-full shrink-0">
         <button
           type="button"
           aria-label={t.minimize}

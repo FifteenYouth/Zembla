@@ -46,8 +46,8 @@ export function StatusBar({
     : null;
 
   return (
-    <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-line bg-bg-subtle px-3 text-[11px] text-ink-faint tabular-nums">
-      <span className="truncate">
+    <footer className="flex h-[26px] shrink-0 items-center justify-between gap-4 border-t border-line bg-bg-subtle px-3 text-[11px] text-ink-soft tabular-nums">
+      <span title={selectedPath ?? workTitle} className="truncate">
         {workTitle ?? t.noWork}
         {selectedPath ? ` · ${selectedPath}` : ""}
       </span>

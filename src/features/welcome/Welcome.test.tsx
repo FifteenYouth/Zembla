@@ -1,6 +1,6 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkInfo } from "../../ipc/bindings";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -57,6 +57,20 @@ async function click(label: string) {
     await Promise.resolve();
   });
 }
+// jsdom 尚未实现原生 dialog 的模态方法，保留浏览器中对应的 open 状态。
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+afterAll(() => {
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.recentWorks.mockResolvedValue([]);
@@ -115,6 +129,18 @@ describe("作品交互", () => {
     expect(node.textContent).toContain("该作品已在另一个窗口打开。");
     expect(node.textContent).not.toContain("确认导入");
   });
+  it("新建作品弹窗可通过系统取消事件退出，且不创建作品", async () => {
+    mocks.select.mockResolvedValue(sample.path);
+    await click("新建作品");
+    const dialog = node.querySelector("dialog");
+    expect(dialog?.open).toBe(true);
+    act(() => {
+      dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+    expect(node.querySelector("dialog")).toBeNull();
+    expect(mocks.createWork).not.toHaveBeenCalled();
+  });
+
   it("新建作品后打开，并能关闭", async () => {
     mocks.select.mockResolvedValue("D:\\作品");
     mocks.createWork.mockResolvedValue(sample.path);
