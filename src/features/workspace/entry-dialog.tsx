@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
-import { Archive, BookCopy, PenLine, X } from "lucide-react";
+import { Archive, FolderOpen, PenLine, X } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import { createEntry, openFile, saveFile } from "../../ipc/client";
 import { MessageMarkdown } from "../agent/message-markdown";
@@ -13,7 +13,7 @@ type Loaded = { path: string; hash: string; readOnly: boolean; content: string |
 export type EntryTarget = { kind: "new"; parent: string | null } | { kind: "existing" | "material"; path: string };
 
 const secondaryButton = "rounded-md border border-line px-3.5 py-1.5 text-[13px] text-ink hover:bg-bg-muted disabled:opacity-55";
-const inputClass = "block w-full rounded-md border border-line bg-bg px-3 py-2 text-[14px] text-ink focus:border-accent focus:outline-none";
+const inputClass = "block w-full rounded-md border border-line bg-bg px-3 py-2 text-[14px] text-ink focus:border-accent";
 
 export function EntryDialog({
   target,
@@ -32,6 +32,7 @@ export function EntryDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const contentPanel = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [baseline, setBaseline] = useState(emptyEntryDraft);
   const [draft, setDraft] = useState(emptyEntryDraft);
@@ -77,6 +78,13 @@ export function EntryDialog({
     return () => { closeRequestRef.current = null; };
   }, [busy, dirty, closeRequestRef, onClose]);
 
+  useEffect(() => {
+    const panel = contentPanel.current;
+    if (!panel) return;
+    panel.scrollTop = 0;
+    if (editing) panel.querySelector<HTMLElement>("input, textarea")?.focus();
+  }, [editing]);
+
   function keepEditing() {
     setDiscard(false);
   }
@@ -112,8 +120,10 @@ export function EntryDialog({
   const category = target.kind === "new"
     ? ((target.parent ?? rootDirectory).split("/").at(-1) || t.root)
     : categoryForEntry(target.path);
+  const body = draft.body.replace(/^\s*#[ \t]+([^\r\n]+)\r?\n?/, (heading: string, name: string) =>
+    name.trim() === label ? "" : heading);
   const closeLabel = material ? t.closeMaterial : t.close;
-  const HeaderIcon = material ? BookCopy : Archive;
+  const HeaderIcon = material ? FolderOpen : Archive;
   return (
     <dialog ref={dialogRef} aria-labelledby={heading}
       onCancel={(event) => {
@@ -121,22 +131,24 @@ export function EntryDialog({
         if (discard) keepEditing();
         else closeRequestRef.current?.();
       }}
-      className="fixed inset-0 m-auto max-h-[min(88dvh,860px)] w-[min(840px,calc(100%-2rem))] max-w-none overflow-hidden rounded-2xl border border-line bg-bg text-ink shadow-pop backdrop:bg-black/45">
+      className="fixed inset-0 m-auto max-h-[min(88dvh,860px)] w-[min(744px,calc(100%-2rem))] max-w-none overflow-hidden rounded-[10px] border border-line bg-bg text-ink shadow-pop backdrop:bg-ink/35">
       <form onSubmit={(event) => void submit(event)} className="flex max-h-[min(88dvh,860px)] flex-col">
-        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-line bg-panel px-6 py-5 sm:px-8">
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-line bg-panel/60 px-6 py-5 sm:px-9">
           <div className="min-w-0">
             <div className="mb-2 flex items-center gap-2 text-[11px] text-ink-soft">
               <HeaderIcon size={15} strokeWidth={1.5} className="shrink-0 text-accent" />
-              <span className="truncate" title={location ?? undefined}>{location ?? t.root}</span>
+              <span className="truncate" title={location ?? undefined}>
+                {target.kind === "new" ? location ?? t.root : location?.split("/").slice(0,-1).join("  /  ")}
+              </span>
             </div>
-            <h2 id={heading} className="line-clamp-2 wrap-anywhere font-[family-name:var(--font-serif)] text-[28px] leading-snug font-semibold">{label}</h2>
+            <h2 id={heading} className="line-clamp-2 wrap-anywhere font-[family-name:var(--font-serif)] text-[25px] leading-snug font-semibold">{label}</h2>
           </div>
           <button type="button" className="grid size-8 shrink-0 place-items-center rounded-md text-ink-soft hover:bg-bg-muted" title={closeLabel}
             aria-label={closeLabel} disabled={busy} onClick={() => closeRequestRef.current?.()}>
             <X size={17} strokeWidth={1.6} />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto px-6 py-5 sm:px-8">
+        <div ref={contentPanel} className="min-h-0 flex-1 overflow-auto overscroll-contain px-6 py-6 sm:px-9">
           {editing ? (
             <div className="space-y-4">
               {invalid ? (
@@ -166,34 +178,31 @@ export function EntryDialog({
             </div>
           ) : loaded ? (
             <>
-              {!material && (
-                <div className="mb-6 border-b border-line pb-5">
-                  <EntryCategoryBadge category={category} />
-                  <p className="mt-3 whitespace-pre-wrap wrap-anywhere text-[14px] leading-7 text-ink-soft">{draft.summary || t.noSummary}</p>
-                </div>
+              {!material && draft.summary && (
+                <p className="selectable mb-6 whitespace-pre-wrap wrap-anywhere border-l-2 border-accent/55 pl-4 font-serif text-[15px] leading-7 text-ink-soft">{draft.summary}</p>
               )}
-              <div className="selectable min-h-28 text-[15px] leading-[1.9]">
+              <div className="selectable min-h-28 font-[family-name:var(--font-body-serif)] text-[16px] leading-[1.95]">
                 {loaded.content === null ? <p className="text-ink-soft">{t.binary}</p>
                   : invalid ? <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-[13px]">{draft.body}</pre>
-                    : draft.body.trim() ? <MessageMarkdown content={draft.body} />
+                    : body.trim() ? <MessageMarkdown content={body} />
                       : <p className="text-ink-soft">{t.noBody}</p>}
               </div>
             </>
           ) : !error && <p role="status" className="text-ink-soft">{material ? t.loadingMaterial : t.loading}</p>}
-          {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
         </div>
-        {!material && <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-panel px-6 py-3 sm:px-8">
+        {error && <p role="alert" className="selectable max-h-24 shrink-0 overflow-auto bg-danger/5 px-8 py-3 text-[13px] wrap-anywhere text-danger">{error}</p>}
+        {!material && canEdit && <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-panel/50 px-6 py-3 sm:px-9">
           {discard ? (
             <>
               <p role="alert" className="mr-auto text-[12px] text-danger">{t.discardPrompt}</p>
               <button type="button" className={secondaryButton} onClick={keepEditing}>{t.keepEditing}</button>
-              <button type="button" className="rounded-md bg-danger px-3.5 py-1.5 text-[13px] text-white" onClick={onClose}>{t.discard}</button>
+              <button type="button" className="rounded-md bg-danger px-3.5 py-1.5 text-[13px] text-white hover:opacity-90" onClick={onClose}>{t.discard}</button>
             </>
           ) : (
             <>
               {editing && target.kind === "new" && <button type="button" className={secondaryButton} disabled={busy} onClick={() => closeRequestRef.current?.()}>{zhCN.workFolders.cancel}</button>}
-              {editing && canEdit && <button type="submit" disabled={busy} className="rounded-md bg-accent px-3.5 py-1.5 text-[13px] text-white disabled:opacity-55">{busy ? t.saving : t.save}</button>}
-              {!editing && canEdit && <button type="button" className={`inline-flex items-center gap-2 ${secondaryButton}`} onClick={() => setEditing(true)}><PenLine size={14} />{t.edit}</button>}
+              {editing && <button type="submit" disabled={busy} className="rounded-md bg-accent px-3.5 py-1.5 text-[13px] text-white enabled:hover:opacity-90 disabled:opacity-55">{busy ? t.saving : t.save}</button>}
+              {!editing && <button type="button" className={`inline-flex items-center gap-2 ${secondaryButton}`} onClick={() => setEditing(true)}><PenLine size={14} />{t.edit}</button>}
             </>
           )}
         </footer>}

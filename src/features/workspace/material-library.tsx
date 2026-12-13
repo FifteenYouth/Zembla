@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookCopy, FileText } from "lucide-react";
+import { Folders } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkFolder } from "../../ipc/client";
 import { entryFileName } from "./entry-format";
@@ -6,41 +6,67 @@ import { materialShelfName } from "./material-path";
 
 const t = zhCN.before;
 
-export function MaterialLibrary({ folder, shelf, onOpen }: {
+export function MaterialLibrary({
+  folder,
+  shelf,
+  onOpen,
+}: {
   folder: WorkFolder | undefined;
   shelf: string | null;
   onOpen: (path: string) => void;
 }) {
-  const files = folder?.files.filter(
-    (path) => shelf === null || materialShelfName(path, folder.directory) === shelf,
-  ) ?? [];
+  const files =
+    folder?.files.filter(
+      (path) => shelf === null || materialShelfName(path, folder.directory) === shelf,
+    ) ?? [];
   return (
-    <div className="min-h-0 flex-1 overflow-auto px-[clamp(1.25rem,4vw,4rem)] py-[clamp(1.75rem,4vw,3.5rem)]">
-      <section className="mx-auto max-w-[1120px]" aria-labelledby="material-library-title">
-        <header className="mb-7 border-b border-line pb-5">
-          {shelf && <p className="mb-2 text-[12px] text-ink-soft">{t.materialShelf}</p>}
-          <h1 id="material-library-title" className="wrap-anywhere font-[family-name:var(--font-serif)] text-[32px] leading-tight font-semibold tracking-wide">
+    <div className="min-h-0 flex-1 overflow-auto px-[clamp(1rem,5cqw,4rem)] py-[clamp(1.25rem,5cqw,3.5rem)]">
+      <section className="mx-auto max-w-[1080px]" aria-labelledby="material-library-title">
+        <header className="mb-6 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line pb-4">
+          <h1
+            id="material-library-title"
+            className="wrap-anywhere font-serif text-[clamp(22px,4.4cqw,27px)] leading-tight font-semibold tracking-wide"
+          >
             {shelf ?? zhCN.workFolders.areas.material.cn}
           </h1>
-          <p className="mt-2 text-[12px] text-ink-soft">{t.materialCount(files.length)}</p>
+          <p className="text-[12px] text-ink-soft">{t.materialCount(files.length)}</p>
         </header>
         {files.length === 0 ? (
           <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-line text-ink-soft">
-            <BookCopy size={24} strokeWidth={1.3} className="text-accent" />
+            <Folders size={24} strokeWidth={1.3} className="text-accent" />
             <p>{t.noMaterials}</p>
           </div>
         ) : (
-          <ul className="grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-x-5 gap-y-6 p-0">
-            {files.map((path) => (
-              <li key={path} className="min-w-0 pt-2.5">
-                <button type="button" title={path} onClick={() => onOpen(path)}
-                  className="group relative flex min-h-32 w-full flex-col items-start justify-between gap-4 rounded-r-xl rounded-bl-xl border border-line border-l-[3px] border-l-accent/35 bg-panel px-4 py-4 text-left shadow-[0_2px_0_var(--color-line)] transition-colors hover:border-accent/50 focus-visible:outline-2 focus-visible:outline-accent">
-                  <span aria-hidden="true" className="absolute -top-[9px] -left-[3px] h-[9px] w-[38%] rounded-t-lg border border-b-0 border-line bg-panel group-hover:border-accent/50" />
-                  <span className="flex w-full items-start justify-between gap-3">
-                    <FileText size={16} strokeWidth={1.5} className="shrink-0 text-accent" />
-                    <ArrowUpRight size={15} strokeWidth={1.5} className="shrink-0 text-ink-faint group-hover:text-accent" />
+          <ul className="grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,224px),1fr))] gap-x-4 gap-y-6 p-0">
+            {files.map((path, index) => (
+              <li key={path} className="min-w-0">
+                <button
+                  type="button"
+                  title={path}
+                  aria-label={entryFileName(path)}
+                  onClick={() => onOpen(path)}
+                  className="archive-file group relative block h-40 w-full rounded-md text-left"
+                >
+                  <span className="archive-tab">
+                    <span className="truncate">
+                      {materialShelfName(path, folder?.directory ?? "") ?? t.general}
+                    </span>
                   </span>
-                  <span className="line-clamp-3 wrap-anywhere font-[family-name:var(--font-serif)] text-[19px] leading-snug font-semibold">{entryFileName(path)}</span>
+                  <span className="archive-sheet" aria-hidden="true" />
+                  <span className="archive-cover">
+                    <span className="mb-3 flex items-center gap-2 text-[11px] tracking-widest text-ink-soft">
+                      {t.fileMark}
+                      <span className="font-mark text-[12px] tabular-nums">
+                        {String(index + 1).padStart(3, "0")}
+                      </span>
+                    </span>
+                    <span className="block rounded-sm border border-ink/15 bg-bg/75 px-3 py-2">
+                      <span className="line-clamp-2 wrap-anywhere font-serif text-[18px] leading-snug font-semibold">
+                        {entryFileName(path)}
+                      </span>
+                    </span>
+                    <span className="archive-tie" aria-hidden="true" />
+                  </span>
                 </button>
               </li>
             ))}

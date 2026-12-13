@@ -131,7 +131,12 @@ beforeEach(async () => {
     { id: "outline", directory: "大纲", files: ["大纲/_大纲.md"], directories: [] },
     manuscript(),
     { id: "entry", directory: "设定", files: ["设定/林晚.md"], directories: [] },
-    { id: "material", directory: "资料", files: ["资料/取材/雨城旧报.md", "资料/笔记.md"], directories: [] },
+    {
+      id: "material",
+      directory: "资料",
+      files: ["资料/取材/雨城旧报.md", "资料/笔记.md"],
+      directories: [],
+    },
     { id: "guide", directory: "指南", files: [], directories: [] },
     { id: "board", directory: "工作台", files: [], directories: [] },
   ]);
@@ -1062,7 +1067,9 @@ describe("一级目录导航", () => {
       expect(container.querySelector(`button[aria-label="新建文件夹"]`)).toBeNull();
       if (tab === "Before") {
         expect(container.querySelector('aside button[aria-label="设定/林晚.md"]')).toBeNull();
-        expect(container.querySelector('main button[title="设定/林晚.md"]')?.textContent).toContain("雨城译者");
+        expect(container.querySelector('main button[title="设定/林晚.md"]')?.textContent).toContain(
+          "雨城译者",
+        );
       }
     }
 
@@ -1078,13 +1085,13 @@ describe("一级目录导航", () => {
     expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
   });
 
-  it("Before 可收起设定分类，资料书架切换卷宗范围", async () => {
+  it("Before 可收起设定分类，资料档案切换卷宗范围", async () => {
     await click("Before");
     const toggle = [...container.querySelectorAll("aside button")].find(
       (button) => button.textContent?.trim() === "设定分类",
     );
     const settingsSection = toggle?.closest("section");
-    const materialsSection = container.querySelector('aside section[aria-label="资料书架"]');
+    const materialsSection = container.querySelector('aside section[aria-label="资料档案"]');
     expect(settingsSection?.parentElement).toBe(materialsSection?.parentElement);
     expect(settingsSection?.querySelector("h2 button svg")).not.toBeNull();
     expect(materialsSection?.querySelector("h2 button svg")).not.toBeNull();
@@ -1143,7 +1150,9 @@ describe("一级目录导航", () => {
     });
     expect(container.querySelector("main h1")?.textContent).toBe("设定");
     expect(container.querySelector("main .ProseMirror")).toBeNull();
-    expect(container.querySelector(`main button[title="${movedPath}"]`)?.textContent).toContain("雨夜");
+    expect(container.querySelector(`main button[title="${movedPath}"]`)?.textContent).toContain(
+      "雨夜",
+    );
     expect(mocks.saveFile).not.toHaveBeenCalled();
   });
 

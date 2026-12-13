@@ -181,6 +181,141 @@
   background: rgb(0 0 0 / 52%);
 }
 
+@layer components {
+  .entry-paper {
+    box-shadow:
+      0 2px 0 -1px var(--color-bg),
+      0 3px 0 -1px var(--color-line);
+  }
+
+  .entry-seal {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    overflow: hidden;
+    border: 1px solid currentColor;
+    border-radius: 5px 4px 6px 4px;
+    outline: 1px solid color-mix(in srgb, currentColor 55%, transparent);
+    outline-offset: -4px;
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+    font: 600 16px var(--font-serif);
+  }
+
+  .archive-file {
+    --cover: color-mix(in srgb, var(--color-rail) 84%, var(--color-accent));
+    --cover-edge: color-mix(in srgb, var(--color-ink) 18%, var(--cover));
+    --back: color-mix(in srgb, var(--cover) 88%, var(--color-ink-soft));
+    isolation: isolate;
+  }
+
+  .archive-file::before,
+  .archive-tab,
+  .archive-sheet,
+  .archive-cover {
+    position: absolute;
+    border: 1px solid var(--cover-edge);
+    border-radius: 6px;
+  }
+
+  .archive-file::before {
+    content: "";
+    inset: 20px 0 0;
+    background: var(--back);
+    border-top-left-radius: 0;
+  }
+
+  .archive-tab {
+    display: flex;
+    align-items: center;
+    top: 0;
+    left: 0;
+    max-width: 64%;
+    min-width: 37%;
+    height: 23px;
+    padding: 2px 18px 0 14px;
+    border-bottom: 0;
+    border-radius: 7px 12px 0 0;
+    background: var(--back);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .archive-sheet {
+    inset: 28px 10px 8px;
+    background: var(--color-bg);
+    border-radius: 3px;
+    box-shadow:
+      inset 0 4px var(--color-bg-subtle),
+      inset 0 5px var(--color-line);
+    transform: rotate(-1deg);
+    transition: translate 160ms ease-out;
+  }
+
+  .archive-file:is(:hover, :focus-visible) .archive-sheet {
+    translate: 0 -5px;
+  }
+
+  .archive-cover {
+    inset: 39px 0 0;
+    padding: 15px 52px 15px 17px;
+    background: linear-gradient(
+      160deg,
+      color-mix(in srgb, var(--cover) 78%, var(--color-bg)),
+      var(--cover)
+    );
+    box-shadow:
+      inset 0 2px 0 color-mix(in srgb, var(--color-bg) 36%, transparent),
+      0 3px 5px color-mix(in srgb, var(--color-rail-line) 52%, transparent);
+  }
+
+  .archive-file:is(:hover, :focus-visible) .archive-cover {
+    border-color: var(--color-accent);
+  }
+
+  .archive-tie {
+    position: absolute;
+    top: calc(50% - 19px);
+    right: 24px;
+    width: 3px;
+    height: 38px;
+    border-inline: 1px solid var(--color-accent);
+    transform: rotate(3deg);
+  }
+
+  .archive-tie::before,
+  .archive-tie::after {
+    content: "";
+    position: absolute;
+    left: -7px;
+    width: 15px;
+    height: 15px;
+    border: 1px solid var(--color-accent);
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      var(--color-bg) 0 2px,
+      var(--color-accent) 2px 3px,
+      var(--cover) 3px
+    );
+    box-shadow: 0 1px 1px var(--cover-edge);
+  }
+
+  .archive-tie::before {
+    top: -6px;
+  }
+  .archive-tie::after {
+    bottom: -6px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .archive-sheet {
+      transition: none;
+    }
+  }
+}
+
 @layer base {
   :root {
     /* 标题栏与状态栏尺寸，见 07 第 4 节 */

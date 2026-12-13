@@ -215,7 +215,7 @@ pub fn list_entry_cards(
             let metadata = root
                 .read_head(&file.path, 8192)
                 .ok()
-                .map(|bytes| zembla_core::entry::metadata(&String::from_utf8_lossy(&bytes)))
+                .map(|bytes| zembla_core::entry::card_metadata(&String::from_utf8_lossy(&bytes)))
                 .unwrap_or_default();
             (file.path, metadata)
         })

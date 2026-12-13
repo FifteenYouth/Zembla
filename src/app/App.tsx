@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
@@ -61,11 +61,19 @@ export function App() {
   } | null>(null);
   const [applyingAgentChange, setApplyingAgentChange] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
-  const [entryDirectory, setEntryDirectory] = useState<string | null>(null);
+  const [selectedEntryDirectory, setEntryDirectory] = useState<string | null>(null);
   const [materialShelf, setMaterialShelf] = useState<string | null>(null);
   const [entryTarget, setEntryTarget] = useState<EntryTarget | null>(null);
   const entryCloseRequest = useRef<(() => void) | null>(null);
   const folderState = useWorkFolders(work, folderRevision);
+  const entryFolder = folderState.folders?.find((folder) => folder.id === "entry");
+  // 没有根目录卡片时，直接打开第一个有内容的分类。
+  const entryDirectory = useMemo(() => {
+    if (!entryFolder || selectedEntryDirectory) return selectedEntryDirectory;
+    const parents = new Set(entryFolder.files.map((path) => path.slice(0, path.lastIndexOf("/"))));
+    if (parents.has(entryFolder.directory)) return null;
+    return entryFolder.directories.find((dir) => parents.has(dir)) ?? entryFolder.directories[0] ?? null;
+  }, [entryFolder, selectedEntryDirectory]);
   const [draftNotice, setDraftNotice] = useState("");
   const {
     beginFileAction,
@@ -579,7 +587,7 @@ export function App() {
           {entryTarget && (
             <EntryDialog
               target={entryTarget}
-              rootDirectory={folderState.folders?.find((folder) => folder.id === "entry")?.directory ?? tf.folders.entry}
+              rootDirectory={entryFolder?.directory ?? tf.folders.entry}
               readOnly={work.read_only}
               closeRequestRef={entryCloseRequest}
               onClose={() => setEntryTarget(null)}

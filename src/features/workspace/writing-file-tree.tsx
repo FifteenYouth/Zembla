@@ -23,7 +23,7 @@ import {
 import { zhCN } from "../../i18n/zh-CN";
 import { previewWorkTrash, type WorkFileEntry, type WorkFolder } from "../../ipc/client";
 import { FileAreaContextMenu } from "./file-area-context-menu";
-import { categoryTone } from "./entry-category";
+import { CategoryIcon } from "./entry-category-badge";
 import { WorkTrashDialog } from "./work-trash-dialog";
 import { SidebarSectionHeading } from "./sidebar-section-heading";
 
@@ -269,7 +269,6 @@ export function WritingFileTree({
       <ul className={`space-y-1 ${depth ? "ml-4 mt-1 border-l border-line pl-2" : ""}`}>
         {categories.map(({ path }) => {
           const name = entryName(path);
-          const tone = categoryTone(name);
           const selected = entryView?.active && path === entryView.directory;
           const branch = path === entryView?.directory || entryView?.directory?.startsWith(`${path}/`);
           const count = childrenByParent.get(directoryKey(path))?.filter((entry) => !entry.is_dir).length ?? 0;
@@ -277,7 +276,7 @@ export function WritingFileTree({
           return (
             <li key={path}>
               <div
-                className={`group/category relative flex items-center rounded-md border transition-colors ${selected ? `${tone.tint} ${tone.edge}` : "border-transparent hover:border-line hover:bg-row-hover"}`}
+                className={`group/category relative flex items-center rounded-md border transition-colors ${selected ? "border-line bg-bg text-accent shadow-xs" : "border-transparent text-ink-soft hover:bg-row-hover hover:text-ink"}`}
                 onContextMenu={(event) => {
                   const trigger = event.currentTarget.querySelector("button");
                   if (trigger) openPointerMenu(event, target, trigger);
@@ -288,10 +287,8 @@ export function WritingFileTree({
                   onKeyDown={(event) => openKeyboardMenu(event, target)}
                   onClick={() => entryView?.onSelect(path)}
                   className="flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left">
-                  <span aria-hidden="true" className={`grid size-5 shrink-0 place-items-center rounded-md ${tone.tint}`}>
-                    <span className={`size-[7px] rounded-full ${tone.mark}`} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{name}</span>
+                  <CategoryIcon category={name} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
                   <span className="text-[12px] text-ink-soft tabular-nums group-hover/category:pr-6 group-focus-within/category:pr-6" title={zhCN.before.entryCount(count)}>{count}</span>
                 </button>
                 {!readOnly && (
@@ -489,9 +486,7 @@ export function WritingFileTree({
             <button type="button" onClick={() => entryView.onSelect(null)}
               aria-current={entryView.active && entryView.directory === null ? "true" : undefined}
               className={`flex h-9 w-full items-center gap-2.5 rounded-md border px-2.5 text-left text-[12px] ${entryView.active && entryView.directory === null ? "border-line bg-bg-muted" : "border-transparent hover:bg-row-hover"}`}>
-              <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md bg-bg-muted">
-                <span className="size-[7px] rounded-full bg-ink-faint" />
-              </span>
+              <Folder size={15} strokeWidth={1.6} aria-hidden="true" />
               <span className="flex-1 font-medium">{zhCN.before.uncategorized}</span>
               <span className="text-ink-soft tabular-nums">{uncategorized}</span>
             </button>
