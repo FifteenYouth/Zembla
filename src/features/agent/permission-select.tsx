@@ -7,19 +7,17 @@ const t = zhCN.agent;
 
 export function PermissionSelect({
   value,
-  allowTrash,
   disabled,
   onSelect,
 }: {
   value: AgentPermission;
-  allowTrash: boolean;
   disabled: boolean;
   onSelect: (value: AgentPermission) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const options: AgentPermission[] = allowTrash ? ["read", "edit", "trash"] : ["read", "edit"];
+  const options: AgentPermission[] = ["strict", "auto", "full"];
 
   function close() {
     setOpen(false);
@@ -28,7 +26,7 @@ export function PermissionSelect({
 
   return (
     <div
-      className="relative flex min-w-0 items-center gap-1"
+      className="flex shrink-0 items-center"
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
@@ -39,18 +37,16 @@ export function PermissionSelect({
         }
       }}
     >
-      <span className="shrink-0 pl-1 text-[11px] font-medium text-ink-soft" aria-hidden="true">
-        {t.permissions}
-      </span>
       <button
         ref={trigger}
         type="button"
         aria-label={`${t.permissions} · ${t.permissionOptions[value].label}`}
+        title={t.permissionOptions[value].detail}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
-        className={`inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-semibold transition-colors hover:bg-bg-muted disabled:opacity-55 ${value === "trash" ? "text-danger" : "text-accent"}`}
+        className={`inline-flex min-h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-[12px] font-semibold transition-colors hover:bg-bg-muted disabled:opacity-55 ${value === "full" ? "bg-danger/5 text-danger" : value === "auto" ? "text-accent" : "text-ink-soft"}`}
       >
         <ShieldCheck size={15} className="shrink-0" aria-hidden="true" />
         <span className="truncate">{t.permissionOptions[value].label}</span>
@@ -61,13 +57,14 @@ export function PermissionSelect({
           id={id}
           role="group"
           aria-label={t.permissions}
-          className="absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-bg p-1.5 shadow-pop"
+          className="absolute bottom-full right-0 z-20 mb-1.5 max-h-[50vh] w-72 max-w-full overflow-y-auto rounded-lg border border-line bg-bg p-1.5 shadow-pop"
         >
           <p className="px-2.5 py-1.5 text-[11px] font-semibold text-ink-soft">{t.permissions}</p>
           {options.map((option) => (
             <button
               key={option}
               type="button"
+              autoFocus={option === value}
               aria-pressed={option === value}
               aria-label={t.permissionOptions[option].label}
               onClick={() => {
@@ -78,7 +75,7 @@ export function PermissionSelect({
             >
               <span className="min-w-0 flex-1">
                 <span
-                  className={`block text-[13px] font-semibold ${option === "trash" ? "text-danger" : "text-ink"}`}
+                  className={`block text-[13px] font-semibold ${option === "full" ? "text-danger" : "text-ink"}`}
                 >
                   {t.permissionOptions[option].label}
                 </span>

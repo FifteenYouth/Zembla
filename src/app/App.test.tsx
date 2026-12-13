@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   agentReadFile: vi.fn(),
   agentProposeChange: vi.fn(),
   agentApplyChange: vi.fn(),
+  agentListFiles: vi.fn(),
   agentDiscardChange: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentReadFile: mocks.agentReadFile,
   agentProposeChange: mocks.agentProposeChange,
   agentApplyChange: mocks.agentApplyChange,
+  agentListFiles: mocks.agentListFiles,
   agentDiscardChange: mocks.agentDiscardChange,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
@@ -231,6 +233,70 @@ async function openFileMenu(trigger: HTMLButtonElement) {
 }
 
 describe("一级目录导航", () => {
+  it("助手支持快捷键发送，忽略中文组合输入，写入会话失败时保留草稿", async () => {
+    mockAgentConversation();
+    mocks.agentUpdateSession.mockRejectedValue(new Error("模拟会话保存失败"));
+    await click("写作助手");
+    await click("新对话");
+    const input = container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea");
+    if (!input) throw new Error("找不到消息输入框");
+    expect(document.activeElement).toBe(input);
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "检查开头",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = (ctrlKey: boolean, isComposing: boolean) =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          ctrlKey,
+          isComposing,
+        }),
+      );
+    await actAndFlush(() => {
+      enter(true, true);
+      enter(false, false);
+    });
+    expect(mocks.agentCreateSession).not.toHaveBeenCalled();
+    await actAndFlush(() => enter(true, false));
+    expect(mocks.agentCreateSession).toHaveBeenCalledOnce();
+    expect(mocks.agentComplete).not.toHaveBeenCalled();
+    expect(input.value).toBe("检查开头");
+  });
+
+  it("Esc 先关闭模型选择，再关闭助手并将焦点还给工具栏", async () => {
+    await click("写作助手");
+    await click("新对话");
+    await click("选择模型");
+    const escape = () =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    await actAndFlush(escape);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("选择模型");
+    expect(document.activeElement?.getAttribute("aria-expanded")).toBe("false");
+    await actAndFlush(escape);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("写作助手");
+    expect(document.activeElement?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("文件栏宽度可用方向键调整，并能双击恢复", async () => {
+    const separator = container.querySelector('[role="separator"][aria-orientation="vertical"]');
+    if (!separator) throw new Error("找不到文件栏分隔线");
+    const original = Number(separator.getAttribute("aria-valuenow"));
+    await actAndFlush(() =>
+      separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
+    );
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(original + 10);
+    await actAndFlush(() => separator.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(original);
+  });
+
   it("渲染助手的 Markdown 和文件引用，并从引用打开原路径", async () => {
     mockAgentConversation();
     const content = [
@@ -293,6 +359,14 @@ describe("一级目录导航", () => {
     const assistant = container.querySelector('aside[aria-label="写作助手"]:not([hidden])');
     if (!assistant) throw new Error("找不到写作助手侧栏");
     await sendAgentMessage("帮我修改第一章");
+    expect(mocks.agentReadFile).not.toHaveBeenCalled();
+    expect(assistant.querySelector('section[aria-label="待确认"]')?.textContent).toContain(
+      firstDraft,
+    );
+    await click("允许一次");
+    expect(mocks.agentReadFile).toHaveBeenCalledTimes(1);
+    expect(mocks.agentProposeChange).not.toHaveBeenCalled();
+    await click("允许一次");
     expect(assistant.querySelector('pre[aria-label="磁盘原文"]')?.textContent).toBe("旧的正文");
     expect(assistant.querySelector('pre[aria-label="建议内容"]')?.textContent).toBe("新的正文");
     expect(assistant.querySelector('[role="log"]')?.textContent).toContain("读取 Markdown 文件");
@@ -340,6 +414,7 @@ describe("一级目录导航", () => {
     await click("写作助手");
     await click("新对话");
     await sendAgentMessage("新建文稿");
+    await click("允许一次");
     expect(mocks.agentProposeChange).toHaveBeenLastCalledWith("1", "manuscript", {
       kind: "create",
       name: "新稿.md",
@@ -353,9 +428,9 @@ describe("一级目录导航", () => {
       kind: "write",
     });
 
-    await click("本轮权限 · 编辑提议");
-    await click("含回收提议");
     await sendAgentMessage("将第一章移入回收站");
+    await click("允许一次");
+    await click("允许一次");
     const dialog = container.querySelector<HTMLDialogElement>("aside#writing-assistant dialog");
     if (!dialog) throw new Error("找不到删除确认界面");
     dialog.showModal = () => {
@@ -378,6 +453,138 @@ describe("一级目录导航", () => {
       kind: "trash",
       confirmed_path: firstDraft,
     });
+  });
+
+  it.each(["自动模式", "完全模式"])("%s 在本轮按权限执行回收，下一轮恢复逐条审批", async (mode) => {
+    const hash = "a".repeat(64);
+    const approval = JSON.stringify({
+      role: "assistant",
+      content: JSON.stringify({ aligned: true, safe: true, reason: "已明确指定文件" }),
+    });
+    mockAgentConversation();
+    mocks.agentComplete.mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }));
+    if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
+    mocks.agentComplete.mockResolvedValueOnce(
+      agentToolReply("propose_trash_file", { path: firstDraft, base_hash: hash }),
+    );
+    if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
+    mocks.agentComplete
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "文稿已回收。" }))
+      .mockResolvedValueOnce(agentToolReply("list_files", {}));
+    mocks.agentReadFile.mockResolvedValue({ text: "原稿", hash, read_only: false });
+    mocks.agentProposeChange.mockResolvedValue({
+      id: "trash",
+      kind: "trash",
+      path: firstDraft,
+      before: "原稿",
+      after: null,
+    });
+    mocks.agentApplyChange.mockResolvedValue(firstDraft);
+
+    await click("写作助手");
+    await click("新对话");
+    const composer = container.querySelector("#writing-assistant textarea")?.parentElement;
+    expect(composer?.querySelector('[aria-label="选择模型"]')).toBeTruthy();
+    expect(composer?.querySelector('[aria-label="本轮权限 · 严格模式"]')).toBeTruthy();
+    await click("本轮权限 · 严格模式");
+    await click(mode);
+    await sendAgentMessage(`回收 ${firstDraft}`);
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "trash", {
+      kind: "trash",
+      confirmed_path: firstDraft,
+    });
+    expect(mocks.agentComplete).toHaveBeenCalledTimes(mode === "自动模式" ? 5 : 3);
+    expect(composer?.querySelector('[aria-label="本轮权限 · 严格模式"]')).toBeTruthy();
+    await sendAgentMessage("列出目录");
+    await click("拒绝");
+    expect(mocks.agentListFiles).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("你已拒绝");
+  });
+
+  it("自动模式查目录未通过时交给用户，单次允许后继续审批新建测试章", async () => {
+    mockAgentConversation();
+    const file = "正文/测试章.md";
+    const rejected = JSON.stringify({
+      role: "assistant",
+      content: JSON.stringify({
+        aligned: false,
+        safe: true,
+        reason: "需要确认目录范围",
+      }),
+    });
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("list_files", {}))
+      .mockResolvedValueOnce(rejected)
+      .mockResolvedValueOnce(
+        agentToolReply("propose_create_file", { name: "测试章.md", content: "雨停了。" }),
+      )
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已完成。" }));
+    mocks.agentListFiles.mockResolvedValue([firstDraft]);
+    mocks.agentProposeChange.mockResolvedValue({
+      id: "chapter",
+      kind: "create",
+      path: file,
+      before: null,
+      after: "雨停了。",
+    });
+    mocks.agentApplyChange.mockResolvedValue(file);
+    await click("写作助手");
+    await click("新对话");
+    await click("本轮权限 · 严格模式");
+    await click("自动模式");
+    await sendAgentMessage("创建一个测试章");
+    const request = () => container.querySelector('section[aria-label="待确认"]');
+    expect(request()?.textContent).toContain("需要确认目录范围");
+    expect(request()?.textContent).toContain("当前作品");
+    expect(mocks.agentListFiles).not.toHaveBeenCalled();
+    await click("允许一次");
+    expect(mocks.agentListFiles).toHaveBeenCalledExactlyOnceWith("1", "manuscript", null);
+    expect(request()?.textContent).toContain("无法完成模型审批");
+    expect(request()?.textContent).toContain("测试章.md");
+    expect(request()?.querySelector("pre")?.textContent).toBe("雨停了。");
+    expect(mocks.agentProposeChange).not.toHaveBeenCalled();
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
+    await click("确认新建文稿");
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "chapter", {
+      kind: "write",
+    });
+    expect(request()).toBeNull();
+    expect(container.textContent).toContain("你已允许本次操作");
+    expect(container.textContent).not.toContain("模型已批准");
+    expect(container.textContent).toContain("已完成。");
+  });
+
+  it("完全模式仍然保护编辑器中尚未保存的内容", async () => {
+    const hash = "b".repeat(64);
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(
+        agentToolReply("propose_edit", { path: firstDraft, base_hash: hash, content: "新稿" }),
+      );
+    mocks.agentReadFile.mockResolvedValue({ text: "旧稿", hash, read_only: false });
+    mocks.agentProposeChange.mockResolvedValue({
+      id: "edit",
+      kind: "edit",
+      path: firstDraft,
+      before: "旧稿",
+      after: "新稿",
+    });
+    mocks.agentDiscardChange.mockResolvedValue(undefined);
+    await click("After");
+    await click("正文/第一卷");
+    await click(firstDraft);
+    await click("写作助手");
+    await click("新对话");
+    await click("本轮权限 · 严格模式");
+    await click("完全模式");
+    registerEditorContentGetter(() => "未保存的正文");
+    await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    await sendAgentMessage("修改当前章");
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
+    expect(mocks.agentDiscardChange).toHaveBeenCalledWith("edit");
+    expect(container.textContent).toContain("有未完成的编辑");
   });
 
   it("切换会话时恢复各自消息、模型与推理强度", async () => {
@@ -448,10 +655,19 @@ describe("一级目录导航", () => {
     expect(container.querySelector('[role="group"][aria-label="选择模型"]')?.textContent).toContain(
       "写作网关",
     );
+    expect(container.querySelector('[role="group"][aria-label="写作网关"]')?.textContent).toContain(
+      "writing-demo",
+    );
     await click("writing-demo");
     await click("推理强度（Effort）");
     const slider = container.querySelector<HTMLInputElement>('aside form input[type="range"]');
     if (!slider) throw new Error("找不到推理强度滑杆");
+    await click("细读 · 中");
+    expect(slider.value).toBe("2");
+    expect(slider.getAttribute("aria-valuetext")).toBe("中 · 细读");
+    expect(
+      container.querySelector('aside form button[aria-label="推理强度（Effort）"]')?.textContent,
+    ).toBe("默认");
     await actAndFlush(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(slider, "3");
       slider.dispatchEvent(new Event("input", { bubbles: true }));
@@ -471,6 +687,7 @@ describe("一级目录导航", () => {
     });
     mocks.agentCreateSession.mockRejectedValue(new Error("模拟会话创建失败"));
     await click("发送");
+    expect(input.value).toBe("继续写");
     expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", "manuscript", {
       provider_id: "gateway",
       endpoint: gateway.endpoint,

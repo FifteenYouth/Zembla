@@ -13,7 +13,14 @@ import {
   type AgentSessionSummary,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
-import { runHarness, type AgentPermission, type ChatMessage, type ToolName } from "./harness";
+import {
+  runHarness,
+  type AgentPermission,
+  type ApplyChange,
+  type ApprovalFallback,
+  type ChatMessage,
+  type ToolName,
+} from "./harness";
 
 const t = zhCN.agent;
 export const agentSettingsChanged = "zembla-agent-settings-changed";
@@ -31,6 +38,13 @@ interface AgentState {
   progress: AgentMessage[];
   streaming: string;
   activeTool: ToolName | null;
+  reviewing: boolean;
+  approvalRequest: {
+    tool: ToolName;
+    target: string;
+    fallback: ApprovalFallback | undefined;
+    decide: (allow: boolean) => void;
+  } | null;
   initialized: boolean;
   busy: boolean;
   error: string;
@@ -43,7 +57,8 @@ interface AgentState {
     activePath: string | null,
     preferences: Preferences,
     permission: AgentPermission,
-  ) => Promise<void>;
+    apply: ApplyChange,
+  ) => Promise<boolean>;
   decide: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   reset: () => void;
 }
@@ -57,6 +72,8 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
     progress: [],
     streaming: "",
     activeTool: null,
+    reviewing: false,
+    approvalRequest: null,
     initialized: false,
     busy: false,
     error: "",
@@ -81,7 +98,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       } catch (err) {
         if (isCurrent()) set({ error: err instanceof Error ? err.message : fallback });
       } finally {
-        if (isCurrent()) set({ busy: false });
+        if (isCurrent()) set({ busy: false, activeTool: null, reviewing: false });
       }
     }
     const append = (id: string, messages: AgentMessage[]) =>
@@ -122,9 +139,9 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
           if (isCurrent()) setSession(updated);
         }, t.historyFailed);
       },
-      send: async (text, activePath, preferences, permission) => {
+      send: async (text, activePath, preferences, permission, apply) => {
         const previous = get().session;
-        if (!text.trim() || (previous && get().proposals[previous.summary.id])) return;
+        if (!text.trim() || (previous && get().proposals[previous.summary.id])) return false;
         if (
           previous &&
           (previous.preferences.endpoint !== preferences.endpoint ||
@@ -132,8 +149,9 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               (preferences.provider_id ?? "legacy"))
         ) {
           set({ error: t.endpointChanged });
-          return;
+          return false;
         }
+        let messageSaved = false;
         await perform(async (isCurrent) => {
           const session = previous ?? (await agentCreateSession(workId, area, preferences));
           if (!isCurrent()) return;
@@ -141,6 +159,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
           const id = session.summary.id;
           const saved = await append(id, [{ role: "user", content: text.trim() }]);
           if (!isCurrent()) return;
+          messageSaved = true;
           setSession(saved, true);
           const history: ChatMessage[] = saved.messages.flatMap(
             ({ role, content, model_context }) =>
@@ -156,12 +175,22 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               history,
               activePath,
               isCurrent,
+              onApply: apply,
+              onApproval: (tool, target, fallback) =>
+                new Promise<boolean>((resolve) => {
+                  const decide = (allow: boolean) => {
+                    if (get().approvalRequest?.decide !== decide) return;
+                    set({ approvalRequest: null });
+                    resolve(allow);
+                  };
+                  set({ approvalRequest: { tool, target, fallback, decide }, streaming: "" });
+                }),
               onProposal: (proposal) => set({ proposals: { ...get().proposals, [id]: proposal } }),
               onContext: (context) => {
                 modelContext = context;
               },
               onText: (delta) => set({ streaming: get().streaming + delta }),
-              onTool: (activeTool) => set({ activeTool }),
+              onTool: (activeTool, reviewing = false) => set({ activeTool, reviewing }),
               onNotice: (content) =>
                 set({ progress: [...get().progress, { role: "notice", content }], streaming: "" }),
             });
@@ -185,6 +214,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
             }
           }
         }, t.requestFailed);
+        return messageSaved;
       },
       decide: async (apply) => {
         const id = get().session?.summary.id;
@@ -209,6 +239,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       },
       reset: () => {
         generation++;
+        get().approvalRequest?.decide(false);
         for (const proposal of Object.values(get().proposals)) {
           void agentDiscardChange(proposal.id).catch(() => undefined);
         }

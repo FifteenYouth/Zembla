@@ -8,6 +8,7 @@ import {
   LoaderCircle,
   MessageSquare,
   Plus,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -67,11 +68,6 @@ export function AgentSidebar({
   onClose: () => void;
 }) {
   const title = t.titles[area];
-  const lookup = useMemo(
-    () => indexWorkReferences(panel === "chat" ? folders : null, area),
-    [folders, area, panel],
-  );
-  const references = { lookup, onOpen: onOpenReference };
   const [store] = useState(() => createAgentStore(workId, area));
   const {
     session,
@@ -80,26 +76,41 @@ export function AgentSidebar({
     progress,
     streaming,
     activeTool,
+    reviewing,
+    approvalRequest,
     initialized,
     busy,
     error,
   } = useStore(store);
+  const lookup = useMemo(
+    () => indexWorkReferences(panel === "chat" ? folders : null, area),
+    [folders, area, panel],
+  );
+  const references = { lookup, onOpen: onOpenReference };
   const [providers, setProviders] = useState<AgentSettingsStatus[]>([]);
   const [configError, setConfigError] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [modelChoice, setModelChoice] = useState<{ providerId: string; model: string }>();
   const [effortChoice, setEffortChoice] = useState<AgentEffort>("default");
-  const [permission, setPermission] = useState<AgentPermission>("edit");
+  const [permission, setPermission] = useState<AgentPermission>("strict");
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const sessionId = session?.summary.id ?? "";
   const proposal = proposals[sessionId];
+  const fallback = approvalRequest?.fallback;
+  const change = fallback?.change;
   const message = drafts[sessionId] ?? "";
   const preferences = session?.preferences;
   const messages = [...(session?.messages ?? []), ...progress];
   const visible = panel !== "closed";
 
   useEffect(() => store.getState().reset, [store]);
+  useEffect(() => {
+    // 有待审批的命令时，会话列表处于忙碌状态，重新打开侧栏应直接回到审批卡片。
+    if (approvalRequest && panel === "history") onPanelChange("chat");
+  }, [approvalRequest, panel, onPanelChange]);
   useEffect(() => {
     if (!visible) return;
     void store.getState().initialize();
@@ -131,9 +142,23 @@ export function AgentSidebar({
     followOutput.current = true;
   }, [sessionId, panel]);
   useEffect(() => {
+    if (panel === "history" || (panel === "chat" && readOnly)) closeButton.current?.focus();
+    else if (panel === "chat") composer.current?.focus();
+  }, [panel, readOnly]);
+  useEffect(() => {
     const area = output.current;
-    if (area && followOutput.current) area.scrollTop = area.scrollHeight;
-  }, [session?.messages, progress, streaming, activeTool, proposal, busy, error, panel]);
+    if (area && (approvalRequest || followOutput.current)) area.scrollTop = area.scrollHeight;
+  }, [
+    session?.messages,
+    progress,
+    streaming,
+    activeTool,
+    approvalRequest,
+    proposal,
+    busy,
+    error,
+    panel,
+  ]);
 
   const selected = preferences
     ? providers.find(
@@ -169,6 +194,7 @@ export function AgentSidebar({
     initialized && ready && !readOnly && !busy && !proposal && !!model && !!message.trim();
 
   async function readSession(id: string) {
+    setPermission("strict");
     await store.getState().select(id);
     if (store.getState().session?.summary.id === id) onPanelChange("chat");
   }
@@ -178,16 +204,29 @@ export function AgentSidebar({
       id="writing-assistant"
       aria-label={title}
       hidden={!visible}
-      onKeyDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        )
+          return;
+        if (event.target instanceof Element && event.target.closest("dialog")) return;
+        event.preventDefault();
+        onClose();
+      }}
       className={`min-h-0 w-[clamp(300px,31vw,420px)] shrink-0 flex-col border-l border-line bg-bg text-ink ${visible ? "flex" : "hidden"}`}
     >
-      <header className="flex min-h-13 shrink-0 items-center gap-2 border-b border-line px-4">
+      <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-line bg-panel/60 px-3">
         {panel === "chat" && (
           <button
             type="button"
             aria-label={t.backToHistory}
             title={t.backToHistory}
             className={iconButton}
+            disabled={Boolean(approvalRequest)}
             onClick={() => onPanelChange("history")}
           >
             <ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />
@@ -199,20 +238,28 @@ export function AgentSidebar({
         >
           {panel === "chat" ? (session?.summary.title ?? t.fresh) : title}
         </h2>
-        <button type="button" aria-label={t.close(title)} className={iconButton} onClick={onClose}>
+        <button
+          ref={closeButton}
+          type="button"
+          aria-label={t.close(title)}
+          title={t.close(title)}
+          className={iconButton}
+          onClick={onClose}
+        >
           <X size={16} strokeWidth={1.6} aria-hidden="true" />
         </button>
       </header>
 
       {panel === "history" && (
         <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
-          <div className="mb-3 flex items-center justify-between gap-2 px-1">
-            <h3 className="font-serif text-[15px] font-semibold">{t.history}</h3>
+          <div className="mb-2 flex items-center justify-between gap-2 px-1">
+            <h3 className="text-[12px] font-semibold text-ink-soft">{t.history}</h3>
             <button
               type="button"
               disabled={busy || readOnly}
               className={`${button} border-transparent bg-accent-soft text-accent`}
               onClick={() => {
+                setPermission("strict");
                 store.getState().start();
                 onPanelChange("chat");
               }}
@@ -227,7 +274,7 @@ export function AgentSidebar({
             </p>
           )}
           {initialized && !sessions.length && (
-            <p className="rounded-[8px] bg-bg-subtle px-3 py-4 text-[12px] text-ink-soft">
+            <p className="mt-6 border-t border-line px-2 py-6 text-center text-[12px] text-ink-soft">
               {t.historyEmpty}
             </p>
           )}
@@ -298,21 +345,37 @@ export function AgentSidebar({
               const area = event.currentTarget;
               followOutput.current = area.scrollHeight - area.clientHeight - area.scrollTop < 48;
             }}
-            className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5"
+            className="selectable min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5"
           >
-            <div role="log" aria-label={t.output} className="space-y-5">
+            <div role="log" aria-label={t.output} aria-busy={busy} className="space-y-5">
               {!messages.length && !busy && (
-                <div className="px-1 py-8">
-                  <span className="mb-4 block h-px w-8 bg-accent" aria-hidden="true" />
-                  <p className="max-w-64 font-serif text-[24px] leading-[1.45] text-ink">
-                    {t.noMessages}
+                <div className="px-1 py-6">
+                  <p className="mb-2 flex items-center gap-2 text-[12px] font-semibold text-accent">
+                    <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" />
+                    {title}
+                  </p>
+                  <p className="font-serif text-[21px] leading-snug">{t.noMessages}</p>
+                  {ready && !readOnly && !message && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrafts((previous) => ({ ...previous, [sessionId]: t.prompts[area] }));
+                        composer.current?.focus();
+                      }}
+                      className="mt-4 w-full rounded-lg border border-line bg-bg-subtle px-3 py-2.5 text-left text-[13px] leading-5 text-ink-soft hover:border-accent/50 hover:text-accent"
+                    >
+                      {t.prompts[area]}
+                    </button>
+                  )}
+                  <p className="mt-4 text-[12px] leading-5 text-ink-soft">
+                    {area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
                   </p>
                 </div>
               )}
               <Messages
                 entries={messages}
                 assistantTitle={title}
-                activeTool={activeTool}
+                activeTool={reviewing ? null : activeTool}
                 busy={busy}
                 references={references}
               />
@@ -324,6 +387,70 @@ export function AgentSidebar({
                 />
               )}
             </div>
+            {approvalRequest && (
+              <section
+                aria-label={t.pendingApproval}
+                aria-live="polite"
+                className="rounded-lg border border-line bg-bg-subtle p-3"
+              >
+                <h3 className="flex items-center gap-2 text-[13px] font-semibold">
+                  <ShieldCheck size={15} className="text-accent" aria-hidden="true" />
+                  {change ? t.proposal[change.kind] : t.tools[approvalRequest.tool]}
+                  {fallback && (
+                    <span className="ml-auto shrink-0 text-[11px] text-accent">
+                      {t.reviewNeeded}
+                    </span>
+                  )}
+                </h3>
+                <p className="mt-2 rounded-sm bg-bg px-2 py-1.5 font-mono text-[12px] wrap-anywhere">
+                  {approvalRequest.target}
+                </p>
+                {fallback && (
+                  <p className="mt-2 border-l-2 border-accent/60 pl-2 text-[13px] leading-5 wrap-anywhere">
+                    {fallback.reason}
+                  </p>
+                )}
+                {change && (
+                  <div className="mt-3 space-y-2">
+                    <ChangePreview proposal={change} />
+                  </div>
+                )}
+                <p className="mt-2 text-[12px] leading-5 text-ink-soft">
+                  {approvalRequest.tool === "list_files"
+                    ? t.reviewList
+                    : approvalRequest.tool === "read_file"
+                      ? t.reviewRead
+                      : change?.kind === "trash"
+                        ? t.trashDescription
+                        : change
+                          ? t.reviewWrite
+                          : t.reviewChange}
+                </p>
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    className={button}
+                    onClick={() => approvalRequest.decide(false)}
+                  >
+                    {t.deny}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    className={`h-8 rounded-sm px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50 ${change?.kind === "trash" ? "bg-danger" : "bg-accent"}`}
+                    onClick={() => approvalRequest.decide(true)}
+                  >
+                    {change?.kind === "trash"
+                      ? t.confirmTrash
+                      : change?.kind === "create"
+                        ? t.confirmCreate
+                        : change
+                          ? t.apply
+                          : t.allowOnce}
+                  </button>
+                </div>
+              </section>
+            )}
             {proposal && (
               <Proposal
                 key={proposal.id}
@@ -337,25 +464,28 @@ export function AgentSidebar({
                 }
               />
             )}
-            {busy && !streaming && !activeTool && (
+            {busy && !approvalRequest && !streaming && (!activeTool || reviewing) && (
               <p role="status" className="flex items-center gap-2 text-[12px] text-ink-soft">
                 <LoaderCircle
                   size={14}
                   className="text-accent motion-safe:animate-spin"
                   aria-hidden="true"
                 />{" "}
-                {t.working}
+                {reviewing && activeTool ? `${t.reviewing} · ${t.tools[activeTool]}` : t.working}
               </p>
             )}
             {error && (
-              <p role="alert" className="text-[12px] text-danger">
+              <p
+                role="alert"
+                className="rounded-sm bg-danger/5 px-3 py-2 text-[12px] wrap-anywhere text-danger"
+              >
                 {error}
               </p>
             )}
           </div>
 
           <form
-            className="shrink-0 space-y-2 border-t border-line bg-bg-subtle/55 px-4 py-3"
+            className="shrink-0 space-y-2 border-t border-line bg-bg-subtle/55 px-3 pt-3 pb-2"
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;
@@ -367,15 +497,25 @@ export function AgentSidebar({
                   activePath,
                   { provider_id: providerId, endpoint, model, effort },
                   permission,
+                  onApply,
                 )
+                .then((messageSaved) => {
+                  if (messageSaved) return;
+                  const current = store.getState();
+                  // 会话创建或追加失败时保留原输入，不覆盖用户已经开始写的下一条。
+                  const id = current.session?.summary.id ?? sessionId;
+                  setDrafts((previous) =>
+                    previous[id] ? previous : { ...previous, [id]: message },
+                  );
+                })
                 .finally(() => {
-                  if (permission === "trash") setPermission("edit");
+                  setPermission("strict");
                 });
               setDrafts((previous) => ({ ...previous, [sessionId]: "" }));
             }}
           >
             {(readOnly || !ready) && (
-              <p className="px-1 text-[11px] text-ink-soft">
+              <p className="selectable max-h-20 overflow-y-auto px-1 text-[12px] wrap-anywhere text-ink-soft">
                 {readOnly
                   ? t.readOnlyHistory
                   : preferences && !selected
@@ -383,9 +523,24 @@ export function AgentSidebar({
                     : configError || (providers.length ? t.setup : t.noModels)}
               </p>
             )}
-            <div className="rounded-xl border border-line bg-bg transition-colors focus-within:border-accent/55">
+            {proposal && (
+              <p role="status" className="px-1 text-[12px] text-accent">
+                {t.pendingHint}
+              </p>
+            )}
+            <div className="rounded-lg border border-line bg-bg transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/10">
               <textarea
+                ref={composer}
                 aria-label={t.input}
+                aria-keyshortcuts="Control+Enter"
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat)
+                    return;
+                  if (event.key === "Enter" && event.ctrlKey && sendEnabled) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
                 placeholder={t.inputPlaceholder}
                 value={message}
                 maxLength={16000}
@@ -396,9 +551,9 @@ export function AgentSidebar({
                   setDrafts((previous) => ({ ...previous, [sessionId]: value }));
                 }}
                 title={area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
-                className="block min-h-18 max-h-44 w-full resize-y bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
+                className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
               />
-              <div className="flex items-center justify-between gap-1.5 px-2.5 pb-2.5">
+              <div className="@container/composer relative flex items-center justify-between gap-1 px-2 pb-2">
                 <ComposerOptions
                   groups={choices}
                   providerId={providerId}
@@ -414,35 +569,31 @@ export function AgentSidebar({
                     else setEffortChoice(value);
                   }}
                 />
+                <PermissionSelect
+                  value={permission}
+                  disabled={busy || readOnly || Boolean(proposal)}
+                  onSelect={setPermission}
+                />
                 <button
                   type="submit"
                   aria-label={t.send}
-                  title={t.send}
+                  title={t.sendShortcut}
                   disabled={!sendEnabled}
-                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-accent px-2.5 text-[12px] font-semibold text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
                 >
-                  <ArrowUp size={15} aria-hidden="true" />
-                  {t.send}
+                  <ArrowUp size={17} aria-hidden="true" />
                 </button>
               </div>
             </div>
-            <div className="flex min-w-0 items-center justify-between gap-2">
-              <PermissionSelect
-                value={permission}
-                allowTrash={area === "manuscript"}
-                disabled={busy || readOnly || Boolean(proposal)}
-                onSelect={setPermission}
-              />
-              {activePath && (
-                <span
-                  title={activePath}
-                  className="flex min-w-0 items-center gap-1.5 pr-1 text-[12px] text-ink-soft"
-                >
-                  <FileText size={13} className="shrink-0" aria-hidden="true" />
-                  <span className="truncate">{activePath.split("/").at(-1)}</span>
-                </span>
-              )}
-            </div>
+            {activePath && (
+              <span
+                title={activePath}
+                className="flex min-w-0 flex-1 items-center justify-end gap-1.5 pr-1 text-[12px] text-ink-soft"
+              >
+                <FileText size={13} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">{activePath.split("/").at(-1)}</span>
+              </span>
+            )}
           </form>
         </>
       )}
@@ -497,7 +648,7 @@ function Messages({
             entries={group.entries}
             activeTool={group === lastGroup ? activeTool : null}
             references={references}
-            expanded={busy && group.index > lastQuestion}
+            expanded={group === lastGroup || (busy && group.index > lastQuestion)}
           />
         );
       })}
@@ -570,11 +721,15 @@ function Message({
     <article
       className={
         entry.role === "user"
-          ? "ml-6 rounded-xl rounded-br-sm border border-line bg-bg-subtle px-3.5 py-2.5"
+          ? "ml-auto w-fit max-w-[94%] rounded-lg rounded-br-sm bg-accent-soft px-3.5 py-2.5"
           : "px-1"
       }
     >
-      <h3 className="mb-1 text-[11px] font-semibold text-ink-soft">
+      <h3
+        className={
+          entry.role === "user" ? "sr-only" : "mb-1.5 text-[12px] font-semibold text-accent"
+        }
+      >
         {entry.role === "user" ? t.user : assistantTitle}
       </h3>
       <div className="text-[14px] leading-6">
@@ -585,6 +740,31 @@ function Message({
         )}
       </div>
     </article>
+  );
+}
+
+function ChangePreview({ proposal }: { proposal: Pick<AgentChange, "kind" | "before" | "after"> }) {
+  return (
+    <>
+      {[
+        { label: t.before, text: proposal.before },
+        { label: proposal.kind === "create" ? t.creationContent : t.after, text: proposal.after },
+      ].map(
+        ({ label, text }) =>
+          text !== null && (
+            <div key={label} className="min-w-0">
+              <p className="mb-1 text-[11px] text-ink-soft">{label}</p>
+              <pre
+                tabIndex={0}
+                aria-label={label}
+                className="max-h-36 overflow-auto rounded-sm border border-line bg-bg p-2 text-[12px] break-words whitespace-pre-wrap"
+              >
+                {text || t.emptyDocument}
+              </pre>
+            </div>
+          ),
+      )}
+    </>
   );
 }
 
@@ -606,7 +786,7 @@ function Proposal({
   return (
     <section
       aria-label={title}
-      className="space-y-3 rounded-xl border border-line bg-bg-subtle/60 px-3.5 py-3"
+      className="space-y-3 rounded-lg border border-line bg-bg-subtle/60 px-3.5 py-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -617,24 +797,7 @@ function Proposal({
           {t.pendingApproval}
         </span>
       </div>
-      {[
-        { label: t.before, text: proposal.before },
-        { label: proposal.kind === "create" ? t.creationContent : t.after, text: proposal.after },
-      ].map(
-        ({ label, text }) =>
-          text !== null && (
-            <div key={label} className="min-w-0">
-              <p className="mb-1 text-[11px] text-ink-soft">{label}</p>
-              <pre
-                tabIndex={0}
-                aria-label={label}
-                className="max-h-44 overflow-auto rounded-sm bg-bg-subtle p-2 text-[12px] break-words whitespace-pre-wrap"
-              >
-                {text || t.emptyDocument}
-              </pre>
-            </div>
-          ),
-      )}
+      <ChangePreview proposal={proposal} />
       <div className="flex justify-end gap-2">
         <button type="button" disabled={disabled} onClick={() => onDecide()} className={button}>
           {t.discard}
@@ -653,7 +816,7 @@ function Proposal({
             type="button"
             disabled={disabled || readOnly}
             onClick={() => onDecide({ kind: "write" })}
-            className="h-7 rounded-sm bg-accent px-2.5 text-[12px] text-white disabled:opacity-50"
+            className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
           >
             {proposal.kind === "create" ? t.confirmCreate : t.apply}
           </button>
@@ -683,7 +846,7 @@ function Proposal({
                 trashDialog.current?.close();
                 onDecide({ kind: "trash", confirmed_path: proposal.path });
               }}
-              className="h-8 rounded-sm bg-danger px-3 text-[12px] text-white disabled:opacity-50"
+              className="h-8 rounded-sm bg-danger px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50"
             >
               {t.confirmTrash}
             </button>
