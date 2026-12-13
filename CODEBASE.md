@@ -1,6 +1,6 @@
 # Zembla 代码阅读指南
 
-面向接手 Zembla 的大模型和开发者。主界面和调用链核对于 2026-12-12。先读 [交接状态](HANDOFF.md)，再用 `git status --short` 核对当前修改与提交基线。
+面向接手 Zembla 的大模型和开发者。主界面和调用链核对于 2026-12-13。先读 [交接状态](HANDOFF.md)，再用 `git status --short` 核对当前修改与提交基线。
 
 Zembla（微火）是 Windows 桌面写作应用。一个作品对应一个普通文件夹，文稿是 Markdown，作品清单、索引、锁和历史记录各有自己的存放位置。前端使用 React、TypeScript 和 Zustand，Tauri 把请求交给 Rust，磁盘与 SQLite 操作集中在 `zembla-storage`。
 
@@ -20,7 +20,7 @@ src/
   main.tsx                 React 入口，加载全局主题
   app/                     App、标题栏、文档栏所在的布局、状态栏
   features/welcome/        欢迎页、新建、打开、导入、最近作品
-  features/workspace/      当前侧栏、文稿目录、设定卡片、资料书架与卷宗
+  features/workspace/      当前侧栏、文稿目录、设定卡片、资料档案与卷宗
   features/agent/          区域助手、会话、工具循环与变更确认
   features/editor/         编辑器组件、编辑状态、保存和冲突处理
   features/outline/        大纲目录块解析，供 Markdown 编辑往返使用
@@ -47,7 +47,7 @@ scripts/                   分层依赖检查
 
 ### 前端
 
-[main.tsx](src/main.tsx) 把 `App` 挂到 `#root` 并加载主题。[App](src/app/App.tsx) 在没有作品时渲染 [Welcome](src/features/welcome/Welcome.tsx)。作品就绪后，布局由左侧导航、右侧文档栏与内容区、底部状态栏组成。`App` 通过回调接收 `WorkInfo`，处理打开或新建文稿、关闭作品及应用级事件。
+[main.tsx](src/main.tsx) 先调用 `useThemeStore.initialize()` 读取本机配色，再把 `App` 挂到 `#root`。[App](src/app/App.tsx) 在没有作品时渲染 [Welcome](src/features/welcome/Welcome.tsx)。作品就绪后，布局由左侧导航、右侧文档栏与内容区、底部状态栏组成。`App` 通过回调接收 `WorkInfo`，处理打开或新建文稿、关闭作品及应用级事件。
 
 ### 桌面端
 
@@ -83,17 +83,17 @@ React / Zustand → src/ipc/client.ts → src/ipc/bindings.ts
 |---|---|---|---|
 | After | `manuscript` | 正文 | 文稿编辑器 |
 | Vague | `outline` | 大纲 | 文稿编辑器 |
-| Before | `entry` | 彩色设定分类 | 设定卡片、全文编辑浮窗 |
-| Before · 资料书架 | `material` | 按资料目录分组的书架 | 资料卷宗和全文阅读浮窗 |
+| Before | `entry` | 设定分类 | 设定卡片、全文编辑浮窗 |
+| Before · 资料档案 | `material` | 按资料目录分组的档案袋 | 档案袋和全文阅读浮窗 |
 | Forge | `board` | 指南、工作台 | 暂定面板 |
 | Preference | `preference` | 无内容目录 | 暂定面板 |
 
-Before 的「设定分类」和「资料书架」共用 [侧栏区块标题](src/features/workspace/sidebar-section-heading.tsx)，分别折叠。活动栏只有一个 Before 入口，选择资料书架时复用同一侧栏并切换至 `material` 区域。资料助手和创作助手各自保存会话。
+Before 的「设定分类」和「资料档案」共用 [侧栏区块标题](src/features/workspace/sidebar-section-heading.tsx)，分别折叠。活动栏只有一个 Before 入口，选择资料档案时复用同一侧栏并切换至 `material` 区域。资料助手和创作助手各自保存会话。
 
-- **设定。** [卡片列表](src/features/workspace/entry-library.tsx) 经 `file_list_entry_cards` 读取当前分类直属 Markdown 的名称和概述。名称用作字段值，直属文件夹名用作字段属性与颜色。根目录直存的设定会显示在「未分类」中。[卡片浮窗](src/features/workspace/entry-dialog.tsx) 经 `file_open` 和 `file_save` 查看、编辑全文，新卡由 `file_create_entry` 校验名称和概述后排他创建。[设定格式](crates/core/src/entry.rs) · [前端往返](src/features/workspace/entry-format.ts)
-- **资料。** [资料书架](src/features/workspace/material-shelf.tsx) 按资料目录直接下属的文件夹聚合，显示全部资料或选中分组。[卷宗列表](src/features/workspace/material-library.tsx) 使用作品相对路径定位文件，复用浮窗的 Markdown 阅读分支。
+- **设定。** [卡片列表](src/features/workspace/entry-library.tsx) 经 `file_list_entry_cards` 读取当前分类直属 Markdown 的名称和概述。名称用作字段值，直属文件夹名用作字段属性。缺少概述时仅在卡片上展示开头正文摘录，不参与校验和写回。根目录直存的设定会显示在「未分类」中。首次进入时如果根目录没有直属设定，`App` 优先选中第一个有内容的分类。[卡片浮窗](src/features/workspace/entry-dialog.tsx) 经 `file_open` 和 `file_save` 查看、编辑全文，新卡由 `file_create_entry` 校验名称和概述后排他创建。[设定格式](crates/core/src/entry.rs) · [前端往返](src/features/workspace/entry-format.ts)
+- **资料。** [资料档案](src/features/workspace/material-shelf.tsx) 按资料目录直接下属的文件夹聚合，显示全部资料或选中分组。[档案袋列表](src/features/workspace/material-library.tsx) 使用作品相对路径定位文件，复用浮窗的 Markdown 阅读分支。
 
-- **布局和标签。** [FolderNavigation](src/features/workspace/FolderNavigation.tsx) 渲染共享的 [ActivityRailView](src/features/tree/ActivityRail.tsx)，加上可折叠、可拖宽的导航栏。默认选中 After。活动栏仍可在导航栏收起时切换。导航栏搜索框当前是占位。活动栏底部的设置按钮打开[双栏设置页](src/features/settings/settings-dialog.tsx)，可管理多个模型服务商并预览配色。区域显示名与目录中文名放在 [zh-CN.ts](src/i18n/zh-CN.ts)。`Vague` 对应 `outline`，磁盘目录仍由作品清单决定。
+- **布局和标签。** [FolderNavigation](src/features/workspace/FolderNavigation.tsx) 渲染共享的 [ActivityRailView](src/features/tree/ActivityRail.tsx)，加上可折叠、可拖宽的导航栏。默认选中 After。活动栏仍可在导航栏收起时切换。分隔线聚焦后可用方向键调整宽度，双击恢复默认宽度。活动栏底部的设置按钮打开[双栏设置页](src/features/settings/settings-dialog.tsx)，可管理多个模型服务商并切换全局配色。[主题状态](src/features/settings/store.ts) 启动时读取 `settings_get_theme`，通过 `settings_set_theme` 将选择写入全局设置的 `uiTheme`。缺少该字段时沿用默认杏笺。六套配色由 [theme.css](src/ui/theme.css) 提供，切换时立即应用，串行保存，当前选择写入失败时回退至上次保存的配色。区域显示名与目录中文名放在 [zh-CN.ts](src/i18n/zh-CN.ts)。`Vague` 对应 `outline`，磁盘目录仍由作品清单决定。
 - **列表。** `useWorkFolders` → `listWorkFolders` → `file_list_folders` → `work_folders::list_folders`。存储层按 `Manifest.groups` 分组，并枚举大纲、正文和设定的磁盘子目录。[WritingFileTree](src/features/workspace/writing-file-tree.tsx) 就地展开文件夹，打开文稿时仍传完整作品相对路径。文件变化后用 `folderRevision` 更新列表。[文件命令](src-tauri/src/commands/file.rs) · [目录存储](crates/storage/src/work_folders.rs)
 - **切区。** `App.onSelectFolder` → `selectFolder` → `openTargetFile(null)`。编辑器必须通过保存和输入法检查并清除活动文稿，区域才会切换。`isWritingFolder` 将编辑器、编辑操作与应用级编辑快捷键限制在 After、Vague。当前区域内打开文稿由 `App.onOpenFile` 调 `openTargetFile(path)`。[区域状态](src/features/workspace/useWorkspaceFolder.ts) · [App](src/app/App.tsx)
 - **文件管理。** 一级目录和子目录都可排他新建 Markdown 文件或文件夹。删除通过 `file_preview_trash` 展示磁盘条目，再由 `file_trash_entry` 比对确认清单并走操作日志回收。若目标包含当前文稿，前端先保存并退出该文稿。兼容旧树的 `file_create_manuscript` 和层级操作仍走原有命令。[App](src/app/App.tsx) · [文件区存储](crates/storage/src/work_folders.rs)
@@ -138,8 +138,9 @@ Before 的「设定分类」和「资料书架」共用 [侧栏区块标题](src
 - **旧树代码仍编译并有测试。** [FileTree](src/features/tree/FileTree.tsx)、[树 store](src/features/tree/store.ts)、[PreferencePanel](src/features/preference/PreferencePanel.tsx) 和 [层级模板](src/features/preference/templates.ts) 保留早期层级交互。主应用现在挂载平铺导航。复用的是 `ActivityRailView` 和旧树模块中的宽度约定，旧 `ActivityRail` 的 store 接线仍服务 `FileTree`。找当前界面以 `App` 的挂载关系为准。
 - **旧 IPC 仍注册。** `tree_*`、`hierarchy_*`、`file_create_manuscript` 在注册表内。层级算法和数据格式兼容仍值得维护。当前的独立新建和浏览走 `file_create_draft`、`file_list_folders`。[注册表](src-tauri/src/lib.rs#L201) · [旧树命令](src-tauri/src/commands/tree.rs) · [层级存储](crates/storage/src/tree.rs)
 - **快照已用于保存和保护流程。** 当前注册表没有独立的快照浏览命令，主界面也没有历史浏览页。数据库预留表、类型、依赖声明和旧计划都要通过命令注册及组件挂载确认实际接入程度。
-- **Harness。** [助手右侧栏](src/features/agent/agent-sidebar.tsx) 从当前区域的历史列表进入对话，显示实时回复和工具状态。会话的列出、创建、读取和更新命令接收 `area`。[会话存储](crates/storage/src/agent/conversations.rs) 使用现有 `conversations.mode` 按区域区分记录，原有 `harness` 会话归 After。模型、推理强度和服务商绑定保存在 [0003 迁移](crates/storage/migrations/0003_harness_session_settings.sql) 添加的设置列。[工具循环](src/features/agent/harness.ts) 根据区域给模型提供角色说明，校验模型返回并调用现有工具。确认写入时核对基准哈希并创建快照。
-- **正文助手文件权限。** [文件工具](crates/storage/src/agent.rs) 可列出、读取当前作品的受管 Markdown，按清单将文件变更限制在正文区。`agent_propose_change` 暂存新建、修改或回收提议，`agent_apply_change` 核对作品会话、区域和批准方式后应用。新建排他写入，修改校验基准哈希并保留快照，回收需二次确认路径，经原稿快照和操作日志进入系统回收站。[Harness 命令](src-tauri/src/commands/agent.rs) · [快照与应用](crates/snapshot/src/agent_edit.rs)
+- **Harness。** [助手右侧栏](src/features/agent/agent-sidebar.tsx) 从当前区域的历史列表进入对话，显示实时回复和工具状态。会话的列出、创建、读取和更新命令接收 `area`。[会话存储](crates/storage/src/agent/conversations.rs) 使用现有 `conversations.mode` 按区域区分记录，原有 `harness` 会话归 After。模型、推理强度和服务商绑定保存在 [0003 迁移](crates/storage/migrations/0003_harness_session_settings.sql) 添加的设置列。[工具循环](src/features/agent/harness.ts) 根据区域给模型提供角色说明，校验模型返回并调用现有工具。默认严格模式逐条询问，自动模式由[独立模型请求](src/features/agent/review.ts)逐项核对目标与安全性，未通过时交给用户单次决定，完全模式免审批。改稿时均核对基准哈希并创建快照。
+- **对话输入。** [模型与推理强度](src/features/agent/composer-options.tsx) 在新对话中按服务商分组，已有会话只列出绑定服务商的模型。[权限选择器](src/features/agent/permission-select.tsx) 的选择仅对本轮有效。自动审批遇到请求失败或无效响应也交给用户，允许一次后继续逐项审批。
+- **正文助手文件权限。** [文件工具](crates/storage/src/agent.rs) 可列出、读取当前作品的受管 Markdown，按清单将文件变更限制在正文区。`agent_propose_change` 暂存新建、修改或回收提议，`agent_apply_change` 核对作品会话、区域和批准方式后应用。新建排他写入，修改校验基准哈希并保留快照，回收校验指定路径，严格模式需用户二次确认，经原稿快照和操作日志进入系统回收站。[Harness 命令](src-tauri/src/commands/agent.rs) · [快照与应用](crates/snapshot/src/agent_edit.rs)
 - **设定引用。** `agent_read_file` 读取正文或大纲时，从 frontmatter 的 `pov`、`characters`、`places` 双链生成 `entry_refs`，每条包含原字段、目标和候选路径。索引仅搜索设定区。短名有歧义时，人物和视角优先匹配「人物」目录，地点优先匹配「地点」目录。助手可再调用 `read_file` 读取唯一候选，剩余歧义交由用户确认。[提取字段](crates/core/src/entry.rs) · [解析入口](crates/storage/src/agent.rs)
 - **模型配置。** [设置界面](src/features/settings/model-settings.tsx) 通过 `agent_get_settings` 读取配置列表，通过 `agent_save_settings` 按服务商 ID 保存配置。`agent_save_key` 将页面临时录入的密钥写入 Windows 凭据管理器。`agent_discover_models` 使用该服务商的 `/models`，`agent_test_connection` 发出独立测试请求，`agent_complete` 通过 IPC 通道交付 Chat Completions 文本增量。[Harness 命令](src-tauri/src/commands/agent.rs) · [模型代理](crates/llm-proxy/src/lib.rs)
 - **工作面板基础。** [WorkspacePanel](src/features/workspace/WorkspacePanel.tsx) 有独立组件测试，现行 Forge 和 Preference 由 [App](src/app/App.tsx) 渲染占位面板。[面板切换保护](src/features/workspace/panel-switch.ts) 供旧文件树的 store 使用，现行工作区走 `FolderNavigation` 和 `useWorkspaceFolder`。
@@ -150,7 +151,8 @@ Before 的「设定分类」和「资料书架」共用 [侧栏区块标题](src
 |---|---|---|
 | 活动栏图标、区域与侧栏 | [FolderNavigation](src/features/workspace/FolderNavigation.tsx)、[ActivityRail](src/features/tree/ActivityRail.tsx) | [App](src/app/App.tsx)、[区域切换](src/features/workspace/useWorkspaceFolder.ts)、[主题](src/ui/theme.css) |
 | 欢迎页、导入或最近作品 | [Welcome](src/features/welcome/Welcome.tsx) | [work 命令](src-tauri/src/commands/work.rs)、[作品接入](crates/storage/src/work_access.rs)、[最近作品](crates/storage/src/recent.rs) |
-| Before 分类、设定卡、资料卷宗 | [工作区导航](src/features/workspace/FolderNavigation.tsx)、[卡片](src/features/workspace/entry-library.tsx)、[卷宗](src/features/workspace/material-library.tsx) | [浮窗](src/features/workspace/entry-dialog.tsx)、[设定存储](crates/storage/src/work_folders.rs)、[工作区测试](src/app/App.test.tsx) |
+| Before 分类、设定卡、资料档案袋 | [工作区导航](src/features/workspace/FolderNavigation.tsx)、[卡片](src/features/workspace/entry-library.tsx)、[档案袋](src/features/workspace/material-library.tsx) | [浮窗](src/features/workspace/entry-dialog.tsx)、[设定存储](crates/storage/src/work_folders.rs)、[工作区测试](src/app/App.test.tsx) |
+| 配色、启动恢复与保存失败 | [设置页](src/features/settings/settings-dialog.tsx)、[主题状态](src/features/settings/store.ts) | [设置命令](src-tauri/src/commands/system.rs)、[本机存储](crates/storage/src/recent.rs)、[界面回归](src/app/App.test.tsx) |
 | 助手读取范围、设定引用及确认 | [工具循环](src/features/agent/harness.ts)、[Agent 命令](src-tauri/src/commands/agent.rs) | [存储工具](crates/storage/src/agent.rs)、[工具测试](src/features/agent/harness.test.ts) |
 | 新建独立文稿、展示旧稿 | [App](src/app/App.tsx)、[目录浏览](src/features/workspace/FolderNavigation.tsx) | [work_folders.rs](crates/storage/src/work_folders.rs)、[新旧作品测试](crates/storage/tests/flat_work_folders.rs) |
 | 编辑／源码、IME、查找、排版 | [EditorPane](src/features/editor/EditorPane.tsx)、[编辑状态](src/features/editor/store.ts) | [富文本](src/features/editor/EditEditor.tsx)、[源码](src/features/editor/SourceEditor.tsx)、[往返测试](src/features/editor/roundtrip.test.ts) |
@@ -210,6 +212,6 @@ cargo test -p zembla-storage --test flat_work_folders
 
 - 用户稿件优先。跨文件、跨区域、退出作品和关窗都要检查编辑器缓冲、IME、保存结果及保存期间的新输入。涉及外部改名时核对活动路径、内容状态和目录归属。
 - 前端经现有 IPC 客户端进入 Rust，文件系统操作沿 `WorkPath`、`WorkRoot` 和原子写入链。目录归属查清单映射，兼容存量正文的字节、路径和双链。
-- 用户文件删除走系统回收站并需确认。Agent 变更既有正文或大纲时须先校验基准哈希并创建写前快照，批准后执行。密钥和书稿正文遵守本地项目规则的存储及日志边界。
+- 用户文件删除走系统回收站。手动操作需用户确认，助手回收遵从本轮权限。Agent 变更既有正文或大纲时须先校验基准哈希并创建写前快照。密钥和书稿正文遵守本地项目规则的存储及日志边界。
 - 界面文案走 [zh-CN.ts](src/i18n/zh-CN.ts)，同一区域同时检查活动栏、导航栏和文档栏。工作区局部需求沿用 [主题](src/ui/theme.css) 和现有组件样式。
 - `docs/` 与根目录的 [AGENTS.md](AGENTS.md) 默认由 [gitignore](.gitignore) 忽略，已跟踪的历史文件除外。新检出可能缺少本地规格。以当前代码确认已接入行为，以本地规则和规格确认业务约束。将本指南作为阅读索引，常量、接口和测试断言仍回到对应源码核对。
