@@ -1,6 +1,47 @@
-﻿//! 系统类命令：连通性检查、日志写入。
+//! 系统类命令：连通性检查、日志写入。
 
-use crate::error::AppError;
+use crate::{
+    error::{AppError, ErrorCode},
+    state::WorkServices,
+};
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_get_theme(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<Option<String>, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    tauri::async_runtime::spawn_blocking(move || store.theme())
+        .await
+        .map_err(|err| {
+            AppError::new(ErrorCode::Internal, "无法读取配色。").with_detail(err.to_string())
+        })?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_set_theme(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    theme: String,
+) -> Result<(), AppError> {
+    if !matches!(
+        theme.as_str(),
+        "apricot" | "bamboo" | "glacier" | "ember" | "lagoon" | "iris"
+    ) {
+        return Err(AppError::new(ErrorCode::Parse, "未知的配色方案。"));
+    }
+    let store = super::work::settings(&app, &services)?;
+    tauri::async_runtime::spawn_blocking(move || store.set_theme(&theme))
+        .await
+        .map_err(|err| {
+            AppError::new(ErrorCode::Internal, "无法保存配色。").with_detail(err.to_string())
+        })?
+        .map_err(Into::into)
+}
 
 /// 连通性检查，用于验证前后端 IPC 通路。
 ///

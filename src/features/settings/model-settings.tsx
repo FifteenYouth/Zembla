@@ -1,4 +1,4 @@
-import { Download, Plus, Server, X } from "lucide-react";
+import { CheckCircle2, Download, KeyRound, Plus, Server, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -16,11 +16,13 @@ import { agentSettingsChanged, providerModels } from "../agent/store";
 const t = zhCN.settings;
 const tabs = { provider: t.providerTab, models: t.modelsTab, advanced: t.advancedTab };
 const control =
-  "h-9 w-full min-w-0 rounded-sm border border-line bg-bg px-2.5 text-[13px] text-ink disabled:opacity-60";
-const label = "grid min-w-0 gap-1.5 text-[12px] text-ink-soft";
+  "h-9 w-full min-w-0 rounded-sm border border-line bg-panel/50 px-3 text-[13px] text-ink transition-colors hover:border-ink-faint/60 focus:border-accent focus:bg-bg aria-invalid:border-danger disabled:opacity-60";
+const pane = "min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-1 pt-5 pb-4";
+const label = "grid min-w-0 gap-2 text-[12px] font-medium text-ink-soft";
 const button =
   "inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line px-3 text-[12px] hover:bg-bg-muted disabled:opacity-50";
-const primary = "h-9 rounded-sm bg-accent px-3 text-[12px] text-white disabled:opacity-50";
+const primary =
+  "h-9 rounded-sm bg-accent px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50";
 type Tab = keyof typeof tabs;
 type Advanced = AgentSettings["advanced"];
 const advancedValues = (value: Advanced) => ({
@@ -33,6 +35,8 @@ export function ModelSettings({ groupId }: { groupId: string }) {
   const [profiles, setProfiles] = useState<{ id: string; status: AgentSettingsStatus | null }[]>(
     [],
   );
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
 
@@ -41,17 +45,20 @@ export function ModelSettings({ groupId }: { groupId: string }) {
     void getAgentSettings().then(
       (saved) => {
         if (!current) return;
+        setLoading(false);
         setProfiles(saved.map((status) => ({ id: status.settings.id, status })));
         setSelected(saved[0]?.settings.id ?? "");
       },
       (err: unknown) => {
-        if (current) setError(err instanceof Error ? err.message : t.loadModelFailed);
+        if (!current) return;
+        setLoading(false);
+        setError(err instanceof Error ? err.message : t.loadModelFailed);
       },
     );
     return () => {
       current = false;
     };
-  }, []);
+  }, [attempt]);
 
   function addProvider() {
     const id = crypto.randomUUID();
@@ -59,22 +66,70 @@ export function ModelSettings({ groupId }: { groupId: string }) {
     setSelected(id);
   }
 
+  if (loading)
+    return (
+      <p role="status" className="text-ink-soft">
+        {t.loading}
+      </p>
+    );
+  if (!profiles.length) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 rounded-lg border border-line bg-panel/40">
+        {error ? (
+          <>
+            <p role="alert" className="selectable max-h-40 overflow-auto wrap-anywhere text-danger">
+              {error}
+            </p>
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                setError("");
+                setLoading(true);
+                setAttempt((value) => value + 1);
+              }}
+            >
+              {zhCN.workFolders.retry}
+            </button>
+          </>
+        ) : (
+          <>
+            <Server size={28} strokeWidth={1.2} className="text-accent" aria-hidden="true" />
+            <h4 className="font-serif text-[19px]">{t.addProvider}</h4>
+            <p className="text-ink-soft">{t.emptyProviders}</p>
+            <button
+              type="button"
+              className={`${primary} inline-flex items-center gap-1.5`}
+              onClick={addProvider}
+            >
+              <Plus size={15} aria-hidden="true" />
+              {t.addProvider}
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="grid min-w-0 gap-5 sm:grid-cols-[144px_minmax(0,1fr)]">
-      <nav aria-label={t.providers} className="space-y-2">
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[166px_minmax(0,1fr)] gap-6">
+      <nav
+        aria-label={t.providers}
+        className="flex min-h-0 flex-col gap-2 rounded-lg border border-line bg-panel/60 p-2"
+      >
         <div className="flex items-center justify-between gap-2 px-1">
-          <h4 className="text-[12px] font-semibold text-ink-soft">{t.providers}</h4>
+          <h4 className="pl-1 font-serif text-[14px] font-semibold text-ink">{t.providers}</h4>
           <button
             type="button"
             onClick={addProvider}
             aria-label={t.addProvider}
             title={t.addProvider}
-            className="grid size-8 place-items-center rounded-sm border border-line bg-bg text-accent hover:bg-accent-soft"
+            className="grid size-7 place-items-center rounded-sm text-accent hover:bg-accent-soft"
           >
             <Plus aria-hidden="true" size={16} />
           </button>
         </div>
-        <ul className="max-h-72 space-y-1 overflow-auto">
+        <ul className="min-h-0 space-y-1 overflow-auto">
           {profiles.map(({ id, status }) => (
             <li key={id}>
               <button
@@ -82,24 +137,38 @@ export function ModelSettings({ groupId }: { groupId: string }) {
                 aria-current={id === selected ? "page" : undefined}
                 aria-controls={`${groupId}-${id}`}
                 onClick={() => setSelected(id)}
+                aria-label={status?.settings.name ?? t.newProvider}
                 title={status?.settings.name ?? t.newProvider}
-                className="flex w-full items-center gap-2 rounded-sm px-2.5 py-2 text-left text-[12px] text-ink hover:bg-bg-muted aria-[current=page]:bg-accent-soft aria-[current=page]:font-medium aria-[current=page]:text-accent"
+                className="flex w-full items-center gap-2 rounded-md border border-transparent px-2.5 py-3 text-left text-[13px] hover:bg-row-hover aria-[current=page]:border-line aria-[current=page]:bg-bg aria-[current=page]:text-accent aria-[current=page]:shadow-xs"
               >
-                <Server size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
-                <span className="truncate">{status?.settings.name ?? t.newProvider}</span>
+                <Server size={15} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">
+                    {status?.settings.name ?? t.newProvider}
+                  </span>
+                  {status && (
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 block truncate text-[11px] text-ink-soft"
+                    >
+                      {status.settings.model}
+                    </span>
+                  )}
+                </span>
               </button>
             </li>
           ))}
         </ul>
       </nav>
-      <div className="min-w-0">
-        {error && (
-          <p role="alert" className="text-[12px] text-danger">
-            {error}
-          </p>
-        )}
+      <div className="flex min-h-0 min-w-0 flex-col">
         {profiles.map(({ id, status }) => (
-          <div key={id} id={`${groupId}-${id}`} data-provider-panel hidden={selected !== id}>
+          <div
+            key={id}
+            id={`${groupId}-${id}`}
+            className="min-h-0 flex-1"
+            data-provider-panel
+            hidden={selected !== id}
+          >
             <ProviderSettings
               groupId={`${groupId}-${id}`}
               profileId={id}
@@ -153,6 +222,7 @@ function ProviderSettings({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [connection, setConnection] = useState<{ ok: boolean; text: string } | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const endpointInput = useRef<HTMLInputElement>(null);
   const baseUrl = draft.base_url.trim();
@@ -181,6 +251,11 @@ function ProviderSettings({
       [draft.model, ...draft.extra_models, ...providerModels[draft.provider]].filter(Boolean),
     ),
   ];
+  const footerStatus = changed
+    ? t.unsaved
+    : status?.key_required && !status.has_key
+      ? t.credentialMissing
+      : `${t.modelName} · ${draft.model}`;
   const matches = catalog?.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase()));
 
   useEffect(() => {
@@ -195,6 +270,11 @@ function ProviderSettings({
       dialog?.removeEventListener("close", clearField);
     };
   }, []);
+
+  useEffect(() => {
+    if (error === t.providerNameRequired) nameInput.current?.focus();
+    if (error === t.invalidEndpoint) endpointInput.current?.focus();
+  }, [error]);
 
   async function act(
     kind: NonNullable<typeof working>,
@@ -249,7 +329,7 @@ function ProviderSettings({
       setError(t.providerNameRequired);
       return;
     }
-    if (!endpoint.trim()) {
+    if (!endpoint.trim() || !endpointInput.current?.validity.valid) {
       setTab("provider");
       setError(t.invalidEndpoint);
       return;
@@ -293,7 +373,7 @@ function ProviderSettings({
   }
 
   function discover() {
-    if (!endpoint.trim()) {
+    if (!endpoint.trim() || !endpointInput.current?.validity.valid) {
       setTab("provider");
       setError(t.invalidEndpoint);
       return;
@@ -311,6 +391,7 @@ function ProviderSettings({
       setError(t.modelLimit);
       return;
     }
+    setNotice("");
     setDraft({ ...draft, model: draft.model || id, extra_models: [...draft.extra_models, id] });
     setManualModel("");
     setError("");
@@ -330,8 +411,17 @@ function ProviderSettings({
   }
 
   return (
-    <div className="space-y-5">
-      <nav aria-label={t.modelTabs} className="flex flex-wrap gap-1 border-b border-line">
+    <div
+      className="flex h-full min-h-0 flex-col"
+      onChange={() => {
+        setNotice("");
+        setError("");
+      }}
+    >
+      <nav
+        aria-label={t.modelTabs}
+        className="mx-1 grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-bg-subtle p-1"
+      >
         {(Object.keys(tabs) as Tab[]).map((name) => (
           <button
             type="button"
@@ -339,19 +429,22 @@ function ProviderSettings({
             aria-controls={`${groupId}-${name}`}
             aria-current={name === tab ? "page" : undefined}
             onClick={() => setTab(name)}
-            className="border-b-2 border-transparent px-3 py-2 text-[13px] text-ink-soft hover:text-ink aria-[current=page]:border-accent aria-[current=page]:font-medium aria-[current=page]:text-accent"
+            className="rounded-md py-1.5 text-[13px] text-ink-soft hover:text-ink aria-[current=page]:bg-bg aria-[current=page]:font-semibold aria-[current=page]:text-accent aria-[current=page]:shadow-sm"
           >
             {tabs[name]}
           </button>
         ))}
       </nav>
 
-      <div id={`${groupId}-provider`} hidden={tab !== "provider"} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
+      <div id={`${groupId}-provider`} hidden={tab !== "provider"} className={pane}>
+        <div className="grid items-start gap-4 sm:grid-cols-2">
           <label className={label}>
             {t.providerName}
             <input
               className={control}
+              ref={nameInput}
+              autoFocus={!initial}
+              aria-invalid={error === t.providerNameRequired}
               value={draft.name}
               disabled={!!working}
               maxLength={64}
@@ -388,21 +481,25 @@ function ProviderSettings({
           {t.endpoint}
           <input
             ref={endpointInput}
+            aria-invalid={error === t.invalidEndpoint}
             name="endpoint"
             type="url"
             required
             readOnly={draft.provider !== "compatible"}
             disabled={!!working}
-            className={control}
+            className={`${control} read-only:bg-bg-subtle read-only:text-ink-soft`}
             value={endpoint}
             placeholder="https://gateway.example/v1"
             onChange={(event) => changeEndpoint({ ...draft, base_url: event.currentTarget.value })}
           />
         </label>
-        <div className="space-y-2 rounded-md border border-line bg-bg-subtle p-3">
+        <div className="space-y-2.5 border-t border-line pt-4">
           <div className="flex flex-wrap items-end gap-2">
             <label className={`${label} flex-1`}>
-              {t.credentialLabel}
+              <span className="flex items-center gap-1.5">
+                <KeyRound size={13} aria-hidden="true" />
+                {t.credentialLabel}
+              </span>
               <input
                 ref={keyInput}
                 type="password"
@@ -422,12 +519,16 @@ function ProviderSettings({
               />
             </label>
             <button type="button" disabled={!!working} onClick={saveKey} className={button}>
-              {t.saveKey}
+              {working === "key" ? t.saving : t.saveKey}
             </button>
           </div>
-          <p aria-label={t.credentialStatus} className="text-[12px] text-ink-soft">
+          <p
+            aria-label={t.credentialStatus}
+            className="flex items-center gap-1.5 text-[12px] text-ink-soft"
+          >
+            {hasKey && <CheckCircle2 size={14} className="text-ok" aria-hidden="true" />}
             {hasKey
-              ? `•••••••• · ${t.credentialSet}`
+              ? t.credentialSet
               : sameEndpoint && !status.key_required
                 ? t.credentialOptional
                 : t.credentialMissing}
@@ -435,7 +536,7 @@ function ProviderSettings({
         </div>
       </div>
 
-      <div id={`${groupId}-models`} hidden={tab !== "models"} className="space-y-4">
+      <div id={`${groupId}-models`} hidden={tab !== "models"} className={pane}>
         <label className={label}>
           {t.modelName}
           <select
@@ -512,8 +613,13 @@ function ProviderSettings({
             </ul>
           </div>
         )}
-        <div className="space-y-2.5 rounded-md border border-line bg-bg-subtle p-3">
-          <button type="button" className={button} disabled={!!working} onClick={discover}>
+        <div className="space-y-2.5 border-t border-line pt-4">
+          <button
+            type="button"
+            className={`${button} w-full bg-bg-subtle`}
+            disabled={!!working}
+            onClick={discover}
+          >
             <Download aria-hidden="true" size={14} />
             {working === "discover" ? t.discovering : t.discoverModels}
           </button>
@@ -562,8 +668,8 @@ function ProviderSettings({
         </div>
       </div>
 
-      <div id={`${groupId}-advanced`} hidden={tab !== "advanced"} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
+      <div id={`${groupId}-advanced`} hidden={tab !== "advanced"} className={pane}>
+        <div className="grid items-start gap-4 sm:grid-cols-2">
           <label className={label}>
             {t.temperature}
             <input
@@ -621,46 +727,56 @@ function ProviderSettings({
         </button>
       </div>
 
-      <div className="space-y-3 border-t border-line pt-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!!working || !changed}
-            className={primary}
-            onClick={saveConfiguration}
-          >
-            {t.saveModel}
-          </button>
-          <button
-            type="button"
-            disabled={!!working || changed || !status || (status.key_required && !status.has_key)}
-            className={button}
-            onClick={testConnection}
-          >
-            {t.testConnection}
-          </button>
-        </div>
+      <div className="mx-1 shrink-0 space-y-2 border-t border-line pt-4">
         {notice && (
           <p role="status" className="text-[12px] text-ok">
             {notice}
           </p>
         )}
         {error && (
-          <p role="alert" className="text-[12px] text-danger">
+          <p
+            role="alert"
+            className="selectable max-h-16 overflow-auto text-[12px] wrap-anywhere text-danger"
+          >
             {error}
           </p>
         )}
-        <div className="space-y-1.5">
-          <h4 className="text-[12px] font-medium text-ink-soft">{t.connectionOutput}</h4>
+        {!changed && (working === "test" || connection) && (
           <pre
             role="status"
             aria-label={t.connectionOutput}
-            className={`min-h-16 max-h-40 overflow-auto rounded-sm border border-line bg-bg-subtle p-3 text-[12px] wrap-break-word whitespace-pre-wrap ${!changed && connection?.ok === false ? "text-danger" : "text-ink-soft"}`}
+            className={`selectable max-h-24 overflow-auto rounded-sm bg-bg-subtle px-3 py-2 text-[12px] wrap-anywhere whitespace-pre-wrap ${connection?.ok === false ? "text-danger" : "text-ink-soft"}`}
           >
-            {working === "test"
-              ? t.connectionBusy
-              : (!changed && connection?.text) || t.connectionIdle}
+            {working === "test" ? t.connectionBusy : connection?.text}
           </pre>
+        )}
+        <div className="flex items-center gap-2">
+          <span title={footerStatus} className="min-w-0 flex-1 truncate text-[12px] text-ink-soft">
+            {footerStatus}
+          </span>
+          <button
+            type="button"
+            title={
+              changed
+                ? t.saveBeforeTest
+                : status?.key_required && !status.has_key
+                  ? t.keyBeforeTest
+                  : t.connectionIdle
+            }
+            disabled={!!working || changed || !status || (status.key_required && !status.has_key)}
+            className={button}
+            onClick={testConnection}
+          >
+            {working === "test" ? t.testing : t.testConnection}
+          </button>
+          <button
+            type="button"
+            disabled={!!working || !changed}
+            className={primary}
+            onClick={saveConfiguration}
+          >
+            {working === "save" ? t.saving : t.saveModel}
+          </button>
         </div>
       </div>
     </div>

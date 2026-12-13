@@ -7,28 +7,22 @@
  * 用 CSS-first 的 @theme，不建 tailwind.config.js。
  */
 @theme {
-  /* 背景 */
-  --color-bg: #faf9f6;
-  --color-bg-subtle: #f3f1ec;
-  --color-bg-muted: #e9e6df;
-
-  /* 分隔线与文字 */
-  --color-line: #e4e0d8;
-  --color-ink: #2c2a26;
-  --color-ink-soft: #6b655c;
-  --color-ink-faint: #9c958a;
-
-  /* 强调色 */
-  --color-accent: #9c4a2b;
-  --color-accent-soft: #f6ece6;
-  --color-danger: #9c3b3b;
-  --color-ok: #3f6b52;
-
-  /* 侧边栏（活动栏 + 导航栏），见 07 第 3 节 */
-  --color-rail: #ede9e2;
-  --color-rail-line: #e0dbd3;
-  --color-panel: #f5f2ed;
-  --color-row-hover: #ebe7e0;
+  /* 注册语义颜色，具体值随根节点和配色缩略图切换。 */
+  --color-bg: #fcf9f3;
+  --color-bg-subtle: #f6f0e6;
+  --color-bg-muted: #ede4d7;
+  --color-line: #e4d9ca;
+  --color-ink: #33291f;
+  --color-ink-soft: #756150;
+  --color-ink-faint: #937d68;
+  --color-accent: #994423;
+  --color-accent-soft: #f5e6d7;
+  --color-danger: #9e3933;
+  --color-ok: #416c50;
+  --color-rail: #efe6d8;
+  --color-rail-line: #e3d5bf;
+  --color-panel: #f7f1e8;
+  --color-row-hover: #f0e6d9;
 
   /* 圆角与阴影 */
   --radius-sm: 6px;
@@ -56,10 +50,135 @@
     "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-serif: Georgia, "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", serif;
   /* TODO(待确认): 是否在阶段 11 打包霞鹜文楷常用 3500 字子集到 src-tauri/resources/fonts/ */
-  --font-fallback-serif: "LXGW WenKai", "Songti SC", "STSong", "Noto Serif SC", "SimSun", Georgia, serif;
-  --font-body-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Source Han Serif CN", var(--font-fallback-serif);
+  --font-fallback-serif:
+    "LXGW WenKai", "Songti SC", "STSong", "Noto Serif SC", "SimSun", Georgia, serif;
+  --font-body-serif:
+    "Source Han Serif SC", "Noto Serif CJK SC", "Source Han Serif CN", var(--font-fallback-serif);
   --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, monospace;
   --font-mark: "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
+}
+
+[data-theme="apricot"] {
+  color-scheme: light;
+  --color-bg: #fcf9f3;
+  --color-bg-subtle: #f6f0e6;
+  --color-bg-muted: #ede4d7;
+  --color-line: #e4d9ca;
+  --color-ink: #33291f;
+  --color-ink-soft: #756150;
+  --color-ink-faint: #937d68;
+  --color-accent: #994423;
+  --color-accent-soft: #f5e6d7;
+  --color-danger: #9e3933;
+  --color-ok: #416c50;
+  --color-rail: #efe6d8;
+  --color-rail-line: #e3d5bf;
+  --color-panel: #f7f1e8;
+  --color-row-hover: #f0e6d9;
+}
+
+[data-theme="bamboo"] {
+  color-scheme: light;
+  --color-bg: #f7faf4;
+  --color-bg-subtle: #eff4e9;
+  --color-bg-muted: #e4ebdf;
+  --color-line: #d7e2d2;
+  --color-ink: #20362a;
+  --color-ink-soft: #536857;
+  --color-ink-faint: #758571;
+  --color-accent: #306443;
+  --color-accent-soft: #deecdf;
+  --color-danger: #a43e3d;
+  --color-ok: #376646;
+  --color-rail: #e1ebdf;
+  --color-rail-line: #d3e1d0;
+  --color-panel: #eff4eb;
+  --color-row-hover: #e5eee1;
+}
+
+[data-theme="glacier"] {
+  color-scheme: light;
+  --color-bg: #f7f9fc;
+  --color-bg-subtle: #eef3f9;
+  --color-bg-muted: #e4ebf3;
+  --color-line: #d6dfeb;
+  --color-ink: #222f45;
+  --color-ink-soft: #50637b;
+  --color-ink-faint: #718297;
+  --color-accent: #385e92;
+  --color-accent-soft: #e2ebf8;
+  --color-danger: #a33949;
+  --color-ok: #296952;
+  --color-rail: #e1eaf4;
+  --color-rail-line: #d0dce9;
+  --color-panel: #eff3f9;
+  --color-row-hover: #e5ebf4;
+}
+
+[data-theme="ember"] {
+  color-scheme: dark;
+  --color-bg: #292421;
+  --color-bg-subtle: #312b27;
+  --color-bg-muted: #423730;
+  --color-line: #50423a;
+  --color-ink: #f2e6d2;
+  --color-ink-soft: #c8b59f;
+  --color-ink-faint: #a79280;
+  --color-accent: #f2b478;
+  --color-accent-soft: #4b3629;
+  --color-danger: #ff9a91;
+  --color-ok: #a5ca94;
+  --color-rail: #1e1a18;
+  --color-rail-line: #41352f;
+  --color-panel: #241f1d;
+  --color-row-hover: #382f2b;
+}
+
+[data-theme="lagoon"] {
+  color-scheme: dark;
+  --color-bg: #162727;
+  --color-bg-subtle: #1d3231;
+  --color-bg-muted: #29413e;
+  --color-line: #344f4b;
+  --color-ink: #d9ece4;
+  --color-ink-soft: #a5c3b8;
+  --color-ink-faint: #86a49b;
+  --color-accent: #82d4b8;
+  --color-accent-soft: #26473f;
+  --color-danger: #fba894;
+  --color-ok: #9ed8a3;
+  --color-rail: #0f1c1e;
+  --color-rail-line: #2a413f;
+  --color-panel: #122222;
+  --color-row-hover: #233b39;
+}
+
+[data-theme="iris"] {
+  color-scheme: dark;
+  --color-bg: #1d2031;
+  --color-bg-subtle: #24283b;
+  --color-bg-muted: #30354b;
+  --color-line: #3a4059;
+  --color-ink: #e8e7f6;
+  --color-ink-soft: #b6bdd6;
+  --color-ink-faint: #939bb8;
+  --color-accent: #b6baff;
+  --color-accent-soft: #343959;
+  --color-danger: #f7a4b4;
+  --color-ok: #96d6be;
+  --color-rail: #141723;
+  --color-rail-line: #30354a;
+  --color-panel: #191c2b;
+  --color-row-hover: #2b3046;
+}
+
+:root:is([data-theme="ember"], [data-theme="lagoon"], [data-theme="iris"]) {
+  --color-white: var(--color-rail);
+  --shadow-pop: 0 12px 36px rgb(0 0 0 / 35%);
+}
+
+:root:is([data-theme="ember"], [data-theme="lagoon"], [data-theme="iris"]) dialog::backdrop {
+  background: rgb(0 0 0 / 52%);
 }
 
 @layer base {
@@ -107,6 +226,50 @@
     user-select: text;
   }
 
+  button:enabled,
+  select:enabled,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
+
+  :where(input, textarea, select):not(:disabled) {
+    accent-color: var(--color-accent);
+    caret-color: var(--color-accent);
+  }
+
+  :where(input, textarea)::placeholder {
+    color: var(--color-ink-soft);
+  }
+
+  :where([role="alert"], [role="status"]) {
+    overflow-wrap: anywhere;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open],
+    [role="menu"] {
+      animation: zembla-popup 120ms ease-out;
+    }
+  }
+
+  @keyframes zembla-popup {
+    from {
+      opacity: 0;
+      translate: 0 4px;
+    }
+  }
+
   /* 组合输入期间候选词下划线不被装饰盖住，见 05 第 3 节 */
   .ProseMirror .cm-composition,
   .cm-editor .cm-composition {
@@ -130,7 +293,7 @@
   }
 
   .zembla-prose .ProseMirror ::selection {
-    background: rgba(196, 120, 74, 0.18);
+    background: color-mix(in srgb, var(--color-accent) 21%, transparent);
   }
 
   .zembla-prose .ProseMirror h1 {
@@ -313,12 +476,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #ddd6c8;
+    background: color-mix(in srgb, var(--color-ink-soft) 26%, transparent);
     border-radius: 5px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #cdc4b3;
+    background: color-mix(in srgb, var(--color-ink-soft) 48%, transparent);
   }
 
   /* 焦点环，见 07 第 5 节 */
@@ -339,12 +502,12 @@
 
   /* 编辑模式查找高亮（T3.4） */
   .zembla-prose .zembla-search-match {
-    background: rgba(196, 120, 74, 0.2);
+    background: color-mix(in srgb, var(--color-accent) 22%, transparent);
     border-radius: 2px;
   }
 
   .zembla-prose .zembla-search-match-active {
-    background: rgba(156, 74, 43, 0.38);
+    background: color-mix(in srgb, var(--color-accent) 40%, transparent);
     color: var(--color-ink);
     border-radius: 2px;
   }
@@ -397,11 +560,11 @@
   }
 
   .cm-editor .cm-searchMatch {
-    background-color: rgba(196, 120, 74, 0.2);
+    background-color: color-mix(in srgb, var(--color-accent) 22%, transparent);
     border-radius: 2px;
   }
 
   .cm-editor .cm-searchMatch.cm-searchMatch-selected {
-    background-color: rgba(156, 74, 43, 0.38);
+    background-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
   }
 }

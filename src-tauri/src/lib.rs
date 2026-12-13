@@ -205,6 +205,8 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             commands::system::ping,
+            commands::system::settings_get_theme,
+            commands::system::settings_set_theme,
             commands::agent::agent_get_settings,
             commands::agent::agent_save_settings,
             commands::agent::agent_save_key,

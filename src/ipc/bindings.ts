@@ -12,6 +12,8 @@ export const commands = {
 	 *  与 Rust 侧一致。
 	 */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
+	settingsGetTheme: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("settings_get_theme", undefined, options),
+	settingsSetTheme: (theme: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_theme", { theme }, options),
 	agentGetSettings: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize[]>("agent_get_settings", undefined, options),
 	agentSaveSettings: (input: AgentSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize>("agent_save_settings", { input }, options),
 	agentSaveKey: (profileId: string, provider: AgentProvider, baseUrl: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentCredentialStatus>("agent_save_key", { profileId, provider, baseUrl, key }, options),

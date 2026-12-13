@@ -59,6 +59,27 @@ impl SettingsStore {
         write_settings(&self.path, &settings)
     }
 
+    pub fn theme(&self) -> Result<Option<String>> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        Ok(read_settings(&self.path)?
+            .get("uiTheme")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    pub fn set_theme(&self, theme: &str) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        settings.insert("uiTheme".into(), Value::String(theme.into()));
+        write_settings(&self.path, &settings)
+    }
+
     pub fn harness_config(&self) -> Result<Option<Value>> {
         let _guard = self
             .guard
@@ -145,6 +166,26 @@ mod tests {
             extra: Map::new(),
         }
     }
+    #[test]
+    fn theme_survives_reopen_and_preserves_profiles_and_recent_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let settings = SettingsStore::new(&path);
+        settings.record_opened(entry(1)).unwrap();
+        settings
+            .update_harness_config::<Error>(|_| Ok(json!({"profiles": []})))
+            .unwrap();
+        assert_eq!(settings.theme().unwrap(), None);
+        settings.set_theme("iris").unwrap();
+        let reopened = SettingsStore::new(path);
+        assert_eq!(reopened.theme().unwrap().as_deref(), Some("iris"));
+        assert_eq!(reopened.recent_works().unwrap(), vec![entry(1)]);
+        assert_eq!(
+            reopened.harness_config().unwrap(),
+            Some(json!({"profiles": []}))
+        );
+    }
+
     #[test]
     fn preserves_other_settings_and_keeps_recent_order() {
         let tmp = tempfile::tempdir().unwrap();

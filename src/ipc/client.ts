@@ -84,6 +84,11 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const themeSchema = z.enum(["apricot", "bamboo", "glacier", "ember", "lagoon", "iris"]);
+export type ThemeId = z.infer<typeof themeSchema>;
+export const getTheme = async () => themeSchema.catch("apricot").parse(await call(() => commands.settingsGetTheme()));
+export const setTheme = (theme: ThemeId) => call(() => commands.settingsSetTheme(themeSchema.parse(theme)));
+
 export const ping = (name: string) => call(() => commands.ping(name));
 export const openWork = (path: string) => call(() => commands.workOpen(path));
 export const importWork = (path: string, title: string) =>

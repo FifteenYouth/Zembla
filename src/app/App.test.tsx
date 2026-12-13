@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   createWorkFolder: vi.fn(),
   previewWorkTrash: vi.fn(),
   trashWorkEntry: vi.fn(),
+  getTheme: vi.fn(),
+  setTheme: vi.fn(),
   getAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
   saveAgentKey: vi.fn(),
@@ -57,6 +59,8 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   createWorkFolder: mocks.createWorkFolder,
   previewWorkTrash: mocks.previewWorkTrash,
   trashWorkEntry: mocks.trashWorkEntry,
+  getTheme: mocks.getTheme,
+  setTheme: mocks.setTheme,
   getAgentSettings: mocks.getAgentSettings,
   saveAgentSettings: mocks.saveAgentSettings,
   saveAgentKey: mocks.saveAgentKey,
@@ -77,6 +81,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
 }));
 
 import { App } from "./App";
+import { useThemeStore } from "../features/settings/store";
 import { registerEditorContentGetter, useEditorStore } from "../features/editor/store";
 
 const firstDraft = "正文/第一卷/雨夜.md";
@@ -106,6 +111,8 @@ let root: Root;
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  mocks.getTheme.mockResolvedValue("apricot");
+  await useThemeStore.getState().initialize();
   useEditorStore.getState().clearEditor();
   mocks.recentWorks.mockResolvedValue([]);
   mocks.listEntryCards.mockResolvedValue([
@@ -820,7 +827,7 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="大纲/_大纲.md"]')).not.toBeNull();
   });
 
-  it("保留侧栏作品名并在双栏设置页切换模型配置和配色预览", async () => {
+  it("保留侧栏作品名并在双栏设置页切换模型配置和全局配色", async () => {
     mocks.testAgentConnection.mockResolvedValue("OK");
     const sidebar = container.querySelector('aside[aria-label="After"]');
     expect(sidebar?.querySelector("strong")?.textContent).toBe("雨城");
@@ -870,12 +877,14 @@ describe("一级目录导航", () => {
     expect(categories?.querySelector('[aria-current="page"]')?.textContent).toBe("配色");
     expect(dialog.querySelectorAll("section[id]:not([hidden])")).toHaveLength(1);
     const darkPalette = dialog.querySelector<HTMLInputElement>(
-      'section:not([hidden]) input[value="dark"]',
+      'section:not([hidden]) input[value="iris"]',
     );
     expect(darkPalette?.checked).toBe(false);
     await actAndFlush(() => darkPalette?.click());
     expect(darkPalette?.checked).toBe(true);
-    expect(dialog.querySelector(".bg-stone-900")?.textContent).toContain("写作区预览");
+    expect(dialog.querySelectorAll('input[type="radio"]')).toHaveLength(6);
+    expect(document.documentElement.dataset.theme).toBe("iris");
+    expect(mocks.setTheme).toHaveBeenCalledExactlyOnceWith("iris");
 
     await click("模型配置");
     expect(dialog.querySelector("section:not([hidden]) h3")?.textContent).toBe("模型配置");
@@ -883,6 +892,56 @@ describe("一级目录导航", () => {
 
     await click("关闭设置");
     expect(dialog.open).toBe(false);
+  });
+
+  it("连续切换时立即应用最后选择，并在上次写入结束后保存", async () => {
+    let finish: (() => void) | undefined;
+    mocks.setTheme.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await act(async () => {
+      const { choose } = useThemeStore.getState();
+      const saving = choose("iris");
+      await choose("glacier");
+      await choose("bamboo");
+      expect(document.documentElement.dataset.theme).toBe("bamboo");
+      expect(mocks.setTheme).toHaveBeenCalledTimes(1);
+      finish?.();
+      await saving;
+    });
+    expect(mocks.setTheme.mock.calls).toEqual([["iris"], ["bamboo"]]);
+    expect(useThemeStore.getState().saving).toBe(false);
+  });
+
+  it("启动恢复本机配色，保存失败时恢复之前的主题并提示", async () => {
+    mocks.getTheme.mockResolvedValue("lagoon");
+    await act(async () => useThemeStore.getState().initialize());
+    expect(document.documentElement.dataset.theme).toBe("lagoon");
+    mocks.setTheme.mockRejectedValueOnce(new Error("write failed"));
+    await act(async () => useThemeStore.getState().choose("bamboo"));
+    expect(document.documentElement.dataset.theme).toBe("lagoon");
+    expect(useThemeStore.getState().error).toContain("未能保存");
+  });
+
+  it("新服务商缺少名称时返回连接页并标记出错的输入框", async () => {
+    const dialog = container.querySelector("dialog");
+    if (!dialog) throw new Error("找不到设置页");
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    await click("设置");
+    await click("添加服务商");
+    await click("高级设置");
+    await click("保存模型配置");
+    const invalid = dialog.querySelector(
+      "[data-provider-panel]:not([hidden]) input[aria-invalid=true]",
+    );
+    expect(invalid).not.toBeNull();
+    expect(document.activeElement).toBe(invalid);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("请输入服务商显示名称");
+    expect(mocks.saveAgentSettings).not.toHaveBeenCalled();
   });
 
   it("新建独立服务商后获取模型和保存高级参数，原有服务商仍可打开", async () => {

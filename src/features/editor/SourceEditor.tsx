@@ -41,7 +41,7 @@ const editorTheme = EditorView.theme({
     outline: "none",
   },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-    backgroundColor: "rgba(196, 120, 74, 0.18)",
+    backgroundColor: "color-mix(in srgb, var(--color-accent) 21%, transparent)",
   },
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--color-accent)",
