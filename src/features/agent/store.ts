@@ -50,6 +50,7 @@ interface AgentState {
   telemetry: Record<string, SessionTelemetry>;
   progress: AgentMessage[];
   streaming: string;
+  streamingReasoning: string;
   activeTool: ToolName | null;
   activeToolTarget: string | null;
   reviewing: boolean;
@@ -97,6 +98,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
     telemetry: {} as Record<string, SessionTelemetry>,
     progress: [],
     streaming: "",
+    streamingReasoning: "",
     activeTool: null,
     activeToolTarget: null,
     reviewing: false,
@@ -125,6 +127,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
         busy: true,
         error: "",
         streaming: "",
+        streamingReasoning: "",
         progress: [],
         activeTool: null,
         activeToolTarget: null,
@@ -159,7 +162,9 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
         }, t.historyFailed);
       },
       start: () => {
-        if (!get().busy) set({ session: null, error: "", progress: [], streaming: "" });
+        if (!get().busy) {
+          set({ session: null, error: "", progress: [], streaming: "", streamingReasoning: "" });
+        }
       },
       stop: () => {
         activeController?.abort();
@@ -260,6 +265,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
           setSession(saved, true);
           const history = buildCompactedHistoryPayload(saved.messages);
           let modelContext: unknown[] | undefined;
+          let finalReasoning: string | undefined;
           const controller = new AbortController();
           activeController = controller;
           try {
@@ -289,7 +295,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                 });
               },
               onCompacted: (notice) => {
-                set({ progress: [...get().progress, notice], streaming: "" });
+                set({ progress: [...get().progress, notice], streaming: "", streamingReasoning: "" });
               },
               onApproval: (tool, target, fallback) =>
                 new Promise<boolean>((resolve) => {
@@ -298,7 +304,11 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                     set({ approvalRequest: null });
                     resolve(allow);
                   };
-                  set({ approvalRequest: { tool, target, fallback, decide }, streaming: "" });
+                  set({
+                    approvalRequest: { tool, target, fallback, decide },
+                    streaming: "",
+                    streamingReasoning: "",
+                  });
                 }),
               onAskUser: (request) =>
                 new Promise<UserQuestionAnswer>((resolve) => {
@@ -307,7 +317,11 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                     set({ userQuestion: null });
                     resolve(answer);
                   };
-                  set({ userQuestion: { request, respond }, streaming: "" });
+                  set({
+                    userQuestion: { request, respond },
+                    streaming: "",
+                    streamingReasoning: "",
+                  });
                 }),
               onProposal: (proposal) => {
                 const existing = get().proposals[id] ?? [];
@@ -317,6 +331,16 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                 modelContext = context;
               },
               onText: (delta) => set({ streaming: get().streaming + delta }),
+              onReasoning: (delta) =>
+                set({ streamingReasoning: get().streamingReasoning + delta }),
+              onStepThinking: (reasoning) =>
+                set({
+                  progress: [...get().progress, { role: "notice", content: t.thinking, reasoning }],
+                  streamingReasoning: "",
+                }),
+              onFinalReasoning: (reasoning) => {
+                finalReasoning = reasoning;
+              },
               onTool: (activeTool, reviewing = false, activeToolTarget = null) =>
                 set({ activeTool, reviewing, activeToolTarget }),
               onNotice: (content, toolEvent) =>
@@ -326,15 +350,22 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                     { role: "notice", content, ...(toolEvent ? { tool_event: toolEvent } : {}) },
                   ],
                   streaming: "",
+                  streamingReasoning: "",
                 }),
             });
             if (reply !== null && isCurrent()) {
               set({
                 progress: [
                   ...get().progress,
-                  { role: "assistant", content: reply, model_context: modelContext },
+                  {
+                    role: "assistant",
+                    content: reply,
+                    ...(finalReasoning ? { reasoning: finalReasoning } : {}),
+                    model_context: modelContext,
+                  },
                 ],
                 streaming: "",
+                streamingReasoning: "",
               });
             }
           } finally {

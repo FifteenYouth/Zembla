@@ -1,4 +1,7 @@
-use super::{MAX_PAYLOAD, UsageInfo, attach_metrics, parse_completion, parse_usage, saturating_ms};
+use super::{
+    MAX_PAYLOAD, StreamDelta, UsageInfo, attach_metrics, parse_completion, parse_usage,
+    saturating_ms,
+};
 use crate::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,7 +67,7 @@ impl Reply {
         &mut self,
         payload: &[u8],
         started: Instant,
-        output: &mut (dyn FnMut(&str) + Send),
+        output: &mut (dyn FnMut(StreamDelta) + Send),
     ) -> Result<()> {
         let event: Event = serde_json::from_slice(payload).map_err(|_| invalid_stream())?;
         if let Some(parsed_usage) = event.usage.as_ref().and_then(parse_usage) {
@@ -97,10 +100,15 @@ impl Reply {
         }
         if let Some(content) = choice.delta.content {
             self.content.push_str(&content);
-            output(&content);
+            if !content.is_empty() {
+                output(StreamDelta::Text(content));
+            }
         }
         if let Some(reasoning) = choice.delta.reasoning_content {
             self.reasoning.push_str(&reasoning);
+            if !reasoning.is_empty() {
+                output(StreamDelta::Reasoning(reasoning));
+            }
         }
         for delta in choice.delta.tool_calls.into_iter().flatten() {
             let tool = self.tools.get_mut(delta.index).ok_or_else(invalid_stream)?;
@@ -157,7 +165,7 @@ impl Reply {
 pub(super) async fn read(
     mut response: reqwest::Response,
     started: Instant,
-    output: &mut (dyn FnMut(&str) + Send),
+    output: &mut (dyn FnMut(StreamDelta) + Send),
 ) -> Result<String> {
     let mut reply = Reply::default();
     let mut pending = Vec::new();
@@ -208,12 +216,17 @@ mod tests {
     fn assembles_visible_output_and_complete_tool_calls() {
         let mut reply = Reply::default();
         let mut visible = String::new();
-        let mut output = |text: &str| visible.push_str(text);
+        let mut thinking = String::new();
+        let mut output = |delta: StreamDelta| match delta {
+            StreamDelta::Text(text) => visible.push_str(&text),
+            StreamDelta::Reasoning(text) => thinking.push_str(&text),
+        };
         let started = Instant::now();
         reply.event(br#"{"choices":[{"delta":{"content":"Reading ","reasoning_content":"internal","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{"}}]},"finish_reason":null}]}"#, started, &mut output).unwrap();
         reply.event(br#"{"choices":[{"delta":{"content":"now","tool_calls":[{"index":0,"function":{"arguments":"\"path\":\"draft.md\"}"}}]},"finish_reason":"tool_calls"}]}"#, started, &mut output).unwrap();
         let message: serde_json::Value = serde_json::from_str(&reply.finish().unwrap()).unwrap();
         assert_eq!(visible, "Reading now");
+        assert_eq!(thinking, "internal");
         assert_eq!(message["reasoning_content"], "internal");
         assert_eq!(
             message["tool_calls"][0]["function"]["arguments"],
@@ -224,8 +237,7 @@ mod tests {
     #[test]
     fn supports_up_to_eight_tool_calls_and_usage_metrics() {
         let mut reply = Reply::default();
-        let mut visible = String::new();
-        let mut output = |text: &str| visible.push_str(text);
+        let mut output = |_: StreamDelta| {};
         let started = Instant::now();
         for index in 0..8 {
             let chunk = format!(

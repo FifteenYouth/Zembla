@@ -19,7 +19,7 @@ export const commands = {
 	agentSaveKey: (profileId: string, provider: AgentProvider, baseUrl: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentCredentialStatus>("agent_save_key", { profileId, provider, baseUrl, key }, options),
 	agentDiscoverModels: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_discover_models", { profileId, provider, baseUrl }, options),
 	agentTestConnection: (profileId: string, expectedEndpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_test_connection", { profileId, expectedEndpoint }, options),
-	agentComplete: (input: string, route: AgentRoute_Deserialize, output: Channel<string>, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_complete", { input, route, output }, options),
+	agentComplete: (input: string, route: AgentRoute_Deserialize, output: Channel<AgentStreamChunk>, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_complete", { input, route, output }, options),
 	agentListSessions: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId, area }, options),
 	agentLoadSession: (workId: string, area: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, area, id }, options),
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
@@ -686,6 +686,8 @@ export type AgentSnapshotListResult_Serialize = {
 	file_id: string,
 	snapshots: AgentSnapshotItem_Serialize[],
 };
+
+export type AgentStreamChunk = { kind: "text"; text: string } | { kind: "reasoning"; text: string };
 
 export type AgentWebFetchResult = AgentWebFetchResult_Serialize | AgentWebFetchResult_Deserialize;
 

@@ -12,7 +12,7 @@ use std::sync::{
 };
 use tauri::{AppHandle, State, ipc::Channel};
 use zembla_core::path::WorkPath;
-use zembla_llm_proxy::{Config, Provider, RequestOptions};
+use zembla_llm_proxy::{Config, Provider, RequestOptions, StreamDelta};
 use zembla_storage::{agent, db::WorkDb, work_fs::WorkRoot};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Type)]
@@ -352,6 +352,13 @@ fn check_endpoint(config: &Config, expected_endpoint: &str) -> Result<(), AppErr
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+pub enum AgentStreamChunk {
+    Text(String),
+    Reasoning(String),
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_complete(
@@ -359,7 +366,7 @@ pub async fn agent_complete(
     services: State<'_, WorkServices>,
     input: String,
     route: AgentRoute,
-    output: Channel<String>,
+    output: Channel<AgentStreamChunk>,
 ) -> Result<String, AppError> {
     let store = settings(&app, &services)?;
     let effort = parse_effort(route.effort)?;
@@ -369,8 +376,12 @@ pub async fn agent_complete(
         Ok(config)
     })
     .await?;
-    let mut emit = |text: &str| {
-        let _ = output.send(text.to_owned());
+    let mut emit = |delta: StreamDelta| {
+        let chunk = match delta {
+            StreamDelta::Text(text) => AgentStreamChunk::Text(text),
+            StreamDelta::Reasoning(text) => AgentStreamChunk::Reasoning(text),
+        };
+        let _ = output.send(chunk);
     };
     Ok(zembla_llm_proxy::complete(&config, &input, effort.as_str(), Some(&mut emit)).await?)
 }

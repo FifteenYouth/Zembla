@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Check,
@@ -15,7 +14,6 @@ import {
   Plus,
   ShieldCheck,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -28,8 +26,6 @@ import {
   type AgentEffort,
   type AgentMessage,
   type AgentSettingsStatus,
-  type AgentShellEvent,
-  type AgentToolEvent,
   type WorkFolder,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -52,6 +48,7 @@ import type {
 import { MessageMarkdown } from "./message-markdown";
 import { PermissionSelect } from "./permission-select";
 import { agentSettingsChanged, createAgentStore, providerModels } from "./store";
+import { StepNote, ThinkingBlock, ToolActivity } from "./tool-process";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
 
 const t = zhCN.agent;
@@ -107,6 +104,7 @@ export function AgentSidebar({
     telemetry,
     progress,
     streaming,
+    streamingReasoning,
     activeTool,
     activeToolTarget,
     reviewing,
@@ -201,6 +199,7 @@ export function AgentSidebar({
     session?.messages,
     progress,
     streaming,
+    streamingReasoning,
     activeTool,
     approvalRequest,
     userQuestion,
@@ -455,9 +454,16 @@ export function AgentSidebar({
                 references={references}
               />
               {sessionPlan && <PlanCard plan={sessionPlan} />}
+              {streamingReasoning && !streaming && (
+                <ThinkingBlock content={streamingReasoning} streaming references={references} />
+              )}
               {streaming && (
                 <Message
-                  entry={{ role: "assistant", content: streaming }}
+                  entry={{
+                    role: "assistant",
+                    content: streaming,
+                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                  }}
                   assistantTitle={title}
                   references={references}
                 />
@@ -554,7 +560,12 @@ export function AgentSidebar({
                 }
               />
             )}
-            {busy && !approvalRequest && !userQuestion && !streaming && (!activeTool || reviewing) && (
+            {busy &&
+              !approvalRequest &&
+              !userQuestion &&
+              !streaming &&
+              !streamingReasoning &&
+              (!activeTool || reviewing) && (
               <p role="status" className="flex items-center gap-2 text-[12px] text-ink-soft">
                 <LoaderCircle
                   size={14}
@@ -736,12 +747,10 @@ function Messages({
   for (const [index, entry] of entries.entries()) {
     if (entry.role === "user") lastQuestion = index;
     const previous = groups.at(-1);
-    if (
-      entry.role === "notice" &&
-      !entry.compaction &&
-      previous?.entries[0]?.role === "notice" &&
-      !previous.entries[0]?.compaction
-    ) {
+    const isToolNotice = entry.role === "notice" && Boolean(entry.tool_event);
+    const prevIsToolNotice =
+      previous?.entries[0]?.role === "notice" && Boolean(previous.entries[0]?.tool_event);
+    if (isToolNotice && prevIsToolNotice) {
       previous.entries.push(entry);
     } else {
       groups.push({ index, entries: [entry] });
@@ -749,7 +758,7 @@ function Messages({
   }
   const lastGroup = groups.at(-1);
   const activeInLastGroup =
-    lastGroup?.entries[0]?.role === "notice" && !lastGroup.entries[0]?.compaction;
+    lastGroup?.entries[0]?.role === "notice" && Boolean(lastGroup.entries[0]?.tool_event);
 
   return (
     <>
@@ -758,6 +767,18 @@ function Messages({
         if (!entry) return null;
         if (entry.role === "notice" && entry.compaction) {
           return <CompactionDivider key={group.index} entry={entry} />;
+        }
+        if (entry.role === "notice" && entry.reasoning) {
+          return (
+            <ThinkingBlock
+              key={group.index}
+              content={entry.reasoning}
+              references={references}
+            />
+          );
+        }
+        if (entry.role === "notice" && !entry.tool_event) {
+          return <StepNote key={group.index} content={entry.content} references={references} />;
         }
         if (entry.role !== "notice")
           return (
@@ -789,81 +810,6 @@ function Messages({
         />
       )}
     </>
-  );
-}
-
-function ShellCommandCard({
-  shell,
-  isError,
-  summary,
-}: {
-  shell: AgentShellEvent;
-  isError: boolean;
-  summary: string | null | undefined;
-}) {
-  const hasOutput = Boolean(shell.stdout || shell.stderr);
-  return (
-    <div
-      className={`overflow-hidden rounded-md border ${
-        isError ? "border-danger/55 bg-danger/5" : "border-line bg-bg"
-      }`}
-    >
-      <div
-        className={`flex items-center justify-between gap-2 border-b px-2.5 py-1.5 text-[11px] ${
-          isError ? "border-danger/25" : "border-line"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Terminal
-            size={12}
-            className={`shrink-0 ${isError ? "text-danger" : "text-ink-soft"}`}
-            aria-hidden="true"
-          />
-          <span className="shrink-0 rounded-sm bg-bg-subtle px-1.5 py-0.5 font-mono font-semibold text-ink">
-            {shell.label}
-          </span>
-          {shell.cwd && shell.cwd !== "." && (
-            <span className="truncate font-mono text-ink-soft" title={shell.cwd}>
-              {shell.cwd}
-            </span>
-          )}
-        </div>
-        <span
-          className={`shrink-0 rounded-sm px-1.5 py-0.5 font-medium ${
-            isError ? "bg-danger/15 text-danger" : "text-ink-soft"
-          }`}
-        >
-          {summary ?? (isError ? t.shellFailed : t.shellSuccess)}
-        </span>
-      </div>
-      <div className="px-2.5 py-1.5 font-mono text-[12px] leading-5 break-words whitespace-pre-wrap text-ink">
-        <span className="mr-1.5 select-none text-ink-soft">$</span>
-        {shell.command}
-      </div>
-      {hasOutput && (
-        <div
-          className={`max-h-40 overflow-auto border-t px-2.5 py-2 font-mono text-[11px] leading-5 ${
-            isError ? "border-danger/25 bg-danger/5" : "border-line bg-bg-subtle/40"
-          }`}
-        >
-          {shell.stdout && (
-            <pre className="break-words whitespace-pre-wrap text-ink">{shell.stdout}</pre>
-          )}
-          {shell.stderr && (
-            <pre
-              className={`break-words whitespace-pre-wrap text-danger ${
-                shell.stdout ? "mt-1.5 border-t border-danger/20 pt-1.5" : ""
-              }`}
-            >
-              {shell.stderr}
-            </pre>
-          )}
-          {shell.truncated && (
-            <p className="mt-1 text-[10px] text-ink-soft">{t.shellTruncated}</p>
-          )}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -900,115 +846,6 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
   );
 }
 
-function ToolEventCard({ event }: { event: AgentToolEvent }) {
-  if (event.shell) {
-    return (
-      <ShellCommandCard
-        shell={event.shell}
-        isError={event.status === "error"}
-        summary={event.summary}
-      />
-    );
-  }
-  const toolLabel = (t.tools as Record<string, string>)[event.tool] ?? event.tool;
-  const isError = event.status === "error";
-  if (isError) {
-    return (
-      <div className="rounded-md border border-danger/50 bg-danger/5 px-2.5 py-2 text-danger">
-        <div className="flex items-start gap-1.5 font-medium">
-          <AlertCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 wrap-anywhere">
-            {toolLabel}
-            {event.target ? ` · ${event.target}` : ""}
-          </span>
-          <span className="shrink-0 rounded-sm bg-danger/15 px-1.5 py-0.5 text-[10px]">
-            {t.toolErrorBadge}
-          </span>
-        </div>
-        {event.summary && (
-          <p className="mt-1 pl-[19px] text-[11px] wrap-anywhere text-danger/90">
-            {event.summary}
-          </p>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-ink">
-      {event.tool === "delegate_research" && (
-        <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
-          {t.subagentBadge}
-        </span>
-      )}
-      <span className="font-medium">{toolLabel}</span>
-      {event.target && (
-        <code className="rounded-sm bg-bg px-1.5 py-0.5 font-mono text-[11px] wrap-anywhere text-ink-soft">
-          {event.target}
-        </code>
-      )}
-      {event.summary && <span className="text-[11px] text-ink-soft">· {event.summary}</span>}
-    </div>
-  );
-}
-
-function ToolActivity({
-  entries,
-  activeTool,
-  activeToolTarget,
-  expanded,
-  references,
-}: {
-  entries: AgentMessage[];
-  activeTool: ToolName | null;
-  activeToolTarget: string | null;
-  expanded: boolean;
-  references: ReferenceView;
-}) {
-  return (
-    <details
-      open={expanded}
-      className="group rounded-lg border border-line bg-bg-subtle/45 text-ink-soft"
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 text-[12px] font-semibold text-ink hover:bg-bg-muted [&::-webkit-details-marker]:hidden">
-        <ListChecks size={15} className="text-accent" aria-hidden="true" />
-        {t.toolActivity}
-        <span className="ml-auto flex items-center gap-2 font-normal text-ink-soft">
-          {activeTool ? t.toolRunning : t.toolActivityCount(entries.length)}
-          <ChevronDown
-            size={13}
-            className="transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </span>
-      </summary>
-      <ol className="mx-3 mb-3 ml-[19px] space-y-2 border-l border-line pl-3 text-[12px] leading-5">
-        {entries.map((entry, index) => (
-          <li key={index} className="wrap-anywhere">
-            {entry.tool_event ? (
-              <ToolEventCard event={entry.tool_event} />
-            ) : (
-              <MessageMarkdown content={entry.content} references={references} />
-            )}
-          </li>
-        ))}
-        {activeTool && (
-          <li role="status" className="flex items-center gap-1.5 font-medium text-accent">
-            <LoaderCircle
-              size={13}
-              className="shrink-0 motion-safe:animate-spin"
-              aria-hidden="true"
-            />
-            <span className="min-w-0 wrap-anywhere">
-              {t.tools[activeTool]}
-              {activeToolTarget ? ` · ${activeToolTarget}` : ""} · {t.toolRunning}
-            </span>
-          </li>
-        )}
-      </ol>
-    </details>
-  );
-}
-
 function Message({
   entry,
   assistantTitle,
@@ -1033,6 +870,11 @@ function Message({
       >
         {entry.role === "user" ? t.user : assistantTitle}
       </h3>
+      {entry.role === "assistant" && entry.reasoning && (
+        <div className="mb-2">
+          <ThinkingBlock content={entry.reasoning} references={references} />
+        </div>
+      )}
       <div className="text-[14px] leading-6">
         {entry.role === "user" ? (
           <p className="wrap-anywhere whitespace-pre-wrap">{entry.content}</p>

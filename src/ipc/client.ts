@@ -5,6 +5,7 @@ import {
   commands,
   type AgentApproval,
   type AgentChangeRequest,
+  type AgentStreamChunk,
   type AffectedLinkFileInfo,
   type AppError,
   type ConflictResolutionChoice,
@@ -419,6 +420,7 @@ const agentSessionSchema = z.object({
     z.object({
       role: z.enum(["user", "assistant", "notice"]),
       content: z.string(),
+      reasoning: z.string().nullable().optional(),
       model_context: z.array(z.unknown()).optional(),
       tool_event: agentToolEventSchema.nullable().optional(),
       compaction: agentCompactionRecordSchema.nullable().optional(),
@@ -547,13 +549,22 @@ export const discoverAgentModels = async (
     .parse(await call(() => commands.agentDiscoverModels(profileId, provider, baseUrl)));
 export const testAgentConnection = async (profileId: string, endpoint: string) =>
   z.string().parse(await call(() => commands.agentTestConnection(profileId, endpoint)));
+const agentStreamChunkSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({ kind: z.literal("reasoning"), text: z.string() }),
+]);
 export const agentComplete = async (
   input: string,
   preferences: AgentSession["preferences"],
   onText: (text: string) => void,
+  onReasoning?: (text: string) => void,
 ) => {
-  const output = new Channel<string>();
-  output.onmessage = (chunk) => onText(z.string().parse(chunk));
+  const output = new Channel<AgentStreamChunk>();
+  output.onmessage = (chunk) => {
+    const parsed = agentStreamChunkSchema.parse(chunk);
+    if (parsed.kind === "reasoning") onReasoning?.(parsed.text);
+    else onText(parsed.text);
+  };
   return z
     .string()
     .parse(

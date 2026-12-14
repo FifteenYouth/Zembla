@@ -453,7 +453,8 @@ describe("一级目录导航", () => {
     await click("允许一次");
     expect(assistant.querySelector('pre[aria-label="磁盘原文"]')?.textContent).toBe("旧的正文");
     expect(assistant.querySelector('pre[aria-label="建议内容"]')?.textContent).toBe("新的正文");
-    expect(assistant.querySelector('[role="log"]')?.textContent).toContain("读取 Markdown 文件");
+    expect(assistant.querySelector('[role="log"]')?.textContent).toContain("已读取文件");
+    expect(assistant.querySelector('[role="log"]')?.textContent).toContain("读取");
     expect(mocks.agentApplyChange).not.toHaveBeenCalled();
     await click("确认并应用");
     expect(mocks.agentApplyChange).toHaveBeenCalledWith("1", "manuscript", "draft-1", {
@@ -660,9 +661,9 @@ describe("一级目录导航", () => {
       kind: "write",
     });
     expect(request()).toBeNull();
-    expect(container.textContent).toContain("列出 Markdown 文件");
+    expect(container.textContent).toContain("查看目录");
     expect(container.textContent).toContain(file);
-    expect(container.textContent).toContain("生成新建文稿提议");
+    expect(container.textContent).toContain("新建文件");
     expect(container.textContent).not.toContain("你已允许本次操作");
     expect(container.textContent).not.toContain("模型已批准");
     expect(container.textContent).toContain("已完成。");
@@ -1609,7 +1610,7 @@ describe("一级目录导航", () => {
     expect(activity?.textContent).toContain("退出 2");
     expect(activity?.textContent).toContain("No such file or directory");
     // 3. 普通工具失败高亮展示工具名、目标路径与具体错误原因
-    expect(activity?.textContent).toContain("读取 Markdown 文件");
+    expect(activity?.textContent).toContain("读取");
     expect(activity?.textContent).toContain("设定/缺失.md");
     expect(activity?.textContent).toContain("文件不存在于作品目录中。");
     expect(activity?.querySelectorAll('[class*="border-danger"]').length).toBeGreaterThanOrEqual(2);
@@ -1859,5 +1860,95 @@ describe("一级目录导航", () => {
       if (origCloseDesc) Object.defineProperty(HTMLDialogElement.prototype, "close", origCloseDesc);
       else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
     }
+  });
+
+  it("工作过程按时间流展示思考折叠块、步骤说明、可点读取路径及保留 pwsh 标注的可折叠命令行", async () => {
+    mockAgentConversation();
+    mocks.agentGetShellInfo.mockResolvedValue({
+      kind: "pwsh",
+      executable: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      version: "7.4.0",
+      display_name: "PowerShell 7",
+    });
+    mocks.agentReadFile.mockResolvedValueOnce({
+      text: "雨停了。",
+      hash: "e".repeat(64),
+      read_only: false,
+      total_lines: 1,
+      start_line: 1,
+      end_line: 1,
+      truncated: false,
+    });
+    mocks.agentRunCommand.mockResolvedValueOnce({
+      shell_kind: "pwsh",
+      shell_name: "PowerShell 7",
+      cwd: ".",
+      exit_code: 0,
+      timed_out: false,
+      cancelled: false,
+      stdout: "2 files changed",
+      stderr: "",
+      truncated: false,
+    });
+    mocks.agentComplete
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          role: "assistant",
+          content: "先核对第一章并查看工作区改动。",
+          reasoning_content: "步骤一思考：读取正文再跑 git diff。",
+          tool_calls: [
+            {
+              id: "call_read",
+              type: "function",
+              function: { name: "read_file", arguments: JSON.stringify({ path: firstDraft }) },
+            },
+            {
+              id: "call_shell",
+              type: "function",
+              function: {
+                name: "run_command",
+                arguments: JSON.stringify({ command: "git diff --stat" }),
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          role: "assistant",
+          content: "核对完成，正文与改动均已确认。",
+          reasoning_content: "步骤二思考：整理清晰结论返回作者。",
+        }),
+      );
+
+    await click("写作助手");
+    await click("新对话");
+    await click("权限模式 · 严格模式");
+    await click("完全模式");
+    await sendAgentMessage("核对进度");
+
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const log = assistant?.querySelector('[role="log"]');
+    expect(log).not.toBeNull();
+    // 1. 两个独立思考折叠块与步骤间说明文本均存在且保留时间流
+    expect(log?.textContent).toContain("思考");
+    expect(log?.textContent).toContain("步骤一思考：读取正文再跑 git diff。");
+    expect(log?.textContent).toContain("先核对第一章并查看工作区改动。");
+    expect(log?.textContent).toContain("步骤二思考：整理清晰结论返回作者。");
+    // 2. 工具聚合标题按实际动作汇总，读取目标可点击打开
+    expect(log?.textContent).toContain("已读取文件，执行了命令");
+    const pathButton = Array.from(log?.querySelectorAll("button") ?? []).find(
+      (btn) => btn.textContent === firstDraft,
+    );
+    expect(pathButton).toBeDefined();
+    // 3. 命令行保留 pwsh 标注、支持折叠详情且提供复制按钮
+    const shellDetails = Array.from(log?.querySelectorAll("details") ?? []).find((el) =>
+      el.textContent?.includes("运行命令"),
+    );
+    expect(shellDetails).toBeDefined();
+    expect(shellDetails?.textContent).toContain("pwsh");
+    expect(shellDetails?.textContent).toContain("git diff --stat");
+    expect(shellDetails?.textContent).toContain("2 files changed");
+    expect(shellDetails?.querySelector('button[aria-label="复制"]')).not.toBeNull();
   });
 });

@@ -610,6 +610,9 @@ export async function runHarness({
   onApply,
   onProposal,
   onText,
+  onReasoning,
+  onStepThinking,
+  onFinalReasoning,
   onNotice,
   onTool,
   onContext,
@@ -633,6 +636,9 @@ export async function runHarness({
   onApply: ApplyChange;
   onProposal: (proposal: AgentChange) => void;
   onText: (text: string) => void;
+  onReasoning?: (text: string) => void;
+  onStepThinking?: (reasoning: string) => void;
+  onFinalReasoning?: (reasoning: string) => void;
   onNotice: (text: string, event?: AgentToolEvent) => void;
   onTool?: (tool: ToolName | null, reviewing?: boolean, target?: string | null) => void;
   onContext?: (context: unknown[]) => void;
@@ -1445,13 +1451,25 @@ export async function runHarness({
     }
 
     let receiving = true;
-    const raw = await agentComplete(
-      JSON.stringify({ messages, tools: availableTools }),
-      preferences,
-      (text) => {
-        if (receiving && active()) onText(text);
-      },
-    ).finally(() => {
+    const completePromise = onReasoning
+      ? agentComplete(
+          JSON.stringify({ messages, tools: availableTools }),
+          preferences,
+          (text) => {
+            if (receiving && active()) onText(text);
+          },
+          (reasoning) => {
+            if (receiving && active()) onReasoning(reasoning);
+          },
+        )
+      : agentComplete(
+          JSON.stringify({ messages, tools: availableTools }),
+          preferences,
+          (text) => {
+            if (receiving && active()) onText(text);
+          },
+        );
+    const raw = await completePromise.finally(() => {
       receiving = false;
     });
     if (signal?.aborted) {
@@ -1473,10 +1491,16 @@ export async function runHarness({
         ];
         if (encoder.encode(JSON.stringify(context)).length <= maxContext) onContext(context);
       }
+      if (reply.reasoning_content?.trim()) {
+        onFinalReasoning?.(reply.reasoning_content.trim());
+      }
       return reply.content?.trim() || changeResult || t.emptyReply;
     }
     if (new Set(reply.tool_calls.map((call) => call.id)).size !== reply.tool_calls.length)
       throw new Error(t.invalidReply);
+    if (reply.reasoning_content?.trim()) {
+      onStepThinking?.(reply.reasoning_content.trim());
+    }
     if (reply.content?.trim()) onNotice(reply.content.trim());
     messages.push({
       ...reply,

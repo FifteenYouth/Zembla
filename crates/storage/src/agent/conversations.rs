@@ -118,6 +118,8 @@ pub struct Message {
     pub role: Role,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_context: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_event: Option<ToolEvent>,
@@ -213,6 +215,11 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                             return Err(Error::InvalidPath("会话的模型上下文过长或无效。".into()));
                         }
                     }
+                    if let Some(reasoning) = &message.reasoning {
+                        if matches!(message.role, Role::User) || reasoning.len() > 512 * 1024 {
+                            return Err(Error::InvalidPath("思考内容过长或无效。".into()));
+                        }
+                    }
                     if let Some(tool_event) = &message.tool_event {
                         if !matches!(message.role, Role::Notice)
                             || serde_json::to_vec(tool_event)?.len() > 128 * 1024
@@ -276,6 +283,7 @@ mod tests {
                 messages: vec![Message {
                     role: Role::User,
                     content: "续写 第一章".into(),
+                    reasoning: None,
                     model_context: None,
                     tool_event: None,
                     compaction: None,
@@ -351,6 +359,7 @@ mod tests {
                     Message {
                         role: Role::Notice,
                         content: "旧版纯文本记录".into(),
+                        reasoning: None,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -358,6 +367,7 @@ mod tests {
                     Message {
                         role: Role::Notice,
                         content: "run_command · ls 正文".into(),
+                        reasoning: None,
                         model_context: None,
                         tool_event: Some(ToolEvent {
                             tool: "run_command".into(),
@@ -404,6 +414,7 @@ mod tests {
                     messages: vec![Message {
                         role: Role::User,
                         content: "非法".into(),
+                        reasoning: None,
                         model_context: None,
                         tool_event: Some(ToolEvent {
                             tool: "read_file".into(),
@@ -444,6 +455,7 @@ mod tests {
                 messages: vec![Message {
                     role: Role::Notice,
                     content: "已压缩 8 条早期对话（约 12.4k → 1.8k tokens）".into(),
+                    reasoning: None,
                     model_context: None,
                     tool_event: None,
                     compaction: Some(CompactionRecord {
@@ -475,9 +487,83 @@ mod tests {
                     messages: vec![Message {
                         role: Role::Assistant,
                         content: "非法压缩字段".into(),
+                        reasoning: None,
                         model_context: None,
                         tool_event: None,
                         compaction: Some(rec.clone()),
+                    }],
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_reasoning_for_assistant_and_notice_but_rejects_user() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::High,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![
+                    Message {
+                        role: Role::Notice,
+                        content: "思考".into(),
+                        reasoning: Some("先读取章节再核对设定。".into()),
+                        model_context: None,
+                        tool_event: None,
+                        compaction: None,
+                    },
+                    Message {
+                        role: Role::Assistant,
+                        content: "已完成核对。".into(),
+                        reasoning: Some("核对完毕，整理回复。".into()),
+                        model_context: None,
+                        tool_event: None,
+                        compaction: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let loaded = load(&db, Area::Manuscript, &id).unwrap();
+        assert_eq!(
+            loaded.messages[0].reasoning.as_deref(),
+            Some("先读取章节再核对设定。")
+        );
+        assert_eq!(
+            loaded.messages[1].reasoning.as_deref(),
+            Some("核对完毕，整理回复。")
+        );
+
+        assert!(
+            update(
+                &db,
+                Area::Manuscript,
+                &id,
+                Update::Append {
+                    messages: vec![Message {
+                        role: Role::User,
+                        content: "非法".into(),
+                        reasoning: Some("不允许".into()),
+                        model_context: None,
+                        tool_event: None,
+                        compaction: None,
                     }],
                 },
             )

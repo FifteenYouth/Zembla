@@ -17,6 +17,12 @@ pub enum Provider {
     Compatible,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamDelta {
+    Text(String),
+    Reasoning(String),
+}
+
 pub struct Config {
     provider: Provider,
     pub endpoint: Url,
@@ -244,12 +250,12 @@ fn parse_completion(bytes: &[u8]) -> Result<String> {
     Ok(parse_completion_with_usage(bytes)?.0)
 }
 
-/// 代理一个模型步骤。只有用户可见的文本增量会发送到输出通道。
+/// 代理一个模型步骤。正文与思考增量分别以 `StreamDelta` 发送到输出通道。
 pub async fn complete(
     config: &Config,
     input: &str,
     effort: &str,
-    mut output: Option<&mut (dyn FnMut(&str) + Send)>,
+    mut output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
 ) -> Result<String> {
     if input.len() > MAX_PAYLOAD {
         return Err(Error::Config(
@@ -322,7 +328,7 @@ pub async fn complete(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("text/event-stream"))
     {
-        let mut ignore = |_: &str| {};
+        let mut ignore = |_: StreamDelta| {};
         return stream::read(response, started, output.take().unwrap_or(&mut ignore)).await;
     }
     let bytes = read_bytes(response).await?;
@@ -331,8 +337,13 @@ pub async fn complete(
     if let Some(output) = output {
         let parsed: Value = serde_json::from_str(&message)
             .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
+        if let Some(reasoning) = parsed["reasoning_content"].as_str()
+            && !reasoning.is_empty()
+        {
+            output(StreamDelta::Reasoning(reasoning.to_owned()));
+        }
         if let Some(text) = parsed["content"].as_str() {
-            output(text);
+            output(StreamDelta::Text(text.to_owned()));
         }
     }
     attach_metrics(&message, usage.as_ref(), None, duration_ms)
@@ -550,6 +561,7 @@ mod tests {
     #[tokio::test]
     async fn reads_events_and_emits_visible_reply_over_the_stream() {
         let response = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先想一下\"},\"finish_reason\":null}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"你\"},\"finish_reason\":null}]}\r\n\r\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":null}]}\n\n",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
@@ -561,11 +573,18 @@ mod tests {
             &config,
             INPUT,
             "high",
-            Some(&mut |text| events.push(text.to_owned())),
+            Some(&mut |delta| events.push(delta)),
         )
         .await
         .unwrap();
-        assert_eq!(events, ["你", "好"]);
+        assert_eq!(
+            events,
+            [
+                StreamDelta::Reasoning("先想一下".into()),
+                StreamDelta::Text("你".into()),
+                StreamDelta::Text("好".into()),
+            ]
+        );
         assert_eq!(
             serde_json::from_str::<Value>(&reply).unwrap()["content"],
             "你好"

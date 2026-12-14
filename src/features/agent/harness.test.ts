@@ -1303,3 +1303,70 @@ it("在接近上下文上限时触发自动压缩并向主循环注入摘要", a
   };
   expect(mainPayload.messages.some((m) => m.content.includes("[早期对话摘要]"))).toBe(true);
 });
+
+test("runHarness 分发流式思考增量、步骤间思考与最终回复思考", async () => {
+  const onReasoning = vi.fn();
+  const onStepThinking = vi.fn();
+  const onFinalReasoning = vi.fn();
+  const onNotice = vi.fn();
+  commands.agentReadFile.mockResolvedValueOnce({
+    text: "第一章正文",
+    hash: "a".repeat(64),
+    read_only: false,
+    total_lines: 1,
+    start_line: 1,
+    end_line: 1,
+    truncated: false,
+  });
+  commands.agentComplete
+    .mockImplementationOnce((_input: string, _pref: unknown, _onText: unknown, streamReasoning?: (text: string) => void) => {
+      streamReasoning?.("思考片");
+      streamReasoning?.("段一");
+      return Promise.resolve(
+        JSON.stringify({
+          role: "assistant",
+          content: "先读一下第一章。",
+          reasoning_content: "思考片段一",
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "read_file", arguments: JSON.stringify({ path: "正文/第一章.md" }) },
+            },
+          ],
+        }),
+      );
+    })
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "读完了。",
+        reasoning_content: "最终思考结论",
+      }),
+    );
+
+  const reply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "帮我看看第一章" }],
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onReasoning,
+    onStepThinking,
+    onFinalReasoning,
+    onNotice,
+  });
+
+  expect(reply).toBe("读完了。");
+  expect(onReasoning).toHaveBeenNthCalledWith(1, "思考片");
+  expect(onReasoning).toHaveBeenNthCalledWith(2, "段一");
+  expect(onStepThinking).toHaveBeenCalledExactlyOnceWith("思考片段一");
+  expect(onFinalReasoning).toHaveBeenCalledExactlyOnceWith("最终思考结论");
+  expect(onNotice.mock.calls[0]?.[0]).toBe("先读一下第一章。");
+});
