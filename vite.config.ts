@@ -21,8 +21,8 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      // Rust 侧由 cargo 自己监听，Vite 不需要跟着重启。
-      ignored: ["**/src-tauri/**"],
+      // Rust 侧与构建缓存不由 Vite 监听，节省文件句柄与内存。
+      ignored: ["**/src-tauri/**", "**/target/**", "**/.tmp/**", "**/.toolchain/**"],
     },
   },
   build: {

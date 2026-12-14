@@ -1,0 +1,18 @@
+{
+  "recommendations": [
+    "rust-lang.rust-analyzer",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "eamodio.gitlens",
+    "ms-vscode.cpptools",
+    "tauri-apps.tauri-vscode",
+    "vitest.explorer",
+    "tamasfe.even-better-toml",
+    "bradlc.vscode-tailwindcss",
+    "usernamehw.errorlens",
+    "qwtel.sqlite-viewer",
+    "yzhang.markdown-all-in-one",
+    "bierner.markdown-preview-github-styles",
+    "bierner.markdown-mermaid"
+  ]
+}

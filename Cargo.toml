@@ -52,6 +52,8 @@ yaml_serde = "0.10.7"
 trash = "5.3.0"
 regex = "1.13.1"
 glob = "0.3.4"
+flate2 = "1.1.11"
+quick-xml = "0.38.4"
 
 # 网络与密钥
 # reqwest 0.13 起 TLS 特性改名为 rustls（旧名 rustls-tls 已移除）
@@ -63,6 +65,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 
 # 测试
 tempfile = "3.27.0"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

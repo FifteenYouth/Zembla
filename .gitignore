@@ -38,6 +38,7 @@ pnpm-debug.log*
 .npm-cache/
 .acl-recovery/
 .tmp/
+.scratch/
 
 # 开发文档与规划资料（仅本地保留，不提交）
 /docs/

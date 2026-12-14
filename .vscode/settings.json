@@ -1,0 +1,29 @@
+{
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "editor.formatOnSave": false,
+  "editor.minimap.enabled": false,
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  },
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "eslint.validate": ["javascript", "typescript", "typescriptreact"],
+  "rust-analyzer.check.command": "check",
+  "rust-analyzer.cargo.targetDir": false,
+  "rust-analyzer.files.excludeDirs": [".toolchain", ".tmp", "node_modules", "dist", "fixtures"],
+  "files.watcherExclude": {
+    "**/target/**": true,
+    "**/.toolchain/**": true,
+    "**/.tmp/**": true,
+    "**/node_modules/**": true,
+    "**/dist/**": true
+  },
+  "search.exclude": {
+    "**/target/**": true,
+    "**/.toolchain/**": true,
+    "**/.tmp/**": true,
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/Cargo.lock": true,
+    "**/pnpm-lock.yaml": true
+  }
+}
