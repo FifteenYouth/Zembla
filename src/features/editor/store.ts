@@ -32,6 +32,7 @@ let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let wordCountTimer: ReturnType<typeof setTimeout> | null = null;
 let wordCountIdleHandle: number | null = null;
 let contentGetter: (() => string) | null = null;
+let selectionGetter: (() => EditorSelectionInfo | null) | null = null;
 let sourceSearchOpener: ((withReplace: boolean) => void) | null = null;
 let frontmatterSavedListener: (() => void) | null = null;
 let inFlightSave: Promise<boolean> | null = null;
@@ -83,8 +84,43 @@ export function isMarkdownPath(path: string | null): boolean {
   return path !== null && path.toLowerCase().endsWith(".md");
 }
 
+export interface EditorSelectionInfo {
+  selection_text: string | null;
+  selection_start_line: number | null;
+  selection_end_line: number | null;
+  surrounding_context: string | null;
+}
+
+export interface EditorContextSnapshot extends EditorSelectionInfo {
+  active_path: string | null;
+  mode: EditorMode;
+  dirty: boolean;
+  read_only: boolean;
+}
+
 export function registerEditorContentGetter(getter: (() => string) | null) {
   contentGetter = getter;
+}
+
+export function registerEditorSelectionGetter(getter: (() => EditorSelectionInfo | null) | null) {
+  selectionGetter = getter;
+}
+
+export function getEditorContextSnapshot(): EditorContextSnapshot {
+  const state = useEditorStore.getState();
+  const selection = selectionGetter?.() ?? {
+    selection_text: null,
+    selection_start_line: null,
+    selection_end_line: null,
+    surrounding_context: null,
+  };
+  return {
+    active_path: state.activePath,
+    mode: state.editorMode,
+    dirty: state.dirty,
+    read_only: state.fileReadOnly || state.workReadOnly,
+    ...selection,
+  };
 }
 
 export function registerSourceSearchOpener(opener: ((withReplace: boolean) => void) | null) {

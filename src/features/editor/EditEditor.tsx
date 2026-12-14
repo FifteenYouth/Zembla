@@ -28,7 +28,11 @@ import {
   type EditableTocEntry,
   type SplitTocBody,
 } from "./markdown";
-import { registerEditorContentGetter, useEditorStore } from "./store";
+import {
+  registerEditorContentGetter,
+  registerEditorSelectionGetter,
+  useEditorStore,
+} from "./store";
 import { computeWikilinkRanges } from "./wikilink-decorations";
 
 const t = zhCN.editor;
@@ -333,6 +337,26 @@ export function EditEditor({
           tocDirtyRef.current,
         );
       });
+      registerEditorSelectionGetter(() => {
+        const instance = editorRef.current;
+        if (!instance) return null;
+        return instance.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const { doc, selection } = view.state;
+          const { from, to, $head } = selection;
+          const selected = from === to ? null : doc.textBetween(from, to, "\n");
+          const parentText = $head.parent.textContent.trim();
+          const ctxFrom = Math.max(0, from - 240);
+          const ctxTo = Math.min(doc.content.size, to + 240);
+          const around = doc.textBetween(ctxFrom, ctxTo, "\n").trim();
+          return {
+            selection_text: selected || null,
+            selection_start_line: null,
+            selection_end_line: null,
+            surrounding_context: parentText || around || null,
+          };
+        });
+      });
     };
 
     void createEditor();
@@ -341,6 +365,7 @@ export function EditEditor({
       cancelled = true;
       readyRef.current = false;
       registerEditorContentGetter(null);
+      registerEditorSelectionGetter(null);
       const instance = editorRef.current;
       editorRef.current = null;
       if (instance) {

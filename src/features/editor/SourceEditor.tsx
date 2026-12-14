@@ -11,7 +11,12 @@ import {
   wikilinkExtension,
   zemblaSourceHighlight,
 } from "./markdown-source";
-import { registerEditorContentGetter, registerSourceSearchOpener, useEditorStore } from "./store";
+import {
+  registerEditorContentGetter,
+  registerEditorSelectionGetter,
+  registerSourceSearchOpener,
+  useEditorStore,
+} from "./store";
 
 const t = zhCN.editor;
 
@@ -144,6 +149,25 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
     };
 
     registerEditorContentGetter(() => view.state.doc.toString());
+    registerEditorSelectionGetter(() => {
+      const { doc, selection } = view.state;
+      const { from, to, head } = selection.main;
+      const startLine = doc.lineAt(from).number;
+      const endLine = doc.lineAt(to).number;
+      const headLine = doc.lineAt(head).number;
+      const ctxStart = Math.max(1, headLine - 3);
+      const ctxEnd = Math.min(doc.lines, headLine + 3);
+      const surrounding: string[] = [];
+      for (let lineNo = ctxStart; lineNo <= ctxEnd; lineNo++) {
+        surrounding.push(doc.line(lineNo).text);
+      }
+      return {
+        selection_text: from === to ? null : doc.sliceString(from, to),
+        selection_start_line: from === to ? null : startLine,
+        selection_end_line: from === to ? null : endLine,
+        surrounding_context: surrounding.join("\n") || null,
+      };
+    });
     registerSourceSearchOpener(openSearch);
     clearTransitionSnapshot();
 
@@ -154,6 +178,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
 
     return () => {
       registerEditorContentGetter(null);
+      registerEditorSelectionGetter(null);
       registerSourceSearchOpener(null);
       view.destroy();
       viewRef.current = null;
