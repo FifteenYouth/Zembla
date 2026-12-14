@@ -11,7 +11,7 @@
 | 工作区交互 | 欢迎页、文档工具栏和查找栏适配窄窗口。文件栏分隔线支持方向键调宽和双击复位，关闭助手后焦点回到工具栏。 | [欢迎页](src/features/welcome/Welcome.tsx)、[查找栏](src/features/editor/FindBar.tsx)、[工作区](src/app/App.tsx) |
 | 对话输入 | 新对话按服务商分组选择模型，既有会话保留服务商绑定。推理强度有五档，权限与模型分列两侧。支持 Ctrl+Enter 发送，输入法组字期间不触发，消息保存失败时保留草稿。 | [输入选项](src/features/agent/composer-options.tsx)、[权限选择](src/features/agent/permission-select.tsx)、[对话侧栏](src/features/agent/agent-sidebar.tsx) |
 | 设置与配色 | 双栏设置页管理服务商、模型与连接测试。杏笺、竹影、汀雪为浅色，灯下、深潭、星河为深色。配色即时生效，本机保存失败时回退并提示。 | [设置页](src/features/settings/settings-dialog.tsx)、[主题状态](src/features/settings/store.ts)、[设置存储](crates/storage/src/recent.rs) |
-| 助手与引用 | 正文助手可读当前作品受管 Markdown，变更只限正文区。读取正文或大纲时，`agent_read_file` 返回 `entry_refs`，由助手在需要时跟进读取设定。 | [工具循环](src/features/agent/harness.ts)、[IPC 命令](src-tauri/src/commands/agent.rs)、[引用解析](crates/storage/src/agent.rs) |
+| 助手与引用 | 正文助手支持 10 项 P0 工具：`list_files`、`list_directory`、`read_file`（支持 2 MiB 分页）、`search_text`、`get_editor_context`（选区/脏状态）、`propose_patch`（局部 diff）、`propose_edit`、`propose_create_file`、`propose_trash_file` 与 `run_command`（`Git Bash > PowerShell 7 > PowerShell 5`），支持 20 步循环、输出预算截断与停止中止。读取正文或大纲时，`agent_read_file` 返回 `entry_refs`，由助手在需要时跟进读取设定。 | [工具注册](src/features/agent/tools/registry.ts)、[工具循环](src/features/agent/harness.ts)、[IPC 命令](src-tauri/src/commands/agent.rs)、[Shell 执行](crates/storage/src/agent/shell.rs) |
 | 最近作品 | 用户确认路径后，通过 `work_trash_recent` 将整部作品移入 Windows 回收站。关闭作品先等监听退出，再释放数据库和作品会话。 | [欢迎页](src/features/welcome/Welcome.tsx)、[命令](src-tauri/src/commands/work.rs)、[访问校验](crates/storage/src/work_access.rs) |
 
 设定引用示例为 `设定/人物/林晚.md` 和正文中的 `characters: ["[[人物/林晚]]"]`。字段值是「林晚」，字段属性是「人物」，`characters` 是承载双链的 frontmatter 键。多候选的短名引用按字段优先匹配人物或地点目录，仍有歧义时交由用户确认。资料档案沿用 `material` 会话区域，设定沿用 `entry`。
@@ -26,7 +26,7 @@
 
 ## 验证和待确认事项
 
-- 2026-12-13 通过 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。前端 126 项、Rust 144 项测试通过。IPC 绑定已重新生成，分层检查和 `pnpm build:web` 通过。Vite 提示主包较大，Cargo 仍提示两个未使用的依赖。
+- 2026-12-13 已完成 Harness P0 工具底座落地（详见 [06B · Harness 工具体系规划](docs/plan/06B-Harness工具规划.md)），并验证 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 与分层检查通过。真实服务商的自动审批、命令行交互与 Windows 桌面端完整流程仍待联调。
 - 已在 960×640 和 1280×800 窗口用模拟 IPC 检查界面，覆盖 Before、按服务商选模型、配色切换与恢复。自动化测试覆盖查询目录转人工、允许一次后继续审批和跨轮权限重置。真实服务商的自动审批与 Windows 桌面端完整流程仍待联调。
 - 已用浏览器模拟数据验证 Before 分类折叠、设定编辑与冲突保留、资料档案袋打开和回收错误提示。Rust 测试验证监听释放数据库、校验作品身份及整部临时作品进入 Windows 回收站。
 - 对曾报错的实际作品只做了权限探测。受限进程拒绝删除访问，上一级目录也拒绝创建同级测试目录。实际作品的回收仍待在具备权限的 Windows 进程内确认。维护入口是 `trash_recent` 与 `recycle_error`。
