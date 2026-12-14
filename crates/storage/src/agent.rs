@@ -16,8 +16,13 @@ use zembla_core::{
 };
 
 pub mod conversations;
+pub mod search;
+pub mod shell;
 
 pub const MAX_DOCUMENT: usize = 96 * 1024;
+pub const MAX_READ_DOCUMENT: usize = 2 * 1024 * 1024;
+const MAX_SLICE_BYTES: usize = 64 * 1024;
+const DEFAULT_SLICE_LINES: u32 = 300;
 
 pub struct Document {
     pub text: String,
@@ -86,7 +91,7 @@ pub fn entry_references(
         .collect())
 }
 
-fn readable(path: &WorkPath, manifest: &Manifest) -> bool {
+pub(crate) fn readable(path: &WorkPath, manifest: &Manifest) -> bool {
     path.to_relative_path_buf()
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -122,17 +127,62 @@ pub fn require_manuscript(manifest: &Manifest, path: &WorkPath) -> Result<()> {
     validate_target(&manifest.groups, FileKind::Manuscript, path)
 }
 
-pub fn read_markdown(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) -> Result<Document> {
+pub struct DocumentSlice {
+    pub text: String,
+    pub frontmatter_head: String,
+    pub bytes: Vec<u8>,
+    pub hash: String,
+    pub read_only: bool,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub kind: String,
+    pub size_bytes: Option<u32>,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub word_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchEdit {
+    pub old_text: String,
+    pub new_text: String,
+}
+
+fn kind_label(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Outline => "outline",
+        FileKind::Manuscript => "manuscript",
+        FileKind::Entry => "entry",
+        FileKind::Material => "material",
+        FileKind::Guide => "guide",
+        FileKind::Board => "workbench",
+        FileKind::Other => "other",
+    }
+}
+
+fn read_markdown_with_limit(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &WorkPath,
+    max_bytes: usize,
+    limit_message: &str,
+) -> Result<Document> {
     if !readable(path, manifest) {
         return Err(Error::InvalidPath(
             "请选择作品内容目录中的 Markdown 文件。".into(),
         ));
     }
-    let bytes = root.read_head(path, MAX_DOCUMENT + 1)?;
-    if bytes.len() > MAX_DOCUMENT {
-        return Err(Error::InvalidPath(
-            "文件超过 Harness 单次读取上限（96 KiB）。".into(),
-        ));
+    let bytes = root.read_head(path, max_bytes + 1)?;
+    if bytes.len() > max_bytes {
+        return Err(Error::InvalidPath(limit_message.into()));
     }
     let detected = detect_text(&bytes);
     let text = detected
@@ -146,8 +196,299 @@ pub fn read_markdown(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) -> R
     })
 }
 
+pub fn read_markdown(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) -> Result<Document> {
+    read_markdown_with_limit(
+        root,
+        manifest,
+        path,
+        MAX_DOCUMENT,
+        "文件超过 Harness 单次读取上限（96 KiB）。",
+    )
+}
+
+pub fn read_markdown_full(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &WorkPath,
+) -> Result<Document> {
+    read_markdown_with_limit(
+        root,
+        manifest,
+        path,
+        MAX_READ_DOCUMENT,
+        "文件超过 Harness 单次读取上限（2 MiB）。",
+    )
+}
+
+pub fn read_markdown_range(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &WorkPath,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<DocumentSlice> {
+    let doc = read_markdown_full(root, manifest, path)?;
+    let mut head_end = (16 * 1024).min(doc.text.len());
+    while !doc.text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let frontmatter_head = doc.text[..head_end].to_owned();
+    let lines: Vec<&str> = doc.text.split('\n').collect();
+    let total_lines = if doc.text.is_empty() {
+        0
+    } else {
+        u32::try_from(lines.len()).unwrap_or(u32::MAX)
+    };
+
+    if start_line.is_none() && end_line.is_none() && doc.text.len() <= MAX_DOCUMENT {
+        return Ok(DocumentSlice {
+            text: doc.text,
+            frontmatter_head,
+            bytes: doc.bytes,
+            hash: doc.hash,
+            read_only: doc.read_only,
+            total_lines,
+            start_line: if total_lines == 0 { 0 } else { 1 },
+            end_line: total_lines,
+            truncated: false,
+        });
+    }
+
+    if total_lines == 0 {
+        return Ok(DocumentSlice {
+            text: String::new(),
+            frontmatter_head,
+            bytes: doc.bytes,
+            hash: doc.hash,
+            read_only: doc.read_only,
+            total_lines: 0,
+            start_line: 0,
+            end_line: 0,
+            truncated: false,
+        });
+    }
+
+    let start = start_line.unwrap_or(1).max(1);
+    if start > total_lines {
+        return Ok(DocumentSlice {
+            text: String::new(),
+            frontmatter_head,
+            bytes: doc.bytes,
+            hash: doc.hash,
+            read_only: doc.read_only,
+            total_lines,
+            start_line: start,
+            end_line: start.saturating_sub(1),
+            truncated: false,
+        });
+    }
+
+    let requested_end = end_line
+        .unwrap_or_else(|| start.saturating_add(DEFAULT_SLICE_LINES - 1))
+        .max(start)
+        .min(total_lines);
+
+    let mut out = String::new();
+    let mut actual_end = start.saturating_sub(1);
+    let mut byte_capped = false;
+    for line_no in start..=requested_end {
+        let line = lines[(line_no - 1) as usize];
+        let addition = if out.is_empty() {
+            line.len()
+        } else {
+            line.len() + 1
+        };
+        if !out.is_empty() && out.len() + addition > MAX_SLICE_BYTES {
+            byte_capped = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+        actual_end = line_no;
+    }
+
+    let truncated = byte_capped || actual_end < total_lines;
+    Ok(DocumentSlice {
+        text: out,
+        frontmatter_head,
+        bytes: doc.bytes,
+        hash: doc.hash,
+        read_only: doc.read_only,
+        total_lines,
+        start_line: start,
+        end_line: actual_end,
+        truncated,
+    })
+}
+
+pub fn list_directory(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    directory: Option<&WorkPath>,
+    pattern: Option<&str>,
+    recursive: bool,
+    limit: Option<u32>,
+) -> Result<(Vec<DirectoryEntry>, bool)> {
+    let limit = limit.unwrap_or(100).clamp(1, 200) as usize;
+    let matcher = match pattern.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw.len() <= 128 => Some(
+            glob::Pattern::new(&raw.to_ascii_lowercase())
+                .map_err(|_| Error::InvalidPath("目录匹配通配符无效。".into()))?,
+        ),
+        Some(_) => return Err(Error::InvalidPath("目录匹配通配符过长。".into())),
+        None => None,
+    };
+
+    let prefix_key =
+        directory.map(|path| format!("{}/", zembla_core::naming::comparison_key(path.as_str())));
+
+    let mut entries = Vec::new();
+    let mut seen_dirs = std::collections::BTreeSet::new();
+
+    if !recursive {
+        let top_groups = [
+            manifest.groups.outline.as_str(),
+            manifest.groups.manuscript.as_str(),
+            manifest.groups.entries.as_str(),
+            manifest.groups.materials.as_str(),
+            manifest.groups.guides.as_str(),
+            manifest.groups.workbench.as_str(),
+        ];
+        if let Some(dir) = directory {
+            match root.list_directory_entries(dir, false) {
+                Ok(disk_entries) => {
+                    for entry in disk_entries {
+                        if !entry.is_dir {
+                            continue;
+                        }
+                        if let Some(rel) = entry
+                            .path
+                            .as_str()
+                            .strip_prefix(&format!("{}/", dir.as_str()))
+                            && !rel.contains('/')
+                        {
+                            seen_dirs.insert(entry.path.to_string());
+                        }
+                    }
+                }
+                Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        } else {
+            for group in top_groups {
+                let normalized = group.trim_matches(['/', '\\']);
+                if let Ok(path) = WorkPath::new(normalized)
+                    && root.inspect_entry(&path).is_ok_and(|entry| entry.is_dir)
+                {
+                    seen_dirs.insert(path.to_string());
+                }
+            }
+        }
+    }
+
+    for dir_path in seen_dirs {
+        let wp = WorkPath::new(&dir_path)?;
+        let kind = classify_file(&wp, &manifest.groups);
+        if kind == FileKind::Other {
+            continue;
+        }
+        let name = dir_path.rsplit('/').next().unwrap_or(&dir_path);
+        if let Some(pat) = matcher.as_ref()
+            && !pat.matches(&dir_path.to_ascii_lowercase())
+            && !pat.matches(&name.to_ascii_lowercase())
+        {
+            continue;
+        }
+        entries.push(DirectoryEntry {
+            path: dir_path,
+            is_dir: true,
+            kind: kind_label(kind).to_owned(),
+            size_bytes: None,
+            title: None,
+            status: None,
+            word_count: None,
+        });
+    }
+
+    for item in list_active_files(db)? {
+        if !readable(&item.path, manifest) {
+            continue;
+        }
+        let path_str = item.path.as_str();
+        if let Some(prefix) = prefix_key.as_ref() {
+            let path_key = zembla_core::naming::comparison_key(path_str);
+            let Some(rest) = path_key.strip_prefix(prefix) else {
+                continue;
+            };
+            if !recursive && rest.contains('/') {
+                continue;
+            }
+        } else if !recursive && path_str.contains('/') {
+            continue;
+        }
+
+        let file_name = path_str.rsplit('/').next().unwrap_or(path_str);
+        if let Some(pat) = matcher.as_ref()
+            && !pat.matches(&path_str.to_ascii_lowercase())
+            && !pat.matches(&file_name.to_ascii_lowercase())
+        {
+            continue;
+        }
+
+        let mut size_bytes = None;
+        let mut title = None;
+        let mut status = None;
+        let mut word_count = None;
+        if let Ok(bytes) = root.read_head(&item.path, 256 * 1024 + 1) {
+            if bytes.len() <= 256 * 1024 {
+                size_bytes = Some(u32::try_from(bytes.len()).unwrap_or(u32::MAX));
+                if let Some(text) = detect_text(&bytes).text {
+                    let fm = zembla_core::tree::extract_frontmatter_summary(&text);
+                    title = fm.title;
+                    status = fm.status.map(|s| match s {
+                        zembla_core::tree::NodeStatus::Draft => "draft".to_owned(),
+                        zembla_core::tree::NodeStatus::Revising => "revising".to_owned(),
+                        zembla_core::tree::NodeStatus::Done => "done".to_owned(),
+                    });
+                    word_count = Some(
+                        u32::try_from(zembla_core::wordcount::count(&text).chars)
+                            .unwrap_or(u32::MAX),
+                    );
+                }
+            } else {
+                let head = &bytes[..8192.min(bytes.len())];
+                let text = String::from_utf8_lossy(head);
+                let fm = zembla_core::tree::extract_frontmatter_summary(&text);
+                title = fm.title;
+                status = fm.status.map(|s| match s {
+                    zembla_core::tree::NodeStatus::Draft => "draft".to_owned(),
+                    zembla_core::tree::NodeStatus::Revising => "revising".to_owned(),
+                    zembla_core::tree::NodeStatus::Done => "done".to_owned(),
+                });
+            }
+        }
+
+        entries.push(DirectoryEntry {
+            path: item.path.to_string(),
+            is_dir: false,
+            kind: kind_label(item.kind).to_owned(),
+            size_bytes,
+            title,
+            status,
+            word_count,
+        });
+    }
+
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+    Ok((entries, truncated))
+}
+
 fn validate_content(content: &str) -> Result<()> {
-    if content.len() > MAX_DOCUMENT || content.contains('\0') {
+    if content.len() > MAX_READ_DOCUMENT || content.contains('\0') {
         return Err(Error::InvalidPath("建议正文过长或包含无效字符。".into()));
     }
     Ok(())
@@ -159,11 +500,81 @@ fn verify_base(
     path: &WorkPath,
     hash: &str,
 ) -> Result<Document> {
-    let current = read_markdown(root, manifest, path)?;
+    let current = read_markdown_full(root, manifest, path)?;
     if current.hash != hash {
         return Err(Error::Conflict("文件已变化，请重新读取后生成建议。".into()));
     }
     Ok(current)
+}
+
+pub fn apply_patch_edits(original_lf: &str, edits: &[PatchEdit]) -> Result<String> {
+    if edits.is_empty() || edits.len() > 20 {
+        return Err(Error::InvalidPath(
+            "局部修改每次需要提供 1 至 20 条替换片段。".into(),
+        ));
+    }
+
+    let mut spans: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let old_lf = normalize_to_lf(&edit.old_text);
+        if old_lf.is_empty() {
+            return Err(Error::InvalidPath("局部修改的原文锚点不能为空。".into()));
+        }
+        let mut matches = original_lf.match_indices(&old_lf);
+        let Some((start, _)) = matches.next() else {
+            return Err(Error::InvalidPath(
+                "未在文稿中找到匹配的原文片段，请重新读取核对原文。".into(),
+            ));
+        };
+        if matches.next().is_some() {
+            return Err(Error::InvalidPath(
+                "匹配的原文片段在文中出现多次，请补充前后文使其唯一。".into(),
+            ));
+        }
+        let end = start + old_lf.len();
+        spans.push((start, end, normalize_to_lf(&edit.new_text)));
+    }
+
+    spans.sort_by_key(|(start, _, _)| *start);
+    for pair in spans.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return Err(Error::InvalidPath(
+                "多处局部修改的范围存在重叠，请合并后重试。".into(),
+            ));
+        }
+    }
+
+    let mut result = String::with_capacity(original_lf.len());
+    let mut cursor = 0;
+    for (start, end, replacement) in spans {
+        result.push_str(&original_lf[cursor..start]);
+        result.push_str(&replacement);
+        cursor = end;
+    }
+    result.push_str(&original_lf[cursor..]);
+    if result == original_lf {
+        return Err(Error::InvalidPath("建议未改变文稿内容。".into()));
+    }
+    Ok(result)
+}
+
+pub fn verify_patch(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &WorkPath,
+    hash: &str,
+    edits: &[PatchEdit],
+) -> Result<(Document, String)> {
+    if !editable_document(manifest, path) {
+        return Err(Error::InvalidPath("当前只支持修改大纲和正文文稿。".into()));
+    }
+    let current = verify_base(root, manifest, path, hash)?;
+    if current.read_only {
+        return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
+    }
+    let next = apply_patch_edits(&current.text, edits)?;
+    validate_content(&next)?;
+    Ok((current, next))
 }
 
 pub fn verify_edit(
@@ -418,5 +829,147 @@ mod tests {
         assert!(trash_manuscript(&root, &db, &manifest, &source, b"current".to_vec()).is_err());
         assert!(!root.exists_exact_case(&source).unwrap());
         assert_eq!(root.read(&renamed).unwrap(), b"current");
+    }
+
+    #[test]
+    fn reads_large_markdown_in_line_ranges_with_full_hash_and_lists_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = crate::work::create_work(temp.path(), "分页测试", vec![]).unwrap();
+        let root = WorkRoot::new(&directory).unwrap();
+        let manifest = serde_json::from_slice::<Manifest>(
+            &root.read(&WorkPath::new("zembla.json").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+
+        let mut lines = vec![
+            "---".to_owned(),
+            "title: 长章".to_owned(),
+            "status: revising".to_owned(),
+            "---".to_owned(),
+        ];
+        for i in 1..=350 {
+            lines.push(format!(
+                "第 {i} 行：雨夜钟声回荡在旧巷之间。{}",
+                "雨".repeat(80)
+            ));
+        }
+        let body = lines.join("\n");
+        let path = WorkPath::new("正文/长章.md").unwrap();
+        root.write(&path, body.as_bytes()).unwrap();
+        scan_work(&root, &db, &manifest).unwrap();
+
+        let expected_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        let slice = read_markdown_range(&root, &manifest, &path, Some(340), Some(354)).unwrap();
+        assert_eq!(slice.hash, expected_hash);
+        assert_eq!(slice.total_lines, 354);
+        assert_eq!(slice.start_line, 340);
+        assert_eq!(slice.end_line, 354);
+        assert!(!slice.truncated);
+        assert!(slice.text.contains("第 350 行"));
+
+        let default_slice = read_markdown_range(&root, &manifest, &path, None, None).unwrap();
+        assert!(default_slice.truncated);
+        assert_eq!(default_slice.start_line, 1);
+        assert_eq!(default_slice.hash, expected_hash);
+
+        let (entries, list_trunc) = list_directory(
+            &root,
+            &db,
+            &manifest,
+            Some(&WorkPath::new("正文").unwrap()),
+            Some("*.md"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(!list_trunc);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.as_deref(), Some("长章"));
+        assert_eq!(entries[0].status.as_deref(), Some("revising"));
+        assert!(entries[0].word_count.unwrap_or(0) > 1000);
+    }
+
+    #[test]
+    fn verifies_unique_non_overlapping_patch_edits_and_rejects_ambiguous_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = crate::work::create_work(temp.path(), "补丁测试", vec![]).unwrap();
+        let root = WorkRoot::new(&directory).unwrap();
+        let manifest = serde_json::from_slice::<Manifest>(
+            &root.read(&WorkPath::new("zembla.json").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let path = WorkPath::new("正文/第一章.md").unwrap();
+        let original = "第一段：雨落下来。\n重复句。\n第二段：灯亮起来。\n重复句。\n";
+        root.write(&path, original.as_bytes()).unwrap();
+        let doc = read_markdown_full(&root, &manifest, &path).unwrap();
+
+        assert!(
+            verify_patch(
+                &root,
+                &manifest,
+                &path,
+                &doc.hash,
+                &[PatchEdit {
+                    old_text: "不存在".into(),
+                    new_text: "替换".into(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(
+            verify_patch(
+                &root,
+                &manifest,
+                &path,
+                &doc.hash,
+                &[PatchEdit {
+                    old_text: "重复句。".into(),
+                    new_text: "唯一句。".into(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(
+            verify_patch(
+                &root,
+                &manifest,
+                &path,
+                &doc.hash,
+                &[
+                    PatchEdit {
+                        old_text: "第一段：雨落下来。".into(),
+                        new_text: "第一段：雨停了。".into(),
+                    },
+                    PatchEdit {
+                        old_text: "雨落下来。".into(),
+                        new_text: "雨大了。".into(),
+                    },
+                ],
+            )
+            .is_err()
+        );
+
+        let (_doc, patched) = verify_patch(
+            &root,
+            &manifest,
+            &path,
+            &doc.hash,
+            &[
+                PatchEdit {
+                    old_text: "第一段：雨落下来。".into(),
+                    new_text: "第一段：暴雨如注。".into(),
+                },
+                PatchEdit {
+                    old_text: "第二段：灯亮起来。".into(),
+                    new_text: "第二段：街灯熄灭。".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            patched,
+            "第一段：暴雨如注。\n重复句。\n第二段：街灯熄灭。\n重复句。\n"
+        );
     }
 }

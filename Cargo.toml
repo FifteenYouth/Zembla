@@ -50,6 +50,8 @@ similar = "3.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 yaml_serde = "0.10.7"
 trash = "5.3.0"
+regex = "1.13.1"
+glob = "0.3.4"
 
 # 网络与密钥
 # reqwest 0.13 起 TLS 特性改名为 rustls（旧名 rustls-tls 已移除）

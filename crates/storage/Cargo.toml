@@ -28,6 +28,12 @@ blake3.workspace = true
 zstd.workspace = true
 trash.workspace = true
 ulid.workspace = true
+regex.workspace = true
+glob.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile.workspace = true

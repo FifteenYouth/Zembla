@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tauri::{AppHandle, State, ipc::Channel};
 use zembla_core::path::WorkPath;
@@ -375,6 +375,10 @@ pub struct AgentDocument {
     pub text: String,
     pub hash: String,
     pub read_only: bool,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub truncated: bool,
     pub entry_refs: Vec<AgentEntryReference>,
 }
 
@@ -383,6 +387,12 @@ pub struct AgentEntryReference {
     pub field: String,
     pub target: String,
     pub candidates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct AgentPatchEdit {
+    pub old_text: String,
+    pub new_text: String,
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -397,6 +407,11 @@ pub enum AgentChangeRequest {
         path: String,
         base_hash: String,
         content: String,
+    },
+    Patch {
+        path: String,
+        base_hash: String,
+        edits: Vec<AgentPatchEdit>,
     },
     Trash {
         path: String,
@@ -426,6 +441,78 @@ pub struct AgentChangePreview {
     kind: AgentChangeKind,
     pub before: Option<String>,
     pub after: Option<String>,
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentDirectoryEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub kind: String,
+    pub size_bytes: Option<u32>,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub word_count: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentDirectoryListing {
+    pub entries: Vec<AgentDirectoryEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSearchMatch {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub snippet: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSearchResult {
+    pub matches: Vec<AgentSearchMatch>,
+    pub total_matches: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentShellKind {
+    GitBash,
+    Pwsh,
+    Powershell5,
+}
+
+impl From<agent::shell::ShellKind> for AgentShellKind {
+    fn from(value: agent::shell::ShellKind) -> Self {
+        match value {
+            agent::shell::ShellKind::GitBash => Self::GitBash,
+            agent::shell::ShellKind::Pwsh => Self::Pwsh,
+            agent::shell::ShellKind::Powershell5 => Self::Powershell5,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentShellInfo {
+    pub kind: AgentShellKind,
+    pub executable: String,
+    pub version: Option<String>,
+    pub display_name: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentCommandOutcome {
+    pub shell_kind: AgentShellKind,
+    pub shell_name: String,
+    pub cwd: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
 }
 
 type WorkManager = zembla_storage::work_manager::WorkManager;
@@ -584,11 +671,223 @@ pub async fn agent_list_files(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_list_directory(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    directory: Option<String>,
+    pattern: Option<String>,
+    recursive: bool,
+    limit: Option<u32>,
+) -> Result<AgentDirectoryListing, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let directory = directory.map(path).transpose()?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let (entries, truncated) = agent::list_directory(
+            &root,
+            work.db(),
+            work.manifest(),
+            directory.as_ref(),
+            pattern.as_deref(),
+            recursive,
+            limit,
+        )?;
+        Ok(AgentDirectoryListing {
+            entries: entries
+                .into_iter()
+                .map(|entry| AgentDirectoryEntry {
+                    path: entry.path,
+                    is_dir: entry.is_dir,
+                    kind: entry.kind,
+                    size_bytes: entry.size_bytes,
+                    title: entry.title,
+                    status: entry.status,
+                    word_count: entry.word_count,
+                })
+                .collect(),
+            truncated,
+        })
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize, Type)]
+pub struct AgentSearchRequest {
+    pub query: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub directory: Option<String>,
+    pub max_matches: Option<u32>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_search_text(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    request: AgentSearchRequest,
+) -> Result<AgentSearchResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let directory = request.directory.map(path).transpose()?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let result = agent::search::search_text(
+            &root,
+            work.db(),
+            work.manifest(),
+            agent::search::SearchOptions {
+                query: &request.query,
+                is_regex: request.regex,
+                case_sensitive: request.case_sensitive,
+                directory: directory.as_ref(),
+                max_matches: request.max_matches,
+            },
+        )?;
+        Ok(AgentSearchResult {
+            matches: result
+                .matches
+                .into_iter()
+                .map(|m| AgentSearchMatch {
+                    path: m.path,
+                    line: m.line,
+                    column: m.column,
+                    snippet: m.snippet,
+                })
+                .collect(),
+            total_matches: result.total_matches,
+            truncated: result.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_get_shell_info() -> Result<Option<AgentShellInfo>, AppError> {
+    blocking(move || {
+        Ok(agent::shell::detect_shell().map(|info| AgentShellInfo {
+            kind: info.kind.into(),
+            executable: info.executable,
+            version: info.version,
+            display_name: info.display_name,
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_run_command(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    command: String,
+    cwd: Option<String>,
+    timeout_seconds: Option<u32>,
+    run_id: Option<String>,
+) -> Result<AgentCommandOutcome, AppError> {
+    let manager = services.manager.clone();
+    let commands = services.agent_commands.clone();
+    conversation_area(area)?;
+    let cwd = cwd.map(path).transpose()?;
+    blocking(move || {
+        let (root, db, manifest, read_only) = {
+            let manager = manager.lock().map_err(|_| busy())?;
+            let (work, root) = active(&manager, &work_id)?;
+            (
+                root,
+                Arc::clone(work.db()),
+                work.manifest().clone(),
+                work.read_only(),
+            )
+        };
+
+        struct CommandGuard {
+            map: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
+            id: Option<String>,
+        }
+        impl Drop for CommandGuard {
+            fn drop(&mut self) {
+                if let Some(id) = self.id.as_deref()
+                    && let Ok(mut guard) = self.map.lock()
+                {
+                    guard.remove(id);
+                }
+            }
+        }
+
+        let cancel_flag = if let Some(ref id) = run_id {
+            let flag = Arc::new(AtomicBool::new(false));
+            commands
+                .lock()
+                .map_err(|_| busy())?
+                .insert(id.clone(), Arc::clone(&flag));
+            Some(flag)
+        } else {
+            None
+        };
+        let _guard = CommandGuard {
+            map: commands,
+            id: run_id,
+        };
+
+        let outcome = agent::shell::run_command(
+            &root,
+            &db,
+            &manifest,
+            agent::shell::CommandOptions {
+                read_only,
+                command: &command,
+                cwd: cwd.as_ref(),
+                timeout_seconds,
+                cancel_flag: cancel_flag.as_deref(),
+            },
+        )?;
+        Ok(AgentCommandOutcome {
+            shell_kind: outcome.shell_kind.into(),
+            shell_name: outcome.shell_name,
+            cwd: outcome.cwd,
+            exit_code: outcome.exit_code,
+            timed_out: outcome.timed_out,
+            cancelled: outcome.cancelled,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            truncated: outcome.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn agent_cancel_command(
+    services: State<'_, WorkServices>,
+    run_id: String,
+) -> Result<bool, AppError> {
+    let guard = services.agent_commands.lock().map_err(|_| busy())?;
+    if let Some(flag) = guard.get(&run_id) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn agent_read_file(
     services: State<'_, WorkServices>,
     work_id: String,
     area: String,
     file: String,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
 ) -> Result<AgentDocument, AppError> {
     let manager = services.manager.clone();
     let area = conversation_area(area)?;
@@ -596,9 +895,14 @@ pub async fn agent_read_file(
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
-        let doc = agent::read_markdown(&root, work.manifest(), &file)?;
-        let entry_refs =
-            agent::entry_references(&root, work.db(), work.manifest(), &file, &doc.text)?;
+        let doc = agent::read_markdown_range(&root, work.manifest(), &file, start_line, end_line)?;
+        let entry_refs = agent::entry_references(
+            &root,
+            work.db(),
+            work.manifest(),
+            &file,
+            &doc.frontmatter_head,
+        )?;
         let editable = if area == conversations::Area::Manuscript {
             agent::require_manuscript(work.manifest(), &file).is_ok()
         } else {
@@ -608,6 +912,10 @@ pub async fn agent_read_file(
             text: doc.text,
             hash: doc.hash,
             read_only: doc.read_only || work.read_only() || !editable,
+            total_lines: doc.total_lines,
+            start_line: doc.start_line,
+            end_line: doc.end_line,
+            truncated: doc.truncated,
             entry_refs: entry_refs
                 .into_iter()
                 .map(|reference| AgentEntryReference {
@@ -642,7 +950,7 @@ pub async fn agent_propose_change(
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
         let manifest = work.manifest();
-        let (file, change, kind, before, after) = match request {
+        let (file, change, kind, before, after, diff) = match request {
             AgentChangeRequest::Create {
                 name,
                 directory,
@@ -658,6 +966,7 @@ pub async fn agent_propose_change(
                     AgentChangeKind::Create,
                     None,
                     after,
+                    None,
                 )
             }
             AgentChangeRequest::Edit {
@@ -670,6 +979,11 @@ pub async fn agent_propose_change(
                     agent::require_manuscript(manifest, &file)?;
                 }
                 let doc = agent::verify_edit(&root, manifest, &file, &base_hash, &content)?;
+                let diff = Some(zembla_snapshot::unified_diff(
+                    file.as_str(),
+                    &doc.text,
+                    &content,
+                ));
                 let after = Some(content.clone());
                 (
                     file,
@@ -677,6 +991,40 @@ pub async fn agent_propose_change(
                     AgentChangeKind::Edit,
                     Some(doc.text),
                     after,
+                    diff,
+                )
+            }
+            AgentChangeRequest::Patch {
+                path: file,
+                base_hash,
+                edits,
+            } => {
+                let file = path(file)?;
+                if area == conversations::Area::Manuscript {
+                    agent::require_manuscript(manifest, &file)?;
+                }
+                let mapped: Vec<agent::PatchEdit> = edits
+                    .into_iter()
+                    .map(|edit| agent::PatchEdit {
+                        old_text: edit.old_text,
+                        new_text: edit.new_text,
+                    })
+                    .collect();
+                let (doc, content) =
+                    agent::verify_patch(&root, manifest, &file, &base_hash, &mapped)?;
+                let diff = Some(zembla_snapshot::unified_diff(
+                    file.as_str(),
+                    &doc.text,
+                    &content,
+                ));
+                let after = Some(content.clone());
+                (
+                    file,
+                    PendingAction::Edit { base_hash, content },
+                    AgentChangeKind::Edit,
+                    Some(doc.text),
+                    after,
+                    diff,
                 )
             }
             AgentChangeRequest::Trash {
@@ -690,6 +1038,7 @@ pub async fn agent_propose_change(
                     PendingAction::Trash { base_hash },
                     AgentChangeKind::Trash,
                     Some(doc.text),
+                    None,
                     None,
                 )
             }
@@ -707,6 +1056,7 @@ pub async fn agent_propose_change(
             kind,
             before,
             after,
+            diff,
         };
         let mut pending = pending.lock().map_err(|_| busy())?;
         pending.retain(|_, proposal| proposal.db.strong_count() != 0);

@@ -35,6 +35,7 @@ pub struct OpenWork {
 #[derive(Default)]
 pub struct WorkServices {
     pub(crate) agent_changes: Arc<Mutex<HashMap<String, crate::commands::agent::PendingChange>>>,
+    pub(crate) agent_commands: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
     pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,

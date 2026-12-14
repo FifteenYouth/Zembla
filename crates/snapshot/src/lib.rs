@@ -5,9 +5,6 @@
 //! - `manual` / `agent` / `restore` / `external` 无时间节流；
 //! - 所有快照按 `blake3` 哈希去重，连续两次相同内容不产生新快照也不产生新 `blob`。
 
-// `similar` 将在 T4.1 diff 功能中使用。
-#![allow(unused_crate_dependencies)]
-
 pub mod error;
 
 pub use error::{Error, Result};
@@ -163,6 +160,15 @@ pub fn list_snapshots(db: &WorkDb, file_id: &str) -> Result<Vec<SnapshotRecord>>
 /// 统计数据库内 `blobs` 表的去重记录数。
 pub fn count_blobs(db: &WorkDb) -> Result<usize> {
     Ok(storage_count_blobs(db)?)
+}
+
+/// 生成统一上下文 diff 文本（供 Agent 改稿审阅与预览）。
+pub fn unified_diff(path: &str, before: &str, after: &str) -> String {
+    similar::TextDiff::from_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .header(path, path)
+        .to_string()
 }
 
 fn parse_utc_epoch_secs(ts: &str) -> Option<i64> {
@@ -332,5 +338,18 @@ mod tests {
         .unwrap();
         assert!(s3.is_some());
         assert_eq!(list_snapshots(&db, &file_id).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn builds_unified_diff_with_path_headers() {
+        let diff = unified_diff(
+            "正文/第一章.md",
+            "第一句。\n第二句。\n",
+            "第一句。\n改后第二句。\n",
+        );
+        assert!(diff.contains("--- 正文/第一章.md"));
+        assert!(diff.contains("+++ 正文/第一章.md"));
+        assert!(diff.contains("-第二句。"));
+        assert!(diff.contains("+改后第二句。"));
     }
 }
