@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Plus,
   ShieldCheck,
+  Square,
   X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -416,15 +417,22 @@ export function AgentSidebar({
                   </div>
                 )}
                 <p className="mt-2 text-[12px] leading-5 text-ink-soft">
-                  {approvalRequest.tool === "list_files"
+                  {approvalRequest.tool === "list_files" ||
+                  approvalRequest.tool === "list_directory"
                     ? t.reviewList
                     : approvalRequest.tool === "read_file"
                       ? t.reviewRead
-                      : change?.kind === "trash"
-                        ? t.trashDescription
-                        : change
-                          ? t.reviewWrite
-                          : t.reviewChange}
+                      : approvalRequest.tool === "search_text"
+                        ? t.reviewSearch
+                        : approvalRequest.tool === "get_editor_context"
+                          ? t.reviewEditor
+                          : approvalRequest.tool === "run_command"
+                            ? t.reviewShell
+                            : change?.kind === "trash"
+                              ? t.trashDescription
+                              : change
+                                ? t.reviewWrite
+                                : t.reviewChange}
                 </p>
                 <div className="mt-3 flex justify-end gap-2">
                   <button
@@ -574,15 +582,27 @@ export function AgentSidebar({
                   disabled={busy || readOnly || Boolean(proposal)}
                   onSelect={setPermission}
                 />
-                <button
-                  type="submit"
-                  aria-label={t.send}
-                  title={t.sendShortcut}
-                  disabled={!sendEnabled}
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
-                >
-                  <ArrowUp size={17} aria-hidden="true" />
-                </button>
+                {busy && !approvalRequest ? (
+                  <button
+                    type="button"
+                    aria-label={t.stop}
+                    title={t.stop}
+                    onClick={() => store.getState().stop()}
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-danger text-white transition-colors hover:opacity-90"
+                  >
+                    <Square size={13} fill="currentColor" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    aria-label={t.send}
+                    title={t.sendShortcut}
+                    disabled={!sendEnabled}
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
+                  >
+                    <ArrowUp size={17} aria-hidden="true" />
+                  </button>
+                )}
               </div>
             </div>
             {activePath && (
@@ -743,7 +763,25 @@ function Message({
   );
 }
 
-function ChangePreview({ proposal }: { proposal: Pick<AgentChange, "kind" | "before" | "after"> }) {
+function ChangePreview({
+  proposal,
+}: {
+  proposal: Pick<AgentChange, "kind" | "before" | "after" | "diff">;
+}) {
+  if (proposal.diff) {
+    return (
+      <div className="min-w-0">
+        <p className="mb-1 text-[11px] text-ink-soft">{t.diff}</p>
+        <pre
+          tabIndex={0}
+          aria-label={t.diff}
+          className="max-h-48 overflow-auto rounded-sm border border-line bg-bg p-2 font-mono text-[12px] break-words whitespace-pre-wrap"
+        >
+          {proposal.diff}
+        </pre>
+      </div>
+    );
+  }
   return (
     <>
       {[

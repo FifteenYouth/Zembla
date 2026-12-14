@@ -25,7 +25,12 @@ export const commands = {
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
 	agentUpdateSession: (workId: string, area: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_update_session", { workId, area, id, input }, options),
 	agentListFiles: (workId: string, area: string, directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_list_files", { workId, area, directory }, options),
-	agentReadFile: (workId: string, area: string, file: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentDocument>("agent_read_file", { workId, area, file }, options),
+	agentListDirectory: (workId: string, area: string, directory: string | null, pattern: string | null, recursive: boolean, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentDirectoryListing_Serialize>("agent_list_directory", { workId, area, directory, pattern, recursive, limit }, options),
+	agentSearchText: (workId: string, area: string, request: AgentSearchRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentSearchResult>("agent_search_text", { workId, area, request }, options),
+	agentGetShellInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AgentShellInfo_Serialize | null>("agent_get_shell_info", undefined, options),
+	agentRunCommand: (workId: string, area: string, command: string, cwd: string | null, timeoutSeconds: number | null, runId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentCommandOutcome_Serialize>("agent_run_command", { workId, area, command, cwd, timeoutSeconds, runId }, options),
+	agentCancelCommand: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_cancel_command", { runId }, options),
+	agentReadFile: (workId: string, area: string, file: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentDocument>("agent_read_file", { workId, area, file, startLine, endLine }, options),
 	agentProposeChange: (workId: string, area: string, request: AgentChangeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentChangePreview_Serialize>("agent_propose_change", { workId, area, request }, options),
 	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval }, options),
 	agentDiscardChange: (changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_change", { changeId }, options),
@@ -121,6 +126,7 @@ export type AgentChangePreview_Deserialize = {
 	kind: AgentChangeKind,
 	before?: string | null,
 	after?: string | null,
+	diff?: string | null,
 };
 
 export type AgentChangePreview_Serialize = {
@@ -129,23 +135,88 @@ export type AgentChangePreview_Serialize = {
 	kind: AgentChangeKind,
 	before: string | null,
 	after: string | null,
+	diff: string | null,
 };
 
 export type AgentChangeRequest = AgentChangeRequest_Serialize | AgentChangeRequest_Deserialize;
 
-export type AgentChangeRequest_Deserialize = { kind: "create"; name: string; directory?: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "trash"; path: string; base_hash: string };
+export type AgentChangeRequest_Deserialize = { kind: "create"; name: string; directory?: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "trash"; path: string; base_hash: string };
 
-export type AgentChangeRequest_Serialize = { kind: "create"; name: string; directory: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "trash"; path: string; base_hash: string };
+export type AgentChangeRequest_Serialize = { kind: "create"; name: string; directory: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "trash"; path: string; base_hash: string };
+
+export type AgentCommandOutcome = AgentCommandOutcome_Serialize | AgentCommandOutcome_Deserialize;
+
+export type AgentCommandOutcome_Deserialize = {
+	shell_kind: AgentShellKind,
+	shell_name: string,
+	cwd: string,
+	exit_code?: number | null,
+	timed_out: boolean,
+	cancelled: boolean,
+	stdout: string,
+	stderr: string,
+	truncated: boolean,
+};
+
+export type AgentCommandOutcome_Serialize = {
+	shell_kind: AgentShellKind,
+	shell_name: string,
+	cwd: string,
+	exit_code: number | null,
+	timed_out: boolean,
+	cancelled: boolean,
+	stdout: string,
+	stderr: string,
+	truncated: boolean,
+};
 
 export type AgentCredentialStatus = {
 	endpoint: string,
 	has_key: boolean,
 };
 
+export type AgentDirectoryEntry = AgentDirectoryEntry_Serialize | AgentDirectoryEntry_Deserialize;
+
+export type AgentDirectoryEntry_Deserialize = {
+	path: string,
+	is_dir: boolean,
+	kind: string,
+	size_bytes?: number | null,
+	title?: string | null,
+	status?: string | null,
+	word_count?: number | null,
+};
+
+export type AgentDirectoryEntry_Serialize = {
+	path: string,
+	is_dir: boolean,
+	kind: string,
+	size_bytes: number | null,
+	title: string | null,
+	status: string | null,
+	word_count: number | null,
+};
+
+export type AgentDirectoryListing = AgentDirectoryListing_Serialize | AgentDirectoryListing_Deserialize;
+
+export type AgentDirectoryListing_Deserialize = {
+	entries: AgentDirectoryEntry_Deserialize[],
+	truncated: boolean,
+};
+
+export type AgentDirectoryListing_Serialize = {
+	entries: AgentDirectoryEntry_Serialize[],
+	truncated: boolean,
+};
+
 export type AgentDocument = {
 	text: string,
 	hash: string,
 	read_only: boolean,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
 	entry_refs: AgentEntryReference[],
 };
 
@@ -153,6 +224,11 @@ export type AgentEntryReference = {
 	field: string,
 	target: string,
 	candidates: string[],
+};
+
+export type AgentPatchEdit = {
+	old_text: string,
+	new_text: string,
 };
 
 export type AgentProvider = "deep_seek" | "open_ai" | "compatible";
@@ -171,6 +247,37 @@ export type AgentRoute_Serialize = {
 	endpoint: string,
 	model: string,
 	effort: string,
+};
+
+export type AgentSearchMatch = {
+	path: string,
+	line: number,
+	column: number,
+	snippet: string,
+};
+
+export type AgentSearchRequest = AgentSearchRequest_Serialize | AgentSearchRequest_Deserialize;
+
+export type AgentSearchRequest_Deserialize = {
+	query: string,
+	regex: boolean,
+	case_sensitive: boolean,
+	directory?: string | null,
+	max_matches?: number | null,
+};
+
+export type AgentSearchRequest_Serialize = {
+	query: string,
+	regex: boolean,
+	case_sensitive: boolean,
+	directory: string | null,
+	max_matches: number | null,
+};
+
+export type AgentSearchResult = {
+	matches: AgentSearchMatch[],
+	total_matches: number,
+	truncated: boolean,
 };
 
 export type AgentSettings = AgentSettings_Serialize | AgentSettings_Deserialize;
@@ -210,6 +317,24 @@ export type AgentSettings_Serialize = {
 	extra_models: string[],
 	advanced: AgentAdvanced_Serialize,
 };
+
+export type AgentShellInfo = AgentShellInfo_Serialize | AgentShellInfo_Deserialize;
+
+export type AgentShellInfo_Deserialize = {
+	kind: AgentShellKind,
+	executable: string,
+	version?: string | null,
+	display_name: string,
+};
+
+export type AgentShellInfo_Serialize = {
+	kind: AgentShellKind,
+	executable: string,
+	version: string | null,
+	display_name: string,
+};
+
+export type AgentShellKind = "git_bash" | "pwsh" | "powershell5";
 
 /**  返回给前端的错误。 */
 export type AppError = AppError_Serialize | AppError_Deserialize;

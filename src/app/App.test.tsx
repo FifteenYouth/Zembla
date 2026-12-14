@@ -27,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   agentUpdateSession: vi.fn(),
   agentComplete: vi.fn(),
   agentReadFile: vi.fn(),
+  agentListDirectory: vi.fn(),
+  agentSearchText: vi.fn(),
+  agentGetShellInfo: vi.fn(),
+  agentRunCommand: vi.fn(),
+  agentCancelCommand: vi.fn(),
   agentProposeChange: vi.fn(),
   agentApplyChange: vi.fn(),
   agentListFiles: vi.fn(),
@@ -72,6 +77,11 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentUpdateSession: mocks.agentUpdateSession,
   agentComplete: mocks.agentComplete,
   agentReadFile: mocks.agentReadFile,
+  agentListDirectory: mocks.agentListDirectory,
+  agentSearchText: mocks.agentSearchText,
+  agentGetShellInfo: mocks.agentGetShellInfo,
+  agentRunCommand: mocks.agentRunCommand,
+  agentCancelCommand: mocks.agentCancelCommand,
   agentProposeChange: mocks.agentProposeChange,
   agentApplyChange: mocks.agentApplyChange,
   agentListFiles: mocks.agentListFiles,
@@ -120,6 +130,8 @@ beforeEach(async () => {
   ]);
   mocks.getAgentSettings.mockResolvedValue([deepSeek]);
   mocks.agentListSessions.mockResolvedValue([]);
+  mocks.agentGetShellInfo.mockResolvedValue(null);
+  mocks.agentDiscardChange.mockResolvedValue(undefined);
   mocks.select.mockResolvedValue("D:\\雨城");
   mocks.openWork.mockResolvedValue({
     id: "1",
@@ -223,7 +235,7 @@ function mockAgentConversation() {
   );
 }
 
-function agentToolReply(name: string, args: Record<string, string>) {
+function agentToolReply(name: string, args: Record<string, unknown>) {
   return JSON.stringify({
     role: "assistant",
     content: null,
@@ -1278,5 +1290,60 @@ describe("一级目录导航", () => {
     expect(mocks.openFile).toHaveBeenCalledTimes(1);
     expect(useEditorStore.getState().dirty).toBe(true);
     expect(container.textContent).toContain("磁盘忙");
+  });
+
+  it("propose_patch 展示变更对比并支持点击停止生成中断本轮", async () => {
+    const hash = "c".repeat(64);
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(
+        agentToolReply("propose_patch", {
+          path: firstDraft,
+          base_hash: hash,
+          edits: [{ old_text: "旧句。", new_text: "新句。" }],
+        }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "局部修改已准备。" }));
+    mocks.agentReadFile.mockResolvedValue({ text: "旧句。", hash, read_only: false });
+    mocks.agentApplyChange.mockResolvedValueOnce(firstDraft);
+    mocks.agentProposeChange.mockResolvedValue({
+      id: "patch-1",
+      kind: "edit",
+      path: firstDraft,
+      before: "旧句。",
+      after: "新句。",
+      diff: "--- 正文/第一卷/雨夜.md\n+++ 正文/第一卷/雨夜.md\n-旧句。\n+新句。\n",
+    });
+
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("局部润色");
+    await click("允许一次");
+    await click("允许一次");
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    expect(assistant?.querySelector('pre[aria-label="变更对比"]')?.textContent).toContain("+新句。");
+    await click("确认并应用");
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "patch-1", {
+      kind: "write",
+    });
+
+    let resolvePending: ((value: string) => void) | undefined;
+    mocks.agentComplete.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+    await sendAgentMessage("长任务");
+    const stopButton = assistant?.querySelector<HTMLButtonElement>('button[aria-label="停止生成"]');
+    expect(stopButton).not.toBeNull();
+    await actAndFlush(() => {
+      stopButton?.click();
+    });
+    resolvePending?.(JSON.stringify({ role: "assistant", content: "迟到回复" }));
+    await actAndFlush(() => {});
+    expect(assistant?.textContent).toContain("已停止本轮执行。");
+    expect(assistant?.textContent).not.toContain("迟到回复");
   });
 });

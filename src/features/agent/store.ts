@@ -51,6 +51,7 @@ interface AgentState {
   initialize: () => Promise<void>;
   select: (id: string) => Promise<void>;
   start: () => void;
+  stop: () => void;
   options: (model: string, effort: AgentEffort) => Promise<void>;
   send: (
     text: string,
@@ -65,6 +66,7 @@ interface AgentState {
 
 export function createAgentStore(workId: string, area: WorkspaceArea) {
   let generation = 0;
+  let activeController: AbortController | null = null;
   const initial = {
     sessions: [],
     session: null,
@@ -123,6 +125,10 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       start: () => {
         if (!get().busy) set({ session: null, error: "", progress: [], streaming: "" });
       },
+      stop: () => {
+        activeController?.abort();
+        get().approvalRequest?.decide(false);
+      },
       options: async (model, effort) => {
         const session = get().session;
         if (
@@ -166,6 +172,8 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               role === "notice" ? [] : [{ role, content, model_context }],
           );
           let modelContext: unknown[] | undefined;
+          const controller = new AbortController();
+          activeController = controller;
           try {
             const reply = await runHarness({
               workId,
@@ -175,6 +183,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               history,
               activePath,
               isCurrent,
+              signal: controller.signal,
               onApply: apply,
               onApproval: (tool, target, fallback) =>
                 new Promise<boolean>((resolve) => {
@@ -204,6 +213,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               });
             }
           } finally {
+            if (activeController === controller) activeController = null;
             const { progress } = get();
             if (isCurrent() && progress.length) {
               const updated = await append(id, progress);
@@ -239,6 +249,8 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       },
       reset: () => {
         generation++;
+        activeController?.abort();
+        activeController = null;
         get().approvalRequest?.decide(false);
         for (const proposal of Object.values(get().proposals)) {
           void agentDiscardChange(proposal.id).catch(() => undefined);

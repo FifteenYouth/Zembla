@@ -1,11 +1,18 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
+import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import { runHarness } from "./harness";
+import { serializeToolResult } from "./tools/truncate";
 
 const commands = vi.hoisted(() => ({
   agentComplete: vi.fn(),
   agentListFiles: vi.fn(),
+  agentListDirectory: vi.fn(),
+  agentSearchText: vi.fn(),
+  agentGetShellInfo: vi.fn(),
+  agentRunCommand: vi.fn(),
+  agentCancelCommand: vi.fn(),
   agentReadFile: vi.fn(),
   agentProposeChange: vi.fn(),
   agentDiscardChange: vi.fn(),
@@ -37,6 +44,8 @@ function tool(name: string, args: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  commands.agentGetShellInfo.mockResolvedValue(null);
+  registerEditorSelectionGetter(null);
 });
 
 it("读稿并生成修改建议，工具循环不执行写入", async () => {
@@ -412,4 +421,159 @@ it("切换作品后不使用迟到的审批", async () => {
   });
   await runHarness({ ...options, isCurrent: () => current });
   expect(commands.agentReadFile).not.toHaveBeenCalled();
+});
+
+it("支持分页读取、目录元数据列表、全文检索与编辑器选区上下文", async () => {
+  const options = scenario("full");
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool("list_directory", JSON.stringify({ directory: "正文", pattern: "*.md", recursive: true })),
+    )
+    .mockResolvedValueOnce(
+      tool("search_text", JSON.stringify({ query: "雨夜", regex: false, directory: "正文" })),
+    )
+    .mockResolvedValueOnce(
+      tool("read_file", JSON.stringify({ path, start_line: 100, end_line: 150 })),
+    )
+    .mockResolvedValueOnce(tool("get_editor_context", "{}"))
+    .mockResolvedValueOnce(done);
+
+  commands.agentListDirectory.mockResolvedValue({
+    entries: [{ path, is_dir: false, kind: "manuscript", title: "第一章", word_count: 1200 }],
+    truncated: false,
+  });
+  commands.agentSearchText.mockResolvedValue({
+    matches: [{ path, line: 105, column: 3, snippet: "雨夜钟声" }],
+    total_matches: 1,
+    truncated: false,
+  });
+  commands.agentReadFile.mockResolvedValue({
+    text: "第 100 行内容",
+    hash,
+    read_only: false,
+    total_lines: 300,
+    start_line: 100,
+    end_line: 150,
+    truncated: true,
+    entry_refs: [],
+  });
+  useEditorStore.setState({ activePath: path, editorMode: "source", dirty: true });
+  registerEditorSelectionGetter(() => ({
+    selection_text: "选中的片段",
+    selection_start_line: 12,
+    selection_end_line: 14,
+    surrounding_context: "上下文片段",
+  }));
+
+  const reply = await runHarness(options);
+  expect(reply).toBe("完成");
+  expect(commands.agentListDirectory).toHaveBeenCalledWith(
+    "work",
+    "manuscript",
+    "正文",
+    "*.md",
+    true,
+    null,
+  );
+  expect(commands.agentSearchText).toHaveBeenCalledWith(
+    "work",
+    "manuscript",
+    "雨夜",
+    false,
+    false,
+    "正文",
+    null,
+  );
+  expect(commands.agentReadFile).toHaveBeenCalledWith("work", "manuscript", path, 100, 150);
+  const lastPayload = JSON.parse(commands.agentComplete.mock.calls[4]?.[0] as string) as {
+    messages: { role: string; content: string | null }[];
+  };
+  const editorToolMsg = lastPayload.messages.at(-1)?.content ?? "";
+  expect(JSON.parse(editorToolMsg)).toMatchObject({
+    active_path: path,
+    mode: "source",
+    dirty: true,
+    selection_text: "选中的片段",
+  });
+});
+
+it("支持 propose_patch 局部改稿并校验自动审批一致性和严格审批", async () => {
+  const options = scenario("auto");
+  const edits = [{ old_text: "旧句。", new_text: "新句。" }];
+  const patchProposal = {
+    id: "p1",
+    kind: "edit",
+    path,
+    before: "开头。旧句。结尾。",
+    after: "开头。新句。结尾。",
+    diff: "--- 正文/第一章.md\n+++ 正文/第一章.md\n-旧句。\n+新句。\n",
+  };
+  commands.agentComplete
+    .mockResolvedValueOnce(read)
+    .mockResolvedValueOnce(approved)
+    .mockResolvedValueOnce(tool("propose_patch", JSON.stringify({ path, base_hash: hash, edits })))
+    .mockResolvedValueOnce(approved)
+    .mockResolvedValueOnce(done);
+  commands.agentReadFile.mockResolvedValue({
+    text: "开头。旧句。结尾。",
+    hash,
+    read_only: false,
+  });
+  commands.agentProposeChange.mockResolvedValue(patchProposal);
+
+  const reply = await runHarness(options);
+  expect(reply).toBe("完成");
+  expect(commands.agentProposeChange).toHaveBeenCalledWith("work", "manuscript", {
+    kind: "patch",
+    path,
+    base_hash: hash,
+    edits,
+  });
+  expect(options.onApply).toHaveBeenCalledWith(patchProposal, { kind: "write" });
+});
+
+it("run_command 按本轮权限执行，并把检测到的 Shell 注入系统提示词与支持中止取消", async () => {
+  commands.agentGetShellInfo.mockResolvedValue({
+    kind: "git_bash",
+    executable: "C:\\Program Files\\Git\\bin\\bash.exe",
+    version: "5.2.0",
+    display_name: "Git Bash",
+  });
+  const options = scenario("strict");
+  options.onApproval.mockResolvedValueOnce(true);
+  const controller = new AbortController();
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("run_command", JSON.stringify({ command: "wc -l 正文/*.md" })))
+    .mockResolvedValueOnce(done);
+  commands.agentCancelCommand.mockResolvedValue(true);
+  commands.agentRunCommand.mockImplementation(
+    (_w: string, _a: string, _c: string, _cwd: string | null, _t: number | null, runId: string) => {
+      controller.abort();
+      expect(commands.agentCancelCommand).toHaveBeenCalledWith(runId);
+      return Promise.resolve({
+        shell_kind: "git_bash",
+        shell_name: "Git Bash",
+        cwd: ".",
+        exit_code: null,
+        timed_out: false,
+        cancelled: true,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      });
+    },
+  );
+
+  const reply = await runHarness({ ...options, signal: controller.signal });
+  expect(reply).toBeNull();
+  expect(commands.agentComplete.mock.calls[0]?.[0]).toContain("Git Bash");
+  expect(options.onApproval).toHaveBeenCalledWith("run_command", "[Git Bash] .$ wc -l 正文/*.md");
+  expect(options.onNotice).toHaveBeenCalledWith(zhCN.agent.stopped);
+});
+
+it("工具输出超过预算时按 UTF-8 安全截断", () => {
+  const big = { text: "微火".repeat(15000), truncated: false };
+  const serialized = serializeToolResult(big, 4096);
+  expect(new TextEncoder().encode(serialized).length).toBeLessThanOrEqual(4096);
+  expect(JSON.parse(serialized)).toMatchObject({ truncated: true });
 });

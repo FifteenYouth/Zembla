@@ -128,6 +128,10 @@ const agentDocumentSchema = z.object({
   text: z.string(),
   hash: z.string(),
   read_only: z.boolean(),
+  total_lines: z.number().int().optional(),
+  start_line: z.number().int().optional(),
+  end_line: z.number().int().optional(),
+  truncated: z.boolean().optional(),
   entry_refs: z.array(z.object({
     field: z.string(),
     target: z.string(),
@@ -140,6 +144,49 @@ const agentChangeSchema = z.object({
   kind: z.enum(["create", "edit", "trash"]),
   before: z.string().nullable(),
   after: z.string().nullable(),
+  diff: z.string().nullable().optional(),
+});
+const agentDirectoryEntrySchema = z.object({
+  path: z.string(),
+  is_dir: z.boolean(),
+  kind: z.string(),
+  size_bytes: z.number().int().nullable().optional(),
+  title: z.string().nullable().optional(),
+  status: z.string().nullable().optional(),
+  word_count: z.number().int().nullable().optional(),
+});
+const agentDirectoryListingSchema = z.object({
+  entries: z.array(agentDirectoryEntrySchema),
+  truncated: z.boolean(),
+});
+const agentSearchMatchSchema = z.object({
+  path: z.string(),
+  line: z.number().int(),
+  column: z.number().int(),
+  snippet: z.string(),
+});
+const agentSearchResultSchema = z.object({
+  matches: z.array(agentSearchMatchSchema),
+  total_matches: z.number().int(),
+  truncated: z.boolean(),
+});
+const agentShellKindSchema = z.enum(["git_bash", "pwsh", "powershell5"]);
+const agentShellInfoSchema = z.object({
+  kind: agentShellKindSchema,
+  executable: z.string(),
+  version: z.string().nullable(),
+  display_name: z.string(),
+});
+const agentCommandOutcomeSchema = z.object({
+  shell_kind: agentShellKindSchema,
+  shell_name: z.string(),
+  cwd: z.string(),
+  exit_code: z.number().int().nullable(),
+  timed_out: z.boolean(),
+  cancelled: z.boolean(),
+  stdout: z.string(),
+  stderr: z.string(),
+  truncated: z.boolean(),
 });
 const agentEffortSchema = z.enum(["default", "low", "medium", "high", "max"]);
 const agentSessionSummarySchema = z.object({
@@ -167,7 +214,11 @@ const agentSessionSchema = z.object({
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AgentSettingsStatus = z.infer<typeof agentSettingsStatusSchema>;
 export type AgentChange = z.infer<typeof agentChangeSchema>;
-export type { AgentApproval, AgentChangeRequest } from "./bindings";
+export type AgentDirectoryListing = z.infer<typeof agentDirectoryListingSchema>;
+export type AgentSearchResult = z.infer<typeof agentSearchResultSchema>;
+export type AgentShellInfo = z.infer<typeof agentShellInfoSchema>;
+export type AgentCommandOutcome = z.infer<typeof agentCommandOutcomeSchema>;
+export type { AgentApproval, AgentChangeRequest, AgentPatchEdit } from "./bindings";
 export type AgentEffort = z.infer<typeof agentEffortSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
@@ -253,8 +304,68 @@ export const agentUpdateSession = async (
   );
 export const agentListFiles = async (workId: string, area: string, directory: string | null) =>
   z.array(z.string()).parse(await call(() => commands.agentListFiles(workId, area, directory)));
-export const agentReadFile = async (workId: string, area: string, file: string) =>
-  agentDocumentSchema.parse(await call(() => commands.agentReadFile(workId, area, file)));
+export const agentListDirectory = async (
+  workId: string,
+  area: string,
+  directory: string | null,
+  pattern: string | null,
+  recursive: boolean,
+  limit: number | null,
+) =>
+  agentDirectoryListingSchema.parse(
+    await call(() =>
+      commands.agentListDirectory(workId, area, directory, pattern, recursive, limit),
+    ),
+  );
+export const agentSearchText = async (
+  workId: string,
+  area: string,
+  query: string,
+  regex: boolean,
+  caseSensitive: boolean,
+  directory: string | null,
+  maxMatches: number | null,
+) =>
+  agentSearchResultSchema.parse(
+    await call(() =>
+      commands.agentSearchText(workId, area, {
+        query,
+        regex,
+        case_sensitive: caseSensitive,
+        directory,
+        max_matches: maxMatches,
+      }),
+    ),
+  );
+export const agentGetShellInfo = async () =>
+  agentShellInfoSchema.nullable().parse(await call(() => commands.agentGetShellInfo()));
+export const agentRunCommand = async (
+  workId: string,
+  area: string,
+  command: string,
+  cwd: string | null,
+  timeoutSeconds: number | null,
+  runId: string | null,
+) =>
+  agentCommandOutcomeSchema.parse(
+    await call(() =>
+      commands.agentRunCommand(workId, area, command, cwd, timeoutSeconds, runId),
+    ),
+  );
+export const agentCancelCommand = async (runId: string) =>
+  z.boolean().parse(await call(() => commands.agentCancelCommand(runId)));
+export const agentReadFile = async (
+  workId: string,
+  area: string,
+  file: string,
+  startLine?: number | null,
+  endLine?: number | null,
+) =>
+  agentDocumentSchema.parse(
+    await call(() =>
+      commands.agentReadFile(workId, area, file, startLine ?? null, endLine ?? null),
+    ),
+  );
 export const agentProposeChange = async (
   workId: string,
   area: string,
