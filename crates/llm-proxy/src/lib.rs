@@ -7,7 +7,13 @@
 mod compatible;
 mod credentials;
 pub mod error;
+pub mod web;
 
 pub use compatible::{Config, Provider, RequestOptions, complete, list_models};
 pub use credentials::{has_key, save_key};
 pub use error::{Error, Result};
+pub use web::{
+    WebFetchOutput, WebSearchConfig, WebSearchItem, WebSearchOutput, WebSearchProvider,
+    has_provider_web_search_key, save_provider_web_search_key, validate_custom_endpoint, web_fetch,
+    web_search, web_search_key_required,
+};

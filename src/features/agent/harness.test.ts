@@ -1,8 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
+import type { AgentMessage } from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
+import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { runHarness } from "./harness";
+import { toolsForArea } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 
 const commands = vi.hoisted(() => ({
@@ -17,6 +20,24 @@ const commands = vi.hoisted(() => ({
   agentProposeChange: vi.fn(),
   agentDiscardChange: vi.fn(),
   agentApplyChange: vi.fn(),
+  agentGetWorkOverview: vi.fn(),
+  agentSearchEntries: vi.fn(),
+  agentFindBacklinks: vi.fn(),
+  agentCheckLinks: vi.fn(),
+  agentCountWords: vi.fn(),
+  agentListGuides: vi.fn(),
+  agentReadGuide: vi.fn(),
+  agentListSnapshots: vi.fn(),
+  agentReadSnapshot: vi.fn(),
+  agentDiffSnapshots: vi.fn(),
+  agentCreateWorkCheckpoint: vi.fn(),
+  agentListAnnotations: vi.fn(),
+  agentAddAnnotation: vi.fn(),
+  agentResolveAnnotation: vi.fn(),
+  agentWebSearch: vi.fn(),
+  agentWebFetch: vi.fn(),
+  agentListMaterials: vi.fn(),
+  agentExtractMaterial: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => commands);
 
@@ -576,4 +597,709 @@ it("工具输出超过预算时按 UTF-8 安全截断", () => {
   const serialized = serializeToolResult(big, 4096);
   expect(new TextEncoder().encode(serialized).length).toBeLessThanOrEqual(4096);
   expect(JSON.parse(serialized)).toMatchObject({ truncated: true });
+});
+
+it("支持全部 7 项写作只读工具与参数透传", async () => {
+  const options = scenario("full");
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("get_work_overview", "{}"))
+    .mockResolvedValueOnce(tool("search_entries", JSON.stringify({ query: "林晚", category: "人物", limit: 10 })))
+    .mockResolvedValueOnce(tool("find_backlinks", JSON.stringify({ target: "林晚", max_results: 20 })))
+    .mockResolvedValueOnce(tool("check_links", JSON.stringify({ directory: "正文", max_issues: 50 })))
+    .mockResolvedValueOnce(tool("count_words", JSON.stringify({ path: "正文", group_by_directory: true })))
+    .mockResolvedValueOnce(tool("list_guides", "{}"))
+    .mockResolvedValueOnce(tool("read_guide", JSON.stringify({ name_or_path: "克制文风" })))
+    .mockResolvedValueOnce(done);
+
+  commands.agentGetWorkOverview.mockResolvedValue({ title: "雨城", total_words: 1200 });
+  commands.agentSearchEntries.mockResolvedValue({ entries: [], total: 0, truncated: false });
+  commands.agentFindBacklinks.mockResolvedValue({ target_path: "设定/人物/林晚.md", candidates: [], backlinks: [], total: 0, truncated: false });
+  commands.agentCheckLinks.mockResolvedValue({ scanned_files: 1, total_links: 2, broken_count: 0, ambiguous_count: 0, issues: [], truncated: false });
+  commands.agentCountWords.mockResolvedValue({ total_chars: 1200, total_chars_with_punct: 1350, file_count: 1, by_directory: [], files: [], truncated: false });
+  commands.agentListGuides.mockResolvedValue([{ path: "指南/克制文风/SKILL.md", name: "克制文风", description: "白描", word_count: 80 }]);
+  commands.agentReadGuide.mockResolvedValue({ path: "指南/克制文风/SKILL.md", name: "克制文风", text: "多写动作。", hash, read_only: false, total_lines: 1, start_line: 1, end_line: 1, truncated: false });
+
+  const reply = await runHarness(options);
+  expect(reply).toBe("完成");
+  expect(commands.agentGetWorkOverview).toHaveBeenCalledWith("work", "manuscript");
+  expect(commands.agentSearchEntries).toHaveBeenCalledWith("work", "manuscript", "林晚", "人物", 10);
+  expect(commands.agentFindBacklinks).toHaveBeenCalledWith("work", "manuscript", "林晚", 20);
+  expect(commands.agentCheckLinks).toHaveBeenCalledWith("work", "manuscript", "正文", 50);
+  expect(commands.agentCountWords).toHaveBeenCalledWith("work", "manuscript", "正文", true);
+  expect(commands.agentListGuides).toHaveBeenCalledWith("work", "manuscript");
+  expect(commands.agentReadGuide).toHaveBeenCalledWith("work", "manuscript", "克制文风");
+});
+
+it("跨区域开放写作工具并严格保持 preference 只读隔离", async () => {
+  const entryPath = "设定/人物/林晚.md";
+  const otherEntryPath = "设定/人物/周伯.md";
+  const onProposal = vi.fn();
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path: entryPath })))
+    .mockResolvedValueOnce(
+      tool(
+        "propose_frontmatter_edit",
+        JSON.stringify({
+          path: entryPath,
+          base_hash: hash,
+          set: { status: "done", tags: ["主角"], chapter_count: 3, active: true },
+          remove: ["obsolete"],
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      tool("propose_create_directory", JSON.stringify({ path: "设定/地点" })),
+    )
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path: otherEntryPath })))
+    .mockResolvedValueOnce(
+      tool(
+        "propose_rename_or_move",
+        JSON.stringify({ path: otherEntryPath, destination: "设定/人物/老周.md", base_hash: hash }),
+      ),
+    )
+    .mockResolvedValueOnce(done);
+  commands.agentReadFile.mockResolvedValue({ text: "---\ntitle: 林晚\n---\n", hash, read_only: false });
+  commands.agentProposeChange
+    .mockResolvedValueOnce({ id: "c1", kind: "edit", path: entryPath, before: "---\ntitle: 林晚\n---\n", after: "next" })
+    .mockResolvedValueOnce({ id: "c2", kind: "create_dir", path: "设定/地点", before: null, after: null })
+    .mockResolvedValueOnce({ id: "c3", kind: "rename", path: otherEntryPath, target_path: "设定/人物/老周.md", before: "x", after: null });
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "entry",
+    permission: "strict",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "整理设定卡并建地点目录" }],
+    isCurrent: () => true,
+    onApproval: vi.fn().mockResolvedValue(true),
+    onApply: commands.agentApplyChange,
+    onProposal,
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(reply).toBe("完成");
+  expect(onProposal).toHaveBeenCalledTimes(3);
+  expect(commands.agentProposeChange).toHaveBeenNthCalledWith(1, "work", "entry", {
+    kind: "frontmatter_edit",
+    path: entryPath,
+    base_hash: hash,
+    set: [
+      { key: "status", value: { type: "string", value: "done" } },
+      { key: "tags", value: { type: "strings", value: ["主角"] } },
+      { key: "chapter_count", value: { type: "int", value: 3 } },
+      { key: "active", value: { type: "bool", value: true } },
+    ],
+    remove: ["obsolete"],
+  });
+  expect(commands.agentProposeChange).toHaveBeenNthCalledWith(2, "work", "entry", {
+    kind: "create_directory",
+    path: "设定/地点",
+  });
+  expect(commands.agentProposeChange).toHaveBeenNthCalledWith(3, "work", "entry", {
+    kind: "rename_or_move",
+    path: otherEntryPath,
+    destination: "设定/人物/老周.md",
+    base_hash: hash,
+  });
+
+  // 严格模式下对同一路径重复提议被拒绝（引导合并操作），不同路径放行
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path: entryPath })))
+    .mockResolvedValueOnce(tool("propose_edit", JSON.stringify({ path: entryPath, base_hash: hash, content: "改一" })))
+    .mockResolvedValueOnce(tool("propose_edit", JSON.stringify({ path: entryPath, base_hash: hash, content: "改二" })))
+    .mockResolvedValueOnce(done);
+  commands.agentProposeChange.mockResolvedValueOnce({
+    id: "dup1",
+    kind: "edit",
+    path: entryPath,
+    before: "x",
+    after: "改一",
+  });
+  await runHarness({
+    workId: "work",
+    area: "entry",
+    permission: "strict",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "连续改同一文件" }],
+    isCurrent: () => true,
+    onApproval: vi.fn().mockResolvedValue(true),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+  const duplicateFeedback = JSON.parse(commands.agentComplete.mock.calls.at(-1)?.[0] as string) as {
+    messages: { role: string; content: string | null }[];
+  };
+  expect(duplicateFeedback.messages.at(-1)?.content).toContain("already has a pending change proposal");
+
+  // preference 区不暴露任何写工具
+  commands.agentComplete.mockResolvedValueOnce(done);
+  await runHarness({
+    workId: "work",
+    area: "preference",
+    permission: "full",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "分析偏好" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+  const prefToolsPayload = commands.agentComplete.mock.calls.at(-1)?.[0] as string;
+  expect(prefToolsPayload).not.toContain('"name":"propose_edit"');
+  expect(prefToolsPayload).not.toContain('"name":"propose_create_file"');
+  expect(prefToolsPayload).toContain('"name":"get_work_overview"');
+});
+
+it("ask_user 免二次审批直接挂起交互并返回作者回答，且支持 AbortSignal", async () => {
+  const onApproval = vi.fn();
+  const onAskUser = vi.fn().mockResolvedValue({
+    answered: true,
+    selected: ["保持悬念"],
+    text: "先不点破身份",
+  });
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool(
+        "ask_user",
+        JSON.stringify({
+          question: "这一幕是否揭开信封签名？",
+          options: [
+            { label: "保持悬念", description: "留到下一章" },
+            { label: "当场揭晓", description: "直接推动冲突" },
+          ],
+          multi_select: false,
+          allow_custom: true,
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(done);
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "strict",
+    preferences,
+    activePath: path,
+    history: [{ role: "user", content: "帮我决定这一幕走向" }],
+    isCurrent: () => true,
+    onApproval,
+    onAskUser,
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(reply).toBe("完成");
+  expect(onApproval).not.toHaveBeenCalled();
+  expect(onAskUser).toHaveBeenCalledTimes(1);
+  const secondPayload = JSON.parse(commands.agentComplete.mock.calls[1]?.[0] as string) as {
+    messages: { role: string; content: string | null }[];
+  };
+  expect(JSON.parse(secondPayload.messages.at(-1)?.content ?? "{}")).toMatchObject({
+    answered: true,
+    selected: ["保持悬念"],
+    text: "先不点破身份",
+  });
+});
+
+it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误高亮），不拼接审批冗余文字", async () => {
+  commands.agentGetShellInfo.mockResolvedValue({
+    kind: "git_bash",
+    executable: "C:\\Program Files\\Git\\bin\\bash.exe",
+    version: "5.2.0",
+    display_name: "Git Bash",
+  });
+  const onNotice = vi.fn();
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path })))
+    .mockResolvedValueOnce(tool("run_command", JSON.stringify({ command: "echo hi", cwd: "正文" })))
+    .mockResolvedValueOnce(tool("run_command", JSON.stringify({ command: "bad_cmd" })))
+    .mockResolvedValueOnce(done);
+  commands.agentReadFile.mockResolvedValue({
+    text: "第一行\n第二行",
+    hash,
+    read_only: false,
+    total_lines: 2,
+    start_line: 1,
+    end_line: 2,
+    truncated: false,
+  });
+  commands.agentRunCommand
+    .mockResolvedValueOnce({
+      shell_kind: "git_bash",
+      shell_name: "Git Bash",
+      cwd: "正文",
+      exit_code: 0,
+      timed_out: false,
+      cancelled: false,
+      stdout: "hi\n",
+      stderr: "",
+      truncated: false,
+    })
+    .mockResolvedValueOnce({
+      shell_kind: "git_bash",
+      shell_name: "Git Bash",
+      cwd: ".",
+      exit_code: 127,
+      timed_out: false,
+      cancelled: false,
+      stdout: "",
+      stderr: "bad_cmd: command not found",
+      truncated: false,
+    });
+
+  await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "检查正文并跑命令" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+  });
+
+  expect(onNotice).toHaveBeenNthCalledWith(
+    1,
+    "读取 Markdown 文件 · 正文/第一章.md · 2 行",
+    {
+      tool: "read_file",
+      target: "正文/第一章.md",
+      status: "ok",
+      summary: "2 行",
+      shell: null,
+    },
+  );
+  expect(onNotice).toHaveBeenNthCalledWith(
+    2,
+    "bash · echo hi · 退出 0",
+    {
+      tool: "run_command",
+      target: "echo hi",
+      status: "ok",
+      summary: "退出 0",
+      shell: {
+        label: "bash",
+        cwd: "正文",
+        command: "echo hi",
+        exit_code: 0,
+        timed_out: false,
+        cancelled: false,
+        stdout: "hi",
+        stderr: null,
+        truncated: false,
+      },
+    },
+  );
+  expect(onNotice).toHaveBeenNthCalledWith(
+    3,
+    "bash · bad_cmd · 退出 127",
+    {
+      tool: "run_command",
+      target: "bad_cmd",
+      status: "error",
+      summary: "退出 127",
+      shell: {
+        label: "bash",
+        cwd: ".",
+        command: "bad_cmd",
+        exit_code: 127,
+        timed_out: false,
+        cancelled: false,
+        stdout: null,
+        stderr: "bad_cmd: command not found",
+        truncated: false,
+      },
+    },
+  );
+  for (const [text] of onNotice.mock.calls) {
+    expect(String(text)).not.toContain("免审批");
+    expect(String(text)).not.toContain("已批准");
+  }
+});
+
+it("P2 工具与快照检查点批注计划导航联动验证", async () => {
+  expect(toolsForArea("manuscript")).toHaveLength(36);
+  const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
+  expect(prefNames.has("propose_restore_snapshot")).toBe(false);
+  expect(prefNames.has("propose_edit")).toBe(false);
+  expect(prefNames.has("list_snapshots")).toBe(true);
+  expect(prefNames.has("update_plan")).toBe(true);
+  expect(prefNames.has("navigate_to")).toBe(true);
+  expect(prefNames.has("add_annotation")).toBe(true);
+
+  const onPlan = vi.fn();
+  const onNavigate = vi.fn().mockResolvedValue({ opened: true, area: "manuscript" });
+  const onNotice = vi.fn();
+  const annotationEvents: string[] = [];
+  const listener = () => annotationEvents.push("changed");
+  window.addEventListener(annotationsChangedEvent, listener);
+
+  try {
+    commands.agentComplete
+      .mockResolvedValueOnce(
+        tool(
+          "update_plan",
+          JSON.stringify({
+            title: "审阅与回滚检查",
+            steps: [
+              { title: "检查历史快照", status: "in_progress" },
+              { title: "补充批注与定位", status: "pending" },
+            ],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        tool("create_work_checkpoint", JSON.stringify({ label: "大修前" })),
+      )
+      .mockResolvedValueOnce(tool("list_snapshots", JSON.stringify({ path })))
+      .mockResolvedValueOnce(tool("read_snapshot", JSON.stringify({ snapshot_id: "snap-1" })))
+      .mockResolvedValueOnce(
+        tool(
+          "diff_snapshots",
+          JSON.stringify({ path, from_snapshot_id: "snap-1", to_snapshot_id: null }),
+        ),
+      )
+      .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path })))
+      .mockResolvedValueOnce(
+        tool(
+          "propose_restore_snapshot",
+          JSON.stringify({ path, snapshot_id: "snap-1", base_hash: hash }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        tool(
+          "add_annotation",
+          JSON.stringify({ path, quote: "旧句", body: "建议加强环境描写", line_hint: 3 }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        tool("list_annotations", JSON.stringify({ path, include_resolved: false })),
+      )
+      .mockResolvedValueOnce(
+        tool("resolve_annotation", JSON.stringify({ annotation_id: "ann-1", resolved: true })),
+      )
+      .mockResolvedValueOnce(tool("navigate_to", JSON.stringify({ path, line: 3 })))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "P2 流程全部完成。" }));
+
+    commands.agentCreateWorkCheckpoint.mockResolvedValue({
+      id: "cp-1",
+      label: "大修前",
+      created_at: "2026-12-14T00:00:00Z",
+      file_count: 3,
+      new_snapshots: 1,
+    });
+    commands.agentListSnapshots.mockResolvedValue({
+      path,
+      file_id: "file-1",
+      snapshots: [
+        {
+          id: "snap-1",
+          created_at: "2026-12-14T00:00:00Z",
+          source: "manual",
+          label: "初稿",
+          base_hash: null,
+          blob_hash: "b".repeat(64),
+          size_bytes: 20,
+        },
+      ],
+    });
+    commands.agentReadSnapshot.mockResolvedValue({
+      id: "snap-1",
+      path,
+      created_at: "2026-12-14T00:00:00Z",
+      source: "manual",
+      label: "初稿",
+      blob_hash: "b".repeat(64),
+      text: "旧句",
+      total_lines: 1,
+      start_line: 1,
+      end_line: 1,
+      truncated: false,
+    });
+    commands.agentDiffSnapshots.mockResolvedValue({
+      path,
+      from_id: "snap-1",
+      to_id: null,
+      diff: "-旧句\n+现句\n",
+      added_lines: 1,
+      removed_lines: 1,
+      identical: false,
+      truncated: false,
+    });
+    commands.agentReadFile.mockResolvedValue({ text: "现句", hash, read_only: false });
+    const restoreProposal = {
+      id: "prop-restore",
+      kind: "edit",
+      path,
+      before: "现句",
+      after: "旧句",
+      diff: "-现句\n+旧句\n",
+    };
+    commands.agentProposeChange.mockResolvedValue(restoreProposal);
+    const createdAnnotation = {
+      id: "ann-1",
+      file_id: "file-1",
+      path,
+      anchor_hash: "c".repeat(64),
+      context: "旧句",
+      byte_start: 0,
+      byte_end: 6,
+      line: 3,
+      author: "agent",
+      body: "建议加强环境描写",
+      resolved: false,
+      created_at: "2026-12-14T00:00:00Z",
+    };
+    commands.agentAddAnnotation.mockResolvedValue(createdAnnotation);
+    commands.agentListAnnotations.mockResolvedValue([createdAnnotation]);
+    commands.agentResolveAnnotation.mockResolvedValue({ ...createdAnnotation, resolved: true });
+
+    // strict 模式下验证 update_plan 不弹确认框，其他工具按序审批，propose_restore_snapshot 进入待确认提案。
+    const onApproval = vi.fn().mockResolvedValue(true);
+    const onProposal = vi.fn();
+
+    const reply = await runHarness({
+      workId: "work",
+      area: "manuscript",
+      permission: "strict",
+      preferences,
+      activePath: path,
+      history: [{ role: "user", content: "测试 P2 全工具" }],
+      isCurrent: () => true,
+      onApproval,
+      onPlan,
+      onNavigate,
+      onApply: commands.agentApplyChange,
+      onProposal,
+      onText: vi.fn(),
+      onNotice,
+    });
+
+    expect(reply).toBe("P2 流程全部完成。");
+    expect(onPlan).toHaveBeenCalledWith({
+      title: "审阅与回滚检查",
+      steps: [
+        { title: "检查历史快照", status: "in_progress" },
+        { title: "补充批注与定位", status: "pending" },
+      ],
+    });
+    // update_plan 不触发审批弹窗，其余 10 次调用均触发审批。
+    expect(onApproval).toHaveBeenCalledTimes(10);
+    expect(commands.agentProposeChange).toHaveBeenCalledWith("work", "manuscript", {
+      kind: "restore_snapshot",
+      path,
+      snapshot_id: "snap-1",
+      base_hash: hash,
+    });
+    expect(onProposal).toHaveBeenCalledWith(restoreProposal);
+    expect(commands.agentAddAnnotation).toHaveBeenCalledWith("work", "manuscript", {
+      file: path,
+      quote: "旧句",
+      body: "建议加强环境描写",
+      author: "agent",
+      line_hint: 3,
+    });
+    expect(commands.agentResolveAnnotation).toHaveBeenCalledWith("work", "manuscript", "ann-1", true);
+    expect(onNavigate).toHaveBeenCalledWith(path, 3);
+    expect(annotationEvents).toHaveLength(2);
+  } finally {
+    window.removeEventListener(annotationsChangedEvent, listener);
+  }
+});
+
+it("P3 扩展至 36 项工具并验证联网考据、多格式资料读取、只读调研子任务与遥测回调", async () => {
+  expect(toolsForArea("manuscript")).toHaveLength(36);
+  const metricsCalls: unknown[] = [];
+
+  commands.agentWebSearch.mockResolvedValue({
+    query: "明代驿站 江南",
+    provider: "duck_duck_go",
+    items: [
+      {
+        title: "明清驿站史料",
+        url: "https://example.org/post-station",
+        snippet: "每日行程与驿马制度考辨。",
+      },
+    ],
+  });
+  commands.agentWebFetch.mockResolvedValue({
+    url: "https://example.org/post-station",
+    final_url: "https://example.org/post-station",
+    title: "明清驿站史料",
+    content_type: "text/html",
+    text: "江南水驿多设舟船，陆驿则置夫马。",
+    truncated: false,
+  });
+  commands.agentListMaterials.mockResolvedValue([
+    {
+      path: "资料/历史/驿站档案.pdf",
+      shelf: "历史",
+      file_name: "驿站档案.pdf",
+      extension: "pdf",
+      is_markdown: false,
+      extractable: true,
+      size_bytes: 4096,
+    },
+  ]);
+  commands.agentExtractMaterial.mockResolvedValue({
+    path: "资料/历史/驿站档案.pdf",
+    format: "pdf",
+    size_bytes: 4096,
+    total_lines: 20,
+    start_line: 1,
+    end_line: 20,
+    truncated: false,
+    text: "南门码头曾有官办水驿。",
+    warning: null,
+  });
+
+  // 1. web_search -> 2. web_fetch -> 3. list_materials -> 4. extract_material -> 5. delegate_research -> done
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("web_search", JSON.stringify({ query: "明代驿站 江南" })))
+    .mockResolvedValueOnce(
+      tool("web_fetch", JSON.stringify({ url: "https://example.org/post-station" })),
+    )
+    .mockResolvedValueOnce(tool("list_materials", JSON.stringify({ shelf: "历史" })))
+    .mockResolvedValueOnce(
+      tool("extract_material", JSON.stringify({ path: "资料/历史/驿站档案.pdf" })),
+    )
+    .mockResolvedValueOnce(
+      tool(
+        "delegate_research",
+        JSON.stringify({ goal: "核对全书南门水驿设定", focus_paths: ["设定/地点/南门.md"] }),
+      ),
+    )
+    // 子任务尝试调用越权工具 propose_edit（应被拦截），然后返回调研结论
+    .mockResolvedValueOnce(
+      tool("propose_edit", JSON.stringify({ path: "正文/第一章.md", base_hash: hash, content: "越权" })),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "核查完成，全书水驿设定一致。" }),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "考据与核对已完成。",
+        _metrics: {
+          prompt_tokens: 1500,
+          completion_tokens: 120,
+          cached_tokens: 1000,
+          ttft_ms: 420,
+          duration_ms: 1620,
+        },
+      }),
+    );
+
+  const onContext = vi.fn();
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences: {
+      endpoint: "https://api.deepseek.com/chat/completions",
+      model: "deepseek-flash",
+      effort: "high",
+    },
+    activePath: null,
+    history: [{ role: "user", content: "查考驿站史料并核对设定" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onContext,
+    onMetrics: (metrics, text) => metricsCalls.push({ metrics, text }),
+  });
+
+  expect(reply).toBe("考据与核对已完成。");
+  expect(commands.agentWebSearch).toHaveBeenCalledWith("work", "明代驿站 江南", null);
+  expect(commands.agentWebFetch).toHaveBeenCalledWith(
+    "work",
+    "https://example.org/post-station",
+    null,
+  );
+  expect(commands.agentListMaterials).toHaveBeenCalledWith("work", "历史");
+  expect(commands.agentExtractMaterial).toHaveBeenCalledWith(
+    "work",
+    "资料/历史/驿站档案.pdf",
+    null,
+    null,
+  );
+  // 子任务被拦截越权写操作后通过 tool result 返回错误给子模型
+  const subagentSecondCall = JSON.parse(String(commands.agentComplete.mock.calls[6]?.[0])) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(subagentSecondCall.messages.at(-1)?.content).toContain("Read-only subagent cannot call");
+  expect(metricsCalls).toHaveLength(1);
+  // 确认 _metrics 不会污染持久化的 model_context
+  const savedCtx = onContext.mock.calls[0]?.[0] as Record<string, unknown>[];
+  expect(savedCtx.at(-1)).not.toHaveProperty("_metrics");
+});
+
+it("在接近上下文上限时触发自动压缩并向主循环注入摘要", async () => {
+  const onCompacted = vi.fn<(notice: AgentMessage) => void>();
+  const longHistory: { role: "user" | "assistant"; content: string }[] = Array.from(
+    { length: 8 },
+    (_, idx) => ({
+      role: idx % 2 === 0 ? "user" : "assistant",
+      content: `第 ${idx + 1} 轮长段落：${"雨夜灯影与人物对话细节。".repeat(220)}`,
+    }),
+  );
+
+  commands.agentComplete
+    // 第一次调用由 compactConversation 触发，生成压缩摘要
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "摘要：前 4 轮已确定主角在南门雨夜碰面。",
+      }),
+    )
+    // 第二次调用是压缩后的主模型回答
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "已基于压缩摘要继续创作。",
+      }),
+    );
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    contextWindowTokens: 4096,
+    autoCompactThreshold: 55,
+    history: [...longHistory, { role: "user", content: "请继续写下一场" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onCompacted,
+  });
+
+  expect(reply).toBe("已基于压缩摘要继续创作。");
+  expect(onCompacted).toHaveBeenCalledTimes(1);
+  expect(onCompacted.mock.calls[0]?.[0]?.compaction?.summary).toContain("南门雨夜碰面");
+  const mainPayload = JSON.parse(String(commands.agentComplete.mock.calls[1]?.[0])) as {
+    messages: { role: string; content: string }[];
+  };
+  expect(mainPayload.messages.some((m) => m.content.includes("[早期对话摘要]"))).toBe(true);
 });

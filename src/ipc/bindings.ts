@@ -34,6 +34,27 @@ export const commands = {
 	agentProposeChange: (workId: string, area: string, request: AgentChangeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentChangePreview_Serialize>("agent_propose_change", { workId, area, request }, options),
 	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval }, options),
 	agentDiscardChange: (changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_change", { changeId }, options),
+	agentGetWorkOverview: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentWorkOverview_Serialize>("agent_get_work_overview", { workId, area }, options),
+	agentSearchEntries: (workId: string, area: string, query: string | null, category: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentEntrySearchResult_Serialize>("agent_search_entries", { workId, area, query, category, limit }, options),
+	agentFindBacklinks: (workId: string, area: string, target: string, maxResults: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentBacklinkResult_Serialize>("agent_find_backlinks", { workId, area, target, maxResults }, options),
+	agentCheckLinks: (workId: string, area: string, directory: string | null, maxIssues: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentLinkCheckResult>("agent_check_links", { workId, area, directory, maxIssues }, options),
+	agentCountWords: (workId: string, area: string, targetPath: string | null, groupByDirectory: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AgentWordCountResult_Serialize>("agent_count_words", { workId, area, targetPath, groupByDirectory }, options),
+	agentListGuides: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentGuideSummary_Serialize[]>("agent_list_guides", { workId, area }, options),
+	agentReadGuide: (workId: string, area: string, nameOrPath: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentGuideDocument>("agent_read_guide", { workId, area, nameOrPath }, options),
+	agentListSnapshots: (workId: string, area: string, file: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentSnapshotListResult_Serialize>("agent_list_snapshots", { workId, area, file, limit }, options),
+	agentReadSnapshot: (workId: string, area: string, snapshotId: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentSnapshotDocument_Serialize>("agent_read_snapshot", { workId, area, snapshotId, startLine, endLine }, options),
+	agentDiffSnapshots: (workId: string, area: string, file: string, fromSnapshotId: string, toSnapshotId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentSnapshotDiffResult_Serialize>("agent_diff_snapshots", { workId, area, file, fromSnapshotId, toSnapshotId }, options),
+	agentCreateWorkCheckpoint: (workId: string, area: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentWorkCheckpoint>("agent_create_work_checkpoint", { workId, area, label }, options),
+	agentListAnnotations: (workId: string, area: string, file: string | null, includeResolved: boolean | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentAnnotationItem[]>("agent_list_annotations", { workId, area, file, includeResolved, limit }, options),
+	agentAddAnnotation: (workId: string, area: string, input: AgentAddAnnotationInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentAnnotationItem>("agent_add_annotation", { workId, area, input }, options),
+	agentResolveAnnotation: (workId: string, area: string, annotationId: string, resolved: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentAnnotationItem>("agent_resolve_annotation", { workId, area, annotationId, resolved }, options),
+	agentGetWebSearchSettings: (options?: InvokeOptions) => __TAURI_INVOKE<AgentWebSearchSettingsStatus>("agent_get_web_search_settings", undefined, options),
+	agentSaveWebSearchSettings: (input: AgentWebSearchSettings, options?: InvokeOptions) => __TAURI_INVOKE<AgentWebSearchSettingsStatus>("agent_save_web_search_settings", { input }, options),
+	agentSaveWebSearchKey: (provider: AgentWebSearchProvider, endpoint: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_save_web_search_key", { provider, endpoint, key }, options),
+	agentWebSearch: (workId: string | null, query: string, maxResults: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentWebSearchResult>("agent_web_search", { workId, query, maxResults }, options),
+	agentWebFetch: (workId: string, url: string, maxChars: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentWebFetchResult_Serialize>("agent_web_fetch", { workId, url, maxChars }, options),
+	agentListMaterials: (workId: string, shelf: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentMaterialItem_Serialize[]>("agent_list_materials", { workId, shelf }, options),
+	agentExtractMaterial: (workId: string, path: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentExtractedMaterial_Serialize>("agent_extract_material", { workId, path, startLine, endLine }, options),
 	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
 	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
 	/**  打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。 */
@@ -100,23 +121,85 @@ export type AffectedLinkFileInfo = {
 	match_count: number,
 };
 
+export type AgentAddAnnotationInput = AgentAddAnnotationInput_Serialize | AgentAddAnnotationInput_Deserialize;
+
+export type AgentAddAnnotationInput_Deserialize = {
+	file: string,
+	quote: string,
+	body: string,
+	author?: string | null,
+	line_hint?: number | null,
+};
+
+export type AgentAddAnnotationInput_Serialize = {
+	file: string,
+	quote: string,
+	body: string,
+	author: string | null,
+	line_hint: number | null,
+};
+
 export type AgentAdvanced = AgentAdvanced_Serialize | AgentAdvanced_Deserialize;
 
 export type AgentAdvanced_Deserialize = {
 	temperature?: number | null,
 	max_output_tokens?: number | null,
 	timeout_seconds: number,
+	context_window_tokens?: number | null,
+	auto_compact_threshold?: number | null,
 };
 
 export type AgentAdvanced_Serialize = {
 	temperature: number | null,
 	max_output_tokens: number | null,
 	timeout_seconds: number,
+	context_window_tokens: number | null,
+	auto_compact_threshold: number | null,
+};
+
+export type AgentAnnotationItem = {
+	id: string,
+	file_id: string,
+	path: string,
+	anchor_hash: string,
+	context: string,
+	byte_start: number,
+	byte_end: number,
+	line: number,
+	author: string,
+	body: string,
+	resolved: boolean,
+	created_at: string,
 };
 
 export type AgentApproval = { kind: "write" } | { kind: "trash"; confirmed_path: string };
 
-export type AgentChangeKind = "create" | "edit" | "trash";
+export type AgentBacklinkMatch = {
+	source_path: string,
+	link_text: string,
+	line: number,
+	snippet: string,
+};
+
+export type AgentBacklinkResult = AgentBacklinkResult_Serialize | AgentBacklinkResult_Deserialize;
+
+export type AgentBacklinkResult_Deserialize = {
+	target_path?: string | null,
+	candidates: string[],
+	backlinks: AgentBacklinkMatch[],
+	total: number,
+	truncated: boolean,
+};
+
+export type AgentBacklinkResult_Serialize = {
+	target_path: string | null,
+	candidates: string[],
+	backlinks: AgentBacklinkMatch[],
+	total: number,
+	truncated: boolean,
+};
+
+export type AgentChangeKind = "create" | "edit" | "trash" | "rename" | "create_dir";
 
 export type AgentChangePreview = AgentChangePreview_Serialize | AgentChangePreview_Deserialize;
 
@@ -127,6 +210,7 @@ export type AgentChangePreview_Deserialize = {
 	before?: string | null,
 	after?: string | null,
 	diff?: string | null,
+	target_path?: string | null,
 };
 
 export type AgentChangePreview_Serialize = {
@@ -136,13 +220,14 @@ export type AgentChangePreview_Serialize = {
 	before: string | null,
 	after: string | null,
 	diff: string | null,
+	target_path: string | null,
 };
 
 export type AgentChangeRequest = AgentChangeRequest_Serialize | AgentChangeRequest_Deserialize;
 
-export type AgentChangeRequest_Deserialize = { kind: "create"; name: string; directory?: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "trash"; path: string; base_hash: string };
+export type AgentChangeRequest_Deserialize = { kind: "create"; name: string; directory?: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "frontmatter_edit"; path: string; base_hash: string; set: AgentFrontmatterEntry[]; remove: string[] } | { kind: "rename_or_move"; path: string; destination: string; base_hash: string } | { kind: "create_directory"; path: string } | { kind: "restore_snapshot"; path: string; snapshot_id: string; base_hash: string } | { kind: "trash"; path: string; base_hash: string };
 
-export type AgentChangeRequest_Serialize = { kind: "create"; name: string; directory: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "trash"; path: string; base_hash: string };
+export type AgentChangeRequest_Serialize = { kind: "create"; name: string; directory: string | null; content: string } | { kind: "edit"; path: string; base_hash: string; content: string } | { kind: "patch"; path: string; base_hash: string; edits: AgentPatchEdit[] } | { kind: "frontmatter_edit"; path: string; base_hash: string; set: AgentFrontmatterEntry[]; remove: string[] } | { kind: "rename_or_move"; path: string; destination: string; base_hash: string } | { kind: "create_directory"; path: string } | { kind: "restore_snapshot"; path: string; snapshot_id: string; base_hash: string } | { kind: "trash"; path: string; base_hash: string };
 
 export type AgentCommandOutcome = AgentCommandOutcome_Serialize | AgentCommandOutcome_Deserialize;
 
@@ -224,6 +309,182 @@ export type AgentEntryReference = {
 	field: string,
 	target: string,
 	candidates: string[],
+};
+
+export type AgentEntrySearchResult = AgentEntrySearchResult_Serialize | AgentEntrySearchResult_Deserialize;
+
+export type AgentEntrySearchResult_Deserialize = {
+	entries: AgentEntrySummary_Deserialize[],
+	total: number,
+	truncated: boolean,
+};
+
+export type AgentEntrySearchResult_Serialize = {
+	entries: AgentEntrySummary_Serialize[],
+	total: number,
+	truncated: boolean,
+};
+
+export type AgentEntrySummary = AgentEntrySummary_Serialize | AgentEntrySummary_Deserialize;
+
+export type AgentEntrySummary_Deserialize = {
+	path: string,
+	category?: string | null,
+	title: string,
+	aliases: string[],
+	summary?: string | null,
+	matched_in?: string | null,
+};
+
+export type AgentEntrySummary_Serialize = {
+	path: string,
+	category: string | null,
+	title: string,
+	aliases: string[],
+	summary: string | null,
+	matched_in: string | null,
+};
+
+export type AgentExtractedMaterial = AgentExtractedMaterial_Serialize | AgentExtractedMaterial_Deserialize;
+
+export type AgentExtractedMaterial_Deserialize = {
+	path: string,
+	format: string,
+	size_bytes: number,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
+	text: string,
+	warning?: string | null,
+};
+
+export type AgentExtractedMaterial_Serialize = {
+	path: string,
+	format: string,
+	size_bytes: number,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
+	text: string,
+	warning: string | null,
+};
+
+export type AgentFrontmatterEntry = {
+	key: string,
+	value: AgentFrontmatterValue,
+};
+
+export type AgentFrontmatterValue = { type: "string"; value: string } | { type: "strings"; value: string[] } | { type: "int"; value: number } | { type: "float"; value: number | null } | { type: "bool"; value: boolean };
+
+export type AgentGuideDocument = {
+	path: string,
+	name: string,
+	text: string,
+	hash: string,
+	read_only: boolean,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
+};
+
+export type AgentGuideSummary = AgentGuideSummary_Serialize | AgentGuideSummary_Deserialize;
+
+export type AgentGuideSummary_Deserialize = {
+	path: string,
+	name: string,
+	description?: string | null,
+	word_count: number,
+};
+
+export type AgentGuideSummary_Serialize = {
+	path: string,
+	name: string,
+	description: string | null,
+	word_count: number,
+};
+
+export type AgentLinkCheckResult = {
+	scanned_files: number,
+	total_links: number,
+	broken_count: number,
+	ambiguous_count: number,
+	issues: AgentLinkIssue[],
+	truncated: boolean,
+};
+
+export type AgentLinkIssue = {
+	source_path: string,
+	line: number,
+	link_text: string,
+	target: string,
+	issue_kind: string,
+	candidates: string[],
+};
+
+export type AgentMaterialItem = AgentMaterialItem_Serialize | AgentMaterialItem_Deserialize;
+
+export type AgentMaterialItem_Deserialize = {
+	path: string,
+	shelf?: string | null,
+	file_name: string,
+	extension: string,
+	is_markdown: boolean,
+	extractable: boolean,
+	size_bytes: number,
+};
+
+export type AgentMaterialItem_Serialize = {
+	path: string,
+	shelf: string | null,
+	file_name: string,
+	extension: string,
+	is_markdown: boolean,
+	extractable: boolean,
+	size_bytes: number,
+};
+
+export type AgentOverviewGroups = {
+	outline: string,
+	manuscript: string,
+	entries: string,
+	materials: string,
+	guides: string,
+	workbench: string,
+};
+
+export type AgentOverviewItem = AgentOverviewItem_Serialize | AgentOverviewItem_Deserialize;
+
+export type AgentOverviewItem_Deserialize = {
+	path: string,
+	kind: string,
+	title?: string | null,
+	status?: string | null,
+	word_count?: number | null,
+};
+
+export type AgentOverviewItem_Serialize = {
+	path: string,
+	kind: string,
+	title: string | null,
+	status: string | null,
+	word_count: number | null,
+};
+
+export type AgentOverviewKindCounts = {
+	outline: number,
+	manuscript: number,
+	entry: number,
+	material: number,
+	guide: number,
+	board: number,
+};
+
+export type AgentOverviewLevel = {
+	key: string,
+	name: string,
 };
 
 export type AgentPatchEdit = {
@@ -335,6 +596,225 @@ export type AgentShellInfo_Serialize = {
 };
 
 export type AgentShellKind = "git_bash" | "pwsh" | "powershell5";
+
+export type AgentSnapshotDiffResult = AgentSnapshotDiffResult_Serialize | AgentSnapshotDiffResult_Deserialize;
+
+export type AgentSnapshotDiffResult_Deserialize = {
+	path: string,
+	from_id: string,
+	to_id?: string | null,
+	diff: string,
+	added_lines: number,
+	removed_lines: number,
+	identical: boolean,
+	truncated: boolean,
+};
+
+export type AgentSnapshotDiffResult_Serialize = {
+	path: string,
+	from_id: string,
+	to_id: string | null,
+	diff: string,
+	added_lines: number,
+	removed_lines: number,
+	identical: boolean,
+	truncated: boolean,
+};
+
+export type AgentSnapshotDocument = AgentSnapshotDocument_Serialize | AgentSnapshotDocument_Deserialize;
+
+export type AgentSnapshotDocument_Deserialize = {
+	id: string,
+	path?: string | null,
+	created_at: string,
+	source: string,
+	label?: string | null,
+	blob_hash: string,
+	text: string,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
+};
+
+export type AgentSnapshotDocument_Serialize = {
+	id: string,
+	path: string | null,
+	created_at: string,
+	source: string,
+	label: string | null,
+	blob_hash: string,
+	text: string,
+	total_lines: number,
+	start_line: number,
+	end_line: number,
+	truncated: boolean,
+};
+
+export type AgentSnapshotItem = AgentSnapshotItem_Serialize | AgentSnapshotItem_Deserialize;
+
+export type AgentSnapshotItem_Deserialize = {
+	id: string,
+	created_at: string,
+	source: string,
+	label?: string | null,
+	base_hash?: string | null,
+	blob_hash: string,
+	size_bytes: number,
+};
+
+export type AgentSnapshotItem_Serialize = {
+	id: string,
+	created_at: string,
+	source: string,
+	label: string | null,
+	base_hash: string | null,
+	blob_hash: string,
+	size_bytes: number,
+};
+
+export type AgentSnapshotListResult = AgentSnapshotListResult_Serialize | AgentSnapshotListResult_Deserialize;
+
+export type AgentSnapshotListResult_Deserialize = {
+	path: string,
+	file_id: string,
+	snapshots: AgentSnapshotItem_Deserialize[],
+};
+
+export type AgentSnapshotListResult_Serialize = {
+	path: string,
+	file_id: string,
+	snapshots: AgentSnapshotItem_Serialize[],
+};
+
+export type AgentWebFetchResult = AgentWebFetchResult_Serialize | AgentWebFetchResult_Deserialize;
+
+export type AgentWebFetchResult_Deserialize = {
+	url: string,
+	final_url: string,
+	title?: string | null,
+	content_type: string,
+	text: string,
+	truncated: boolean,
+};
+
+export type AgentWebFetchResult_Serialize = {
+	url: string,
+	final_url: string,
+	title: string | null,
+	content_type: string,
+	text: string,
+	truncated: boolean,
+};
+
+export type AgentWebSearchItem = {
+	title: string,
+	url: string,
+	snippet: string,
+};
+
+export type AgentWebSearchProvider = "duck_duck_go" | "tavily" | "brave" | "custom";
+
+export type AgentWebSearchResult = {
+	query: string,
+	provider: AgentWebSearchProvider,
+	items: AgentWebSearchItem[],
+};
+
+export type AgentWebSearchSettings = {
+	enabled: boolean,
+	provider: AgentWebSearchProvider,
+	endpoint: string,
+	max_results: number,
+	timeout_seconds: number,
+};
+
+export type AgentWebSearchSettingsStatus = {
+	settings: AgentWebSearchSettings,
+	has_key: boolean,
+	key_required: boolean,
+};
+
+export type AgentWordCountDirectoryItem = {
+	directory: string,
+	file_count: number,
+	chars: number,
+	chars_with_punct: number,
+};
+
+export type AgentWordCountFileItem = AgentWordCountFileItem_Serialize | AgentWordCountFileItem_Deserialize;
+
+export type AgentWordCountFileItem_Deserialize = {
+	path: string,
+	kind: string,
+	title?: string | null,
+	status?: string | null,
+	chars: number,
+	chars_with_punct: number,
+};
+
+export type AgentWordCountFileItem_Serialize = {
+	path: string,
+	kind: string,
+	title: string | null,
+	status: string | null,
+	chars: number,
+	chars_with_punct: number,
+};
+
+export type AgentWordCountResult = AgentWordCountResult_Serialize | AgentWordCountResult_Deserialize;
+
+export type AgentWordCountResult_Deserialize = {
+	total_chars: number,
+	total_chars_with_punct: number,
+	file_count: number,
+	by_directory: AgentWordCountDirectoryItem[],
+	files: AgentWordCountFileItem_Deserialize[],
+	truncated: boolean,
+};
+
+export type AgentWordCountResult_Serialize = {
+	total_chars: number,
+	total_chars_with_punct: number,
+	file_count: number,
+	by_directory: AgentWordCountDirectoryItem[],
+	files: AgentWordCountFileItem_Serialize[],
+	truncated: boolean,
+};
+
+export type AgentWorkCheckpoint = {
+	id: string,
+	label: string,
+	created_at: string,
+	file_count: number,
+	new_snapshots: number,
+};
+
+export type AgentWorkOverview = AgentWorkOverview_Serialize | AgentWorkOverview_Deserialize;
+
+export type AgentWorkOverview_Deserialize = {
+	title: string,
+	groups: AgentOverviewGroups,
+	levels: AgentOverviewLevel[],
+	kind_counts: AgentOverviewKindCounts,
+	manuscript_words: number,
+	outline_words: number,
+	total_words: number,
+	items: AgentOverviewItem_Deserialize[],
+	items_truncated: boolean,
+};
+
+export type AgentWorkOverview_Serialize = {
+	title: string,
+	groups: AgentOverviewGroups,
+	levels: AgentOverviewLevel[],
+	kind_counts: AgentOverviewKindCounts,
+	manuscript_words: number,
+	outline_words: number,
+	total_words: number,
+	items: AgentOverviewItem_Serialize[],
+	items_truncated: boolean,
+};
 
 /**  返回给前端的错误。 */
 export type AppError = AppError_Serialize | AppError_Deserialize;

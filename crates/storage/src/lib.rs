@@ -9,6 +9,7 @@
 #![allow(unused_crate_dependencies)]
 
 pub mod agent;
+pub mod annotations;
 pub mod atomic;
 pub mod db;
 pub mod encoding;

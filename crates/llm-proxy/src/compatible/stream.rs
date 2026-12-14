@@ -1,11 +1,15 @@
-use super::{MAX_PAYLOAD, parse_completion};
+use super::{MAX_PAYLOAD, UsageInfo, attach_metrics, parse_completion, parse_usage, saturating_ms};
 use crate::{Error, Result};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::time::Instant;
 
 #[derive(Deserialize)]
 struct Event {
+    #[serde(default)]
     choices: Vec<Choice>,
+    #[serde(default)]
+    usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -45,8 +49,10 @@ struct Tool {
 struct Reply {
     content: String,
     reasoning: String,
-    tools: [Option<Tool>; 4],
+    tools: [Option<Tool>; 8],
     finish_reason: Option<String>,
+    usage: Option<UsageInfo>,
+    first_token_ms: Option<u32>,
 }
 
 fn invalid_stream() -> Error {
@@ -54,8 +60,16 @@ fn invalid_stream() -> Error {
 }
 
 impl Reply {
-    fn event(&mut self, payload: &[u8], output: &mut (dyn FnMut(&str) + Send)) -> Result<()> {
+    fn event(
+        &mut self,
+        payload: &[u8],
+        started: Instant,
+        output: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<()> {
         let event: Event = serde_json::from_slice(payload).map_err(|_| invalid_stream())?;
+        if let Some(parsed_usage) = event.usage.as_ref().and_then(parse_usage) {
+            self.usage = Some(parsed_usage);
+        }
         let Some(choice) = event.choices.into_iter().next() else {
             return Ok(());
         };
@@ -63,6 +77,24 @@ impl Reply {
             return Err(invalid_stream());
         }
         self.finish_reason = choice.finish_reason;
+        let has_token = choice
+            .delta
+            .content
+            .as_deref()
+            .is_some_and(|text| !text.is_empty())
+            || choice
+                .delta
+                .reasoning_content
+                .as_deref()
+                .is_some_and(|text| !text.is_empty())
+            || choice
+                .delta
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty());
+        if has_token && self.first_token_ms.is_none() {
+            self.first_token_ms = Some(saturating_ms(started.elapsed()));
+        }
         if let Some(content) = choice.delta.content {
             self.content.push_str(&content);
             output(&content);
@@ -86,6 +118,13 @@ impl Reply {
             }
         }
         Ok(())
+    }
+
+    fn finish_with_duration(self, duration_ms: u32) -> Result<String> {
+        let first_token_ms = self.first_token_ms;
+        let usage = self.usage.clone();
+        let message = self.finish()?;
+        attach_metrics(&message, usage.as_ref(), first_token_ms, duration_ms)
     }
 
     fn finish(self) -> Result<String> {
@@ -117,6 +156,7 @@ impl Reply {
 
 pub(super) async fn read(
     mut response: reqwest::Response,
+    started: Instant,
     output: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String> {
     let mut reply = Reply::default();
@@ -144,9 +184,9 @@ pub(super) async fn read(
                 .unwrap_or(line_without_newline);
             if line.is_empty() && !payload.is_empty() {
                 if payload == b"[DONE]" {
-                    return reply.finish();
+                    return reply.finish_with_duration(saturating_ms(started.elapsed()));
                 }
-                reply.event(&payload, output)?;
+                reply.event(&payload, started, output)?;
                 payload.clear();
             } else if let Some(data) = line.strip_prefix(b"data:") {
                 if !payload.is_empty() {
@@ -157,7 +197,7 @@ pub(super) async fn read(
         }
         pending.drain(..consumed);
     }
-    reply.finish()
+    reply.finish_with_duration(saturating_ms(started.elapsed()))
 }
 
 #[cfg(test)]
@@ -169,8 +209,9 @@ mod tests {
         let mut reply = Reply::default();
         let mut visible = String::new();
         let mut output = |text: &str| visible.push_str(text);
-        reply.event(br#"{"choices":[{"delta":{"content":"Reading ","reasoning_content":"internal","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{"}}]},"finish_reason":null}]}"#, &mut output).unwrap();
-        reply.event(br#"{"choices":[{"delta":{"content":"now","tool_calls":[{"index":0,"function":{"arguments":"\"path\":\"draft.md\"}"}}]},"finish_reason":"tool_calls"}]}"#, &mut output).unwrap();
+        let started = Instant::now();
+        reply.event(br#"{"choices":[{"delta":{"content":"Reading ","reasoning_content":"internal","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{"}}]},"finish_reason":null}]}"#, started, &mut output).unwrap();
+        reply.event(br#"{"choices":[{"delta":{"content":"now","tool_calls":[{"index":0,"function":{"arguments":"\"path\":\"draft.md\"}"}}]},"finish_reason":"tool_calls"}]}"#, started, &mut output).unwrap();
         let message: serde_json::Value = serde_json::from_str(&reply.finish().unwrap()).unwrap();
         assert_eq!(visible, "Reading now");
         assert_eq!(message["reasoning_content"], "internal");
@@ -178,6 +219,36 @@ mod tests {
             message["tool_calls"][0]["function"]["arguments"],
             r#"{"path":"draft.md"}"#
         );
+    }
+
+    #[test]
+    fn supports_up_to_eight_tool_calls_and_usage_metrics() {
+        let mut reply = Reply::default();
+        let mut visible = String::new();
+        let mut output = |text: &str| visible.push_str(text);
+        let started = Instant::now();
+        for index in 0..8 {
+            let chunk = format!(
+                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{index},"id":"call_{index}","function":{{"name":"read_file","arguments":"{{}}"}}}}]}},"finish_reason":{}}}]}}"#,
+                if index == 7 { "\"tool_calls\"" } else { "null" }
+            );
+            reply.event(chunk.as_bytes(), started, &mut output).unwrap();
+        }
+        reply
+            .event(
+                br#"{"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":340,"total_tokens":1540,"prompt_cache_hit_tokens":900}}"#,
+                started,
+                &mut output,
+            )
+            .unwrap();
+        let message: serde_json::Value =
+            serde_json::from_str(&reply.finish_with_duration(42).unwrap()).unwrap();
+        assert_eq!(message["tool_calls"].as_array().unwrap().len(), 8);
+        assert_eq!(message["_metrics"]["prompt_tokens"], 1200);
+        assert_eq!(message["_metrics"]["completion_tokens"], 340);
+        assert_eq!(message["_metrics"]["cached_tokens"], 900);
+        assert_eq!(message["_metrics"]["duration_ms"], 42);
+        assert!(message["_metrics"]["ttft_ms"].is_number());
     }
 
     #[test]

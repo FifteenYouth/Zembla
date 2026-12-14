@@ -102,6 +102,24 @@ impl SettingsStore {
         Ok(write_settings(&self.path, &settings)?)
     }
 
+    pub fn web_search_config(&self) -> Result<Option<Value>> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        Ok(read_settings(&self.path)?.remove("webSearch"))
+    }
+
+    pub fn set_web_search_config(&self, value: Value) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        settings.insert("webSearch".into(), value);
+        write_settings(&self.path, &settings)
+    }
+
     /// 在成功打开作品后登记；按提供的规范路径去重，不以 id 去重。
     /// 即使 ID 相同，不同路径也保留，供后续识别复制的作品。
     pub fn record_opened(&self, mut work: RecentWork) -> Result<()> {
@@ -183,6 +201,13 @@ mod tests {
         assert_eq!(
             reopened.harness_config().unwrap(),
             Some(json!({"profiles": []}))
+        );
+        reopened
+            .set_web_search_config(json!({"provider": "tavily", "enabled": true}))
+            .unwrap();
+        assert_eq!(
+            reopened.web_search_config().unwrap(),
+            Some(json!({"provider": "tavily", "enabled": true}))
         );
     }
 

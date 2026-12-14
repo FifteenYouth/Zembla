@@ -36,6 +36,27 @@ const mocks = vi.hoisted(() => ({
   agentApplyChange: vi.fn(),
   agentListFiles: vi.fn(),
   agentDiscardChange: vi.fn(),
+  agentGetWorkOverview: vi.fn(),
+  agentSearchEntries: vi.fn(),
+  agentFindBacklinks: vi.fn(),
+  agentCheckLinks: vi.fn(),
+  agentCountWords: vi.fn(),
+  agentListGuides: vi.fn(),
+  agentReadGuide: vi.fn(),
+  agentListSnapshots: vi.fn(),
+  agentReadSnapshot: vi.fn(),
+  agentDiffSnapshots: vi.fn(),
+  agentCreateWorkCheckpoint: vi.fn(),
+  agentListAnnotations: vi.fn(),
+  agentAddAnnotation: vi.fn(),
+  agentResolveAnnotation: vi.fn(),
+  getWebSearchSettings: vi.fn(),
+  saveWebSearchSettings: vi.fn(),
+  saveWebSearchKey: vi.fn(),
+  agentWebSearch: vi.fn(),
+  agentWebFetch: vi.fn(),
+  agentListMaterials: vi.fn(),
+  agentExtractMaterial: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -86,13 +107,38 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentApplyChange: mocks.agentApplyChange,
   agentListFiles: mocks.agentListFiles,
   agentDiscardChange: mocks.agentDiscardChange,
+  agentGetWorkOverview: mocks.agentGetWorkOverview,
+  agentSearchEntries: mocks.agentSearchEntries,
+  agentFindBacklinks: mocks.agentFindBacklinks,
+  agentCheckLinks: mocks.agentCheckLinks,
+  agentCountWords: mocks.agentCountWords,
+  agentListGuides: mocks.agentListGuides,
+  agentReadGuide: mocks.agentReadGuide,
+  agentListSnapshots: mocks.agentListSnapshots,
+  agentReadSnapshot: mocks.agentReadSnapshot,
+  agentDiffSnapshots: mocks.agentDiffSnapshots,
+  agentCreateWorkCheckpoint: mocks.agentCreateWorkCheckpoint,
+  agentListAnnotations: mocks.agentListAnnotations,
+  agentAddAnnotation: mocks.agentAddAnnotation,
+  agentResolveAnnotation: mocks.agentResolveAnnotation,
+  getWebSearchSettings: mocks.getWebSearchSettings,
+  saveWebSearchSettings: mocks.saveWebSearchSettings,
+  saveWebSearchKey: mocks.saveWebSearchKey,
+  agentWebSearch: mocks.agentWebSearch,
+  agentWebFetch: mocks.agentWebFetch,
+  agentListMaterials: mocks.agentListMaterials,
+  agentExtractMaterial: mocks.agentExtractMaterial,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
 
 import { App } from "./App";
 import { useThemeStore } from "../features/settings/store";
-import { registerEditorContentGetter, useEditorStore } from "../features/editor/store";
+import {
+  registerEditorContentGetter,
+  registerEditorLineRevealer,
+  useEditorStore,
+} from "../features/editor/store";
 
 const firstDraft = "正文/第一卷/雨夜.md";
 const secondDraft = "正文/第二卷/雨夜.md";
@@ -129,7 +175,20 @@ beforeEach(async () => {
     { path: "设定/林晚.md", title: "林晚", summary: "雨城译者" },
   ]);
   mocks.getAgentSettings.mockResolvedValue([deepSeek]);
+  mocks.getWebSearchSettings.mockResolvedValue({
+    settings: {
+      enabled: false,
+      provider: "duck_duck_go",
+      endpoint: "",
+      max_results: 5,
+      timeout_seconds: 15,
+    },
+    has_key: false,
+    key_required: false,
+  });
   mocks.agentListSessions.mockResolvedValue([]);
+  mocks.agentListAnnotations.mockResolvedValue([]);
+  mocks.agentListMaterials.mockResolvedValue([]);
   mocks.agentGetShellInfo.mockResolvedValue(null);
   mocks.agentDiscardChange.mockResolvedValue(undefined);
   mocks.select.mockResolvedValue("D:\\雨城");
@@ -176,6 +235,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await actAndFlush(() => root.unmount());
   registerEditorContentGetter(null);
+  registerEditorLineRevealer(null);
   useEditorStore.getState().clearEditor();
   container.remove();
 });
@@ -479,7 +539,7 @@ describe("一级目录导航", () => {
     });
   });
 
-  it.each(["自动模式", "完全模式"])("%s 在本轮按权限执行回收，下一轮恢复逐条审批", async (mode) => {
+  it.each(["自动模式", "完全模式"])("%s 修改后会持续保持，切区与后续发送均不恢复严格模式，直至手动切换", async (mode) => {
     const hash = "a".repeat(64);
     const approval = JSON.stringify({
       role: "assistant",
@@ -492,10 +552,18 @@ describe("一级目录导航", () => {
       agentToolReply("propose_trash_file", { path: firstDraft, base_hash: hash }),
     );
     if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
+    mocks.agentComplete.mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "文稿已回收。" }),
+    );
+    // 第二轮继续沿用同一权限执行 list_files
+    mocks.agentComplete.mockResolvedValueOnce(agentToolReply("list_files", {}));
+    if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
     mocks.agentComplete
-      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "文稿已回收。" }))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已列出目录。" }))
+      // 切回严格模式后的第三轮将被拒绝
       .mockResolvedValueOnce(agentToolReply("list_files", {}));
     mocks.agentReadFile.mockResolvedValue({ text: "原稿", hash, read_only: false });
+    mocks.agentListFiles.mockResolvedValue([firstDraft]);
     mocks.agentProposeChange.mockResolvedValue({
       id: "trash",
       kind: "trash",
@@ -507,10 +575,10 @@ describe("一级目录导航", () => {
 
     await click("写作助手");
     await click("新对话");
-    const composer = container.querySelector("#writing-assistant textarea")?.parentElement;
-    expect(composer?.querySelector('[aria-label="选择模型"]')).toBeTruthy();
-    expect(composer?.querySelector('[aria-label="本轮权限 · 严格模式"]')).toBeTruthy();
-    await click("本轮权限 · 严格模式");
+    const composer = () => container.querySelector("#writing-assistant textarea")?.parentElement;
+    expect(composer()?.querySelector('[aria-label="选择模型"]')).toBeTruthy();
+    expect(composer()?.querySelector('[aria-label="权限模式 · 严格模式"]')).toBeTruthy();
+    await click("权限模式 · 严格模式");
     await click(mode);
     await sendAgentMessage(`回收 ${firstDraft}`);
     expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "trash", {
@@ -518,10 +586,28 @@ describe("一级目录导航", () => {
       confirmed_path: firstDraft,
     });
     expect(mocks.agentComplete).toHaveBeenCalledTimes(mode === "自动模式" ? 5 : 3);
-    expect(composer?.querySelector('[aria-label="本轮权限 · 严格模式"]')).toBeTruthy();
+    expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
+
     await sendAgentMessage("列出目录");
+    expect(mocks.agentListFiles).toHaveBeenCalledTimes(1);
+    expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
+
+    // 切到其他区域再切回，仍保持用户选择的权限模式
+    await click("Vague");
+    await click("剧情助手");
+    await click("新对话");
+    expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
+    await click("After");
+    await click("写作助手");
+    await click("新对话");
+    expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
+
+    // 手动切回严格模式后恢复逐条审批
+    await click(`权限模式 · ${mode}`);
+    await click("严格模式");
+    await sendAgentMessage("再次列出目录");
     await click("拒绝");
-    expect(mocks.agentListFiles).not.toHaveBeenCalled();
+    expect(mocks.agentListFiles).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("你已拒绝");
   });
 
@@ -555,7 +641,7 @@ describe("一级目录导航", () => {
     mocks.agentApplyChange.mockResolvedValue(file);
     await click("写作助手");
     await click("新对话");
-    await click("本轮权限 · 严格模式");
+    await click("权限模式 · 严格模式");
     await click("自动模式");
     await sendAgentMessage("创建一个测试章");
     const request = () => container.querySelector('section[aria-label="待确认"]');
@@ -574,7 +660,10 @@ describe("一级目录导航", () => {
       kind: "write",
     });
     expect(request()).toBeNull();
-    expect(container.textContent).toContain("你已允许本次操作");
+    expect(container.textContent).toContain("列出 Markdown 文件");
+    expect(container.textContent).toContain(file);
+    expect(container.textContent).toContain("生成新建文稿提议");
+    expect(container.textContent).not.toContain("你已允许本次操作");
     expect(container.textContent).not.toContain("模型已批准");
     expect(container.textContent).toContain("已完成。");
   });
@@ -601,7 +690,7 @@ describe("一级目录导航", () => {
     await click(firstDraft);
     await click("写作助手");
     await click("新对话");
-    await click("本轮权限 · 严格模式");
+    await click("权限模式 · 严格模式");
     await click("完全模式");
     registerEditorContentGetter(() => "未保存的正文");
     await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
@@ -1043,7 +1132,13 @@ describe("一级目录导航", () => {
       base_url: baseUrl,
       model: "writing-demo",
       extra_models: ["writing-demo"],
-      advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 180 },
+      advanced: {
+        temperature: null,
+        max_output_tokens: null,
+        timeout_seconds: 180,
+        context_window_tokens: null,
+        auto_compact_threshold: null,
+      },
     });
     await click("DeepSeek");
     expect(
@@ -1345,5 +1440,424 @@ describe("一级目录导航", () => {
     await actAndFlush(() => {});
     expect(assistant?.textContent).toContain("已停止本轮执行。");
     expect(assistant?.textContent).not.toContain("迟到回复");
+  });
+
+  it("支持多文件 ChangeSet 批量应用与 ask_user 追问卡片交互", async () => {
+    const hash = "d".repeat(64);
+    mockAgentConversation();
+
+    // 1. ask_user 追问卡片交互
+    mocks.agentComplete
+      .mockResolvedValueOnce(
+        agentToolReply("ask_user", {
+          question: "人物口吻偏向哪种？",
+          options: [
+            { label: "克制冷静", description: "少修饰，多动作" },
+            { label: "细腻敏锐", description: "侧重心理细节" },
+          ],
+          multi_select: false,
+          allow_custom: true,
+        }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "明白，按克制冷静处理。" }));
+
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("帮我润色语气");
+
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const questionCard = assistant?.querySelector('section[aria-label="助手需要确认"]');
+    expect(questionCard?.textContent).toContain("人物口吻偏向哪种？");
+    await click("克制冷静");
+    await click("提交回答");
+    expect(assistant?.textContent).toContain("明白，按克制冷静处理。");
+
+    // 2. 多文件 ChangeSet 渲染与全部应用
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
+      .mockResolvedValueOnce(
+        agentToolReply("propose_patch", {
+          path: firstDraft,
+          base_hash: hash,
+          edits: [{ old_text: "旧句", new_text: "新句" }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        agentToolReply("propose_create_file", {
+          name: "番外.md",
+          content: "# 番外\n",
+        }),
+      )
+      .mockResolvedValueOnce(agentToolReply("read_file", { path: secondDraft }))
+      .mockResolvedValueOnce(
+        agentToolReply("propose_rename_or_move", {
+          path: secondDraft,
+          destination: "正文/第二卷/新雨夜.md",
+          base_hash: hash,
+        }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "变更集已生成。" }));
+    mocks.agentReadFile
+      .mockResolvedValueOnce({ text: "旧句", hash, read_only: false })
+      .mockResolvedValueOnce({ text: "# 旧", hash, read_only: false });
+    mocks.agentProposeChange
+      .mockResolvedValueOnce({
+        id: "cs-1",
+        kind: "edit",
+        path: firstDraft,
+        before: "旧句",
+        after: "新句",
+        diff: "-旧句\n+新句\n",
+      })
+      .mockResolvedValueOnce({
+        id: "cs-2",
+        kind: "create",
+        path: "正文/番外.md",
+        before: null,
+        after: "# 番外\n",
+      })
+      .mockResolvedValueOnce({
+        id: "cs-3",
+        kind: "rename",
+        path: secondDraft,
+        target_path: "正文/第二卷/新雨夜.md",
+        before: "# 旧",
+        after: null,
+        diff: "重命名/移动",
+      });
+    mocks.agentApplyChange
+      .mockResolvedValueOnce(firstDraft)
+      .mockResolvedValueOnce("正文/番外.md")
+      .mockResolvedValueOnce("正文/第二卷/新雨夜.md");
+
+    await sendAgentMessage("整理正文和番外");
+    await click("允许一次"); // read_file firstDraft
+    await click("允许一次"); // propose_patch
+    await click("允许一次"); // propose_create_file
+    await click("允许一次"); // read_file secondDraft
+    await click("允许一次"); // propose_rename_or_move
+
+    const changeSet = assistant?.querySelector('section[aria-label="变更集（3 项）"]');
+    expect(changeSet).not.toBeNull();
+    expect(changeSet?.textContent).toContain(`${secondDraft} → 正文/第二卷/新雨夜.md`);
+    await click("全部应用");
+    expect(mocks.agentApplyChange).toHaveBeenCalledTimes(3);
+    expect(assistant?.querySelector('section[aria-label="变更集（3 项）"]')).toBeNull();
+  });
+
+  it("工具过程展示 bash 命令行卡片、普通工具目标且高亮失败工具与命令", async () => {
+    mockAgentConversation();
+    mocks.agentGetShellInfo.mockResolvedValue({
+      kind: "git_bash",
+      executable: "C:\\Program Files\\Git\\bin\\bash.exe",
+      version: "5.2.0",
+      display_name: "Git Bash",
+    });
+    mocks.agentComplete
+      .mockResolvedValueOnce(
+        agentToolReply("run_command", { command: "ls 正文" }),
+      )
+      .mockResolvedValueOnce(
+        agentToolReply("run_command", { command: "cat 不存在.md" }),
+      )
+      .mockResolvedValueOnce(
+        agentToolReply("read_file", { path: "设定/缺失.md" }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "检查结束。" }));
+    mocks.agentRunCommand
+      .mockResolvedValueOnce({
+        shell_kind: "git_bash",
+        shell_name: "Git Bash",
+        cwd: ".",
+        exit_code: 0,
+        timed_out: false,
+        cancelled: false,
+        stdout: "第一章.md",
+        stderr: "",
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        shell_kind: "git_bash",
+        shell_name: "Git Bash",
+        cwd: ".",
+        exit_code: 2,
+        timed_out: false,
+        cancelled: false,
+        stdout: "",
+        stderr: "cat: 不存在.md: No such file or directory",
+        truncated: false,
+      });
+    mocks.agentReadFile.mockRejectedValueOnce(new Error("文件不存在于作品目录中。"));
+
+    await click("写作助手");
+    await click("新对话");
+    await click("权限模式 · 严格模式");
+    await click("完全模式");
+    await sendAgentMessage("跑命令和读文件检查");
+
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const activity = assistant?.querySelector("details");
+    expect(activity).not.toBeNull();
+    // 1. Shell 框显示 bash 标签、命令与输出，不含冗余审批词
+    expect(activity?.textContent).toContain("bash");
+    expect(activity?.textContent).toContain("ls 正文");
+    expect(activity?.textContent).toContain("第一章.md");
+    expect(activity?.textContent).toContain("退出 0");
+    expect(activity?.textContent).not.toContain("完全模式免审批");
+    // 2. 失败命令高亮标红并展示退出码与 stderr
+    expect(activity?.textContent).toContain("cat 不存在.md");
+    expect(activity?.textContent).toContain("退出 2");
+    expect(activity?.textContent).toContain("No such file or directory");
+    // 3. 普通工具失败高亮展示工具名、目标路径与具体错误原因
+    expect(activity?.textContent).toContain("读取 Markdown 文件");
+    expect(activity?.textContent).toContain("设定/缺失.md");
+    expect(activity?.textContent).toContain("文件不存在于作品目录中。");
+    expect(activity?.querySelectorAll('[class*="border-danger"]').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("渲染执行计划卡片 PlanCard、支持 navigate_to 打开文件定位行号，并展示与解决编辑器批注", async () => {
+    const origRevealLine = useEditorStore.getState().revealLine;
+    const lineRevealed: number[] = [];
+    useEditorStore.setState({
+      revealLine: (line) => {
+        lineRevealed.push(line);
+        origRevealLine(line);
+      },
+    });
+
+    try {
+      const annotationItem: client.AgentAnnotation = {
+        id: "ann-ui-1",
+        file_id: "file-1",
+        path: firstDraft,
+        anchor_hash: "a".repeat(64),
+        context: "原来的正文",
+        byte_start: 0,
+        byte_end: 15,
+        line: 1,
+        author: "agent",
+        body: "这段节奏可以再紧凑一点",
+        resolved: false,
+        created_at: "2026-12-14T00:00:00Z",
+      };
+      mocks.agentListAnnotations.mockResolvedValue([annotationItem]);
+      mocks.agentResolveAnnotation.mockResolvedValue({ ...annotationItem, resolved: true });
+
+      mockAgentConversation();
+      mocks.agentComplete
+        .mockResolvedValueOnce(
+          agentToolReply("update_plan", {
+            title: "修订雨夜开篇",
+            steps: [
+              { title: "定位第 12 行冲突段落", status: "done" },
+              { title: "复核审稿批注", status: "in_progress" },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(
+          agentToolReply("navigate_to", { path: firstDraft, line: 12 }),
+        )
+        .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已为你打开并定位。" }));
+
+      await click("写作助手");
+      await click("新对话");
+      await click("权限模式 · 严格模式");
+      await click("完全模式");
+      await sendAgentMessage("打开雨夜并跳到第12行");
+
+      // 1. 验证 PlanCard 渲染
+      const assistant = container.querySelector('aside[aria-label="写作助手"]');
+      const planCard = assistant?.querySelector('details[aria-label="修订雨夜开篇"]');
+      expect(planCard).not.toBeNull();
+      expect(planCard?.textContent).toContain("1 / 2");
+      expect(planCard?.textContent).toContain("定位第 12 行冲突段落");
+      expect(planCard?.textContent).toContain("复核审稿批注");
+
+      // 2. 验证 navigate_to 打开了文稿并触发行号定位
+      expect(mocks.openFile).toHaveBeenCalledWith(firstDraft);
+      expect(lineRevealed).toContain(12);
+
+      // 3. 验证 AnnotationsPanel 展示批注、跳转行号并切换解决状态
+      const annotationsPanel = container.querySelector('section[data-testid="editor-annotations-panel"]');
+      expect(annotationsPanel).not.toBeNull();
+      expect(annotationsPanel?.textContent).toContain("1 条待处理");
+      const toggleBtn = annotationsPanel?.querySelector("button");
+      expect(toggleBtn).not.toBeNull();
+      await actAndFlush(() => toggleBtn?.click());
+      expect(annotationsPanel?.textContent).toContain("这段节奏可以再紧凑一点");
+      await click("第 1 行");
+      expect(lineRevealed).toContain(1);
+      await click("标记已解决");
+      expect(mocks.agentResolveAnnotation).toHaveBeenCalledWith("1", "manuscript", "ann-ui-1", true);
+      expect(annotationsPanel?.textContent).toContain("1 条已解决");
+    } finally {
+      useEditorStore.setState({ revealLine: origRevealLine });
+    }
+  });
+
+  it("显示上下文窗口环形指示器与详情弹窗，并支持手动立即压缩生成分割摘要卡片", async () => {
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          role: "assistant",
+          content: "雨夜冲突已经铺垫完成。",
+          _metrics: {
+            prompt_tokens: 1200,
+            completion_tokens: 200,
+            cached_tokens: 960,
+            ttft_ms: 480,
+            duration_ms: 1480,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          role: "assistant",
+          content: "压缩摘要：雨夜冲突已定稿。",
+        }),
+      );
+
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("开始第一场戏");
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="上下文窗口使用率"]',
+    );
+    expect(trigger).not.toBeNull();
+    await actAndFlush(() => trigger?.click());
+
+    const popover = container.querySelector('[role="dialog"][aria-label="上下文窗口"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain("deepseek-flash");
+    expect(popover?.textContent).toContain("系统");
+    expect(popover?.textContent).toContain("消息");
+    expect(popover?.textContent).toContain("工具");
+    expect(popover?.textContent).toContain("200.0");
+    expect(popover?.textContent).toContain("0.48");
+    expect(popover?.textContent).toContain("80%");
+
+    await click("立即压缩");
+    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    expect(assistant?.textContent).toContain("已压缩早期对话");
+    expect(assistant?.textContent).toContain("压缩摘要：雨夜冲突已定稿。");
+  });
+
+  it("在设置页切换至联网考据选项卡保存配置并测试搜索", async () => {
+    const dialog = container.querySelector("dialog");
+    if (!dialog) throw new Error("找不到设置页");
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+
+    mocks.saveWebSearchSettings.mockResolvedValue({
+      settings: {
+        enabled: true,
+        provider: "duck_duck_go",
+        endpoint: "",
+        max_results: 5,
+        timeout_seconds: 15,
+      },
+      has_key: false,
+      key_required: false,
+    });
+    mocks.agentWebSearch.mockResolvedValue({
+      query: "历史考据 长安 坊市",
+      provider: "duck_duck_go",
+      items: [
+        {
+          title: "唐长安城坊市制度考",
+          url: "https://example.org/changan",
+          snippet: "东西二市百业集聚。",
+        },
+      ],
+    });
+
+    await click("设置");
+    await click("联网考据");
+    const webSection = dialog.querySelector<HTMLElement>("section:not([hidden])");
+    expect(webSection?.textContent).toContain("允许写作助手进行联网考据");
+    const checkbox = webSection?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox).not.toBeNull();
+    await actAndFlush(() => checkbox?.click());
+    await click("保存考据配置");
+    expect(mocks.saveWebSearchSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, provider: "duck_duck_go" }),
+    );
+    await click("测试搜索");
+    expect(mocks.agentWebSearch).toHaveBeenCalledWith(null, "历史考据 长安 坊市", 3);
+    expect(webSection?.textContent).toContain("唐长安城坊市制度考");
+  });
+
+  it("在资料库展示非 Markdown 资料卡并支持提取正文预览与一键送给资料助手提炼", async () => {
+    mocks.agentListMaterials.mockResolvedValue([
+      {
+        path: "资料/历史/旧档.pdf",
+        shelf: "历史",
+        file_name: "旧档.pdf",
+        extension: "pdf",
+        is_markdown: false,
+        extractable: true,
+        size_bytes: 2048,
+      },
+    ]);
+    mocks.agentExtractMaterial.mockResolvedValue({
+      path: "资料/历史/旧档.pdf",
+      format: "pdf",
+      size_bytes: 2048,
+      total_lines: 1,
+      start_line: 1,
+      end_line: 1,
+      truncated: false,
+      text: "南门码头档案节选。",
+      warning: null,
+    });
+
+    const origShowDesc = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    const origCloseDesc = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+    try {
+      await click("Before");
+      await click("全部资料");
+      expect(mocks.agentListMaterials).toHaveBeenCalledWith("1", null);
+      const pdfCard = container.querySelector<HTMLButtonElement>('button[aria-label="旧档.pdf"]');
+      expect(pdfCard).not.toBeNull();
+      expect(pdfCard?.textContent).toContain("PDF");
+      await actAndFlush(() => pdfCard?.click());
+
+      const previewDialog = container.querySelector<HTMLDialogElement>(
+        'dialog[aria-label="旧档.pdf"]',
+      );
+      expect(previewDialog).not.toBeNull();
+      expect(previewDialog?.textContent).toContain("南门码头档案节选。");
+      await click("让资料助手提炼");
+
+      const assistant = container.querySelector('aside[aria-label="资料助手"]');
+      const textarea = assistant?.querySelector<HTMLTextAreaElement>("textarea");
+      expect(textarea?.value).toContain("extract_material");
+      expect(textarea?.value).toContain("资料/历史/旧档.pdf");
+    } finally {
+      if (origShowDesc) Object.defineProperty(HTMLDialogElement.prototype, "showModal", origShowDesc);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      if (origCloseDesc) Object.defineProperty(HTMLDialogElement.prototype, "close", origCloseDesc);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+    }
   });
 });

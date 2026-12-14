@@ -103,11 +103,15 @@ const agentAdvancedSchema = z.object({
   temperature: z.number().nullable(),
   max_output_tokens: z.number().int().nullable(),
   timeout_seconds: z.number().int(),
+  context_window_tokens: z.number().int().nullable().optional(),
+  auto_compact_threshold: z.number().int().nullable().optional(),
 });
 export const defaultAgentAdvanced = {
   temperature: null,
   max_output_tokens: null,
   timeout_seconds: 90,
+  context_window_tokens: null,
+  auto_compact_threshold: null,
 };
 const agentSettingsSchema = z.object({
   id: z.string(),
@@ -141,10 +145,11 @@ const agentDocumentSchema = z.object({
 const agentChangeSchema = z.object({
   id: z.string(),
   path: z.string(),
-  kind: z.enum(["create", "edit", "trash"]),
+  kind: z.enum(["create", "edit", "trash", "rename", "create_dir"]),
   before: z.string().nullable(),
   after: z.string().nullable(),
   diff: z.string().nullable().optional(),
+  target_path: z.string().nullable().optional(),
 });
 const agentDirectoryEntrySchema = z.object({
   path: z.string(),
@@ -188,7 +193,215 @@ const agentCommandOutcomeSchema = z.object({
   stderr: z.string(),
   truncated: z.boolean(),
 });
+const agentWorkOverviewSchema = z.object({
+  title: z.string(),
+  groups: z.object({
+    outline: z.string(),
+    manuscript: z.string(),
+    entries: z.string(),
+    materials: z.string(),
+    guides: z.string(),
+    workbench: z.string(),
+  }),
+  levels: z.array(z.object({ key: z.string(), name: z.string() })),
+  kind_counts: z.object({
+    outline: z.number().int(),
+    manuscript: z.number().int(),
+    entry: z.number().int(),
+    material: z.number().int(),
+    guide: z.number().int(),
+    board: z.number().int(),
+  }),
+  manuscript_words: z.number().int(),
+  outline_words: z.number().int(),
+  total_words: z.number().int(),
+  items: z.array(
+    z.object({
+      path: z.string(),
+      kind: z.string(),
+      title: z.string().nullable(),
+      status: z.string().nullable(),
+      word_count: z.number().int().nullable(),
+    }),
+  ),
+  items_truncated: z.boolean(),
+});
+const agentEntrySearchResultSchema = z.object({
+  entries: z.array(
+    z.object({
+      path: z.string(),
+      category: z.string().nullable(),
+      title: z.string(),
+      aliases: z.array(z.string()),
+      summary: z.string().nullable(),
+      matched_in: z.string().nullable(),
+    }),
+  ),
+  total: z.number().int(),
+  truncated: z.boolean(),
+});
+const agentBacklinkResultSchema = z.object({
+  target_path: z.string().nullable(),
+  candidates: z.array(z.string()),
+  backlinks: z.array(
+    z.object({
+      source_path: z.string(),
+      link_text: z.string(),
+      line: z.number().int(),
+      snippet: z.string(),
+    }),
+  ),
+  total: z.number().int(),
+  truncated: z.boolean(),
+});
+const agentLinkCheckResultSchema = z.object({
+  scanned_files: z.number().int(),
+  total_links: z.number().int(),
+  broken_count: z.number().int(),
+  ambiguous_count: z.number().int(),
+  issues: z.array(
+    z.object({
+      source_path: z.string(),
+      line: z.number().int(),
+      link_text: z.string(),
+      target: z.string(),
+      issue_kind: z.string(),
+      candidates: z.array(z.string()),
+    }),
+  ),
+  truncated: z.boolean(),
+});
+const agentWordCountResultSchema = z.object({
+  total_chars: z.number().int(),
+  total_chars_with_punct: z.number().int(),
+  file_count: z.number().int(),
+  by_directory: z.array(
+    z.object({
+      directory: z.string(),
+      file_count: z.number().int(),
+      chars: z.number().int(),
+      chars_with_punct: z.number().int(),
+    }),
+  ),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      kind: z.string(),
+      title: z.string().nullable(),
+      status: z.string().nullable(),
+      chars: z.number().int(),
+      chars_with_punct: z.number().int(),
+    }),
+  ),
+  truncated: z.boolean(),
+});
+const agentGuideSummarySchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  word_count: z.number().int(),
+});
+const agentGuideDocumentSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  text: z.string(),
+  hash: z.string(),
+  read_only: z.boolean(),
+  total_lines: z.number().int(),
+  start_line: z.number().int(),
+  end_line: z.number().int(),
+  truncated: z.boolean(),
+});
+const agentSnapshotEntrySchema = z.object({
+  id: z.string(),
+  created_at: z.string(),
+  source: z.string(),
+  label: z.string().nullable(),
+  base_hash: z.string().nullable(),
+  blob_hash: z.string(),
+  size_bytes: z.number().int(),
+});
+const agentSnapshotListSchema = z.object({
+  path: z.string(),
+  file_id: z.string(),
+  snapshots: z.array(agentSnapshotEntrySchema),
+});
+const agentSnapshotDocumentSchema = z.object({
+  id: z.string(),
+  path: z.string().nullable(),
+  created_at: z.string(),
+  source: z.string(),
+  label: z.string().nullable(),
+  blob_hash: z.string(),
+  text: z.string(),
+  total_lines: z.number().int(),
+  start_line: z.number().int(),
+  end_line: z.number().int(),
+  truncated: z.boolean(),
+});
+const agentSnapshotDiffSchema = z.object({
+  path: z.string(),
+  from_id: z.string(),
+  to_id: z.string().nullable(),
+  diff: z.string(),
+  added_lines: z.number().int(),
+  removed_lines: z.number().int(),
+  identical: z.boolean(),
+  truncated: z.boolean(),
+});
+const agentWorkCheckpointSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  created_at: z.string(),
+  file_count: z.number().int(),
+  new_snapshots: z.number().int(),
+});
+const agentAnnotationSchema = z.object({
+  id: z.string(),
+  file_id: z.string(),
+  path: z.string(),
+  anchor_hash: z.string(),
+  context: z.string(),
+  byte_start: z.number().int(),
+  byte_end: z.number().int(),
+  line: z.number().int(),
+  author: z.string(),
+  body: z.string(),
+  resolved: z.boolean(),
+  created_at: z.string(),
+});
+export type AgentSnapshotEntry = z.infer<typeof agentSnapshotEntrySchema>;
+export type AgentSnapshotList = z.infer<typeof agentSnapshotListSchema>;
+export type AgentSnapshotDocument = z.infer<typeof agentSnapshotDocumentSchema>;
+export type AgentSnapshotDiff = z.infer<typeof agentSnapshotDiffSchema>;
+export type AgentWorkCheckpoint = z.infer<typeof agentWorkCheckpointSchema>;
+export type AgentAnnotation = z.infer<typeof agentAnnotationSchema>;
 const agentEffortSchema = z.enum(["default", "low", "medium", "high", "max"]);
+const agentShellEventSchema = z.object({
+  label: z.string(),
+  cwd: z.string(),
+  command: z.string(),
+  exit_code: z.number().int().nullable().optional(),
+  timed_out: z.boolean().default(false),
+  cancelled: z.boolean().default(false),
+  stdout: z.string().nullable().optional(),
+  stderr: z.string().nullable().optional(),
+  truncated: z.boolean().default(false),
+});
+const agentToolEventSchema = z.object({
+  tool: z.string(),
+  target: z.string().nullable().optional(),
+  status: z.enum(["ok", "error"]),
+  summary: z.string().nullable().optional(),
+  shell: agentShellEventSchema.nullable().optional(),
+});
+const agentCompactionRecordSchema = z.object({
+  summary: z.string(),
+  compacted_count: z.number().int(),
+  before_tokens: z.number().int(),
+  after_tokens: z.number().int(),
+  created_at: z.string(),
+});
 const agentSessionSummarySchema = z.object({
   id: z.string(),
   title: z.string().nullable(),
@@ -207,8 +420,61 @@ const agentSessionSchema = z.object({
       role: z.enum(["user", "assistant", "notice"]),
       content: z.string(),
       model_context: z.array(z.unknown()).optional(),
+      tool_event: agentToolEventSchema.nullable().optional(),
+      compaction: agentCompactionRecordSchema.nullable().optional(),
     }),
   ),
+});
+const webSearchProviderSchema = z.enum(["duck_duck_go", "tavily", "brave", "custom"]);
+const webSearchSettingsSchema = z.object({
+  enabled: z.boolean(),
+  provider: webSearchProviderSchema,
+  endpoint: z.string(),
+  max_results: z.number().int(),
+  timeout_seconds: z.number().int(),
+});
+const webSearchSettingsStatusSchema = z.object({
+  settings: webSearchSettingsSchema,
+  has_key: z.boolean(),
+  key_required: z.boolean(),
+});
+const webSearchItemSchema = z.object({
+  title: z.string(),
+  url: z.string(),
+  snippet: z.string(),
+});
+const webSearchResultSchema = z.object({
+  query: z.string(),
+  provider: webSearchProviderSchema,
+  items: z.array(webSearchItemSchema),
+});
+const webFetchResultSchema = z.object({
+  url: z.string(),
+  final_url: z.string(),
+  title: z.string().nullable(),
+  content_type: z.string(),
+  text: z.string(),
+  truncated: z.boolean(),
+});
+const materialItemSchema = z.object({
+  path: z.string(),
+  shelf: z.string().nullable(),
+  file_name: z.string(),
+  extension: z.string(),
+  is_markdown: z.boolean(),
+  extractable: z.boolean(),
+  size_bytes: z.number().int(),
+});
+const extractedMaterialSchema = z.object({
+  path: z.string(),
+  format: z.string(),
+  size_bytes: z.number().int(),
+  total_lines: z.number().int(),
+  start_line: z.number().int(),
+  end_line: z.number().int(),
+  truncated: z.boolean(),
+  text: z.string(),
+  warning: z.string().nullable(),
 });
 
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
@@ -218,16 +484,50 @@ export type AgentDirectoryListing = z.infer<typeof agentDirectoryListingSchema>;
 export type AgentSearchResult = z.infer<typeof agentSearchResultSchema>;
 export type AgentShellInfo = z.infer<typeof agentShellInfoSchema>;
 export type AgentCommandOutcome = z.infer<typeof agentCommandOutcomeSchema>;
-export type { AgentApproval, AgentChangeRequest, AgentPatchEdit } from "./bindings";
+export type AgentWorkOverview = z.infer<typeof agentWorkOverviewSchema>;
+export type AgentEntrySearchResult = z.infer<typeof agentEntrySearchResultSchema>;
+export type AgentBacklinkResult = z.infer<typeof agentBacklinkResultSchema>;
+export type AgentLinkCheckResult = z.infer<typeof agentLinkCheckResultSchema>;
+export type AgentWordCountResult = z.infer<typeof agentWordCountResultSchema>;
+export type AgentGuideSummary = z.infer<typeof agentGuideSummarySchema>;
+export type AgentGuideDocument = z.infer<typeof agentGuideDocumentSchema>;
+export type {
+  AgentApproval,
+  AgentChangeRequest,
+  AgentFrontmatterEntry,
+  AgentFrontmatterValue,
+  AgentPatchEdit,
+} from "./bindings";
 export type AgentEffort = z.infer<typeof agentEffortSchema>;
+export type AgentShellEvent = z.infer<typeof agentShellEventSchema>;
+export type AgentToolEvent = z.infer<typeof agentToolEventSchema>;
+export type AgentCompactionRecord = z.infer<typeof agentCompactionRecordSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
 export type AgentMessage = AgentSession["messages"][number];
+export type AgentWebSearchProvider = z.infer<typeof webSearchProviderSchema>;
+export type AgentWebSearchSettings = z.infer<typeof webSearchSettingsSchema>;
+export type AgentWebSearchSettingsStatus = z.infer<typeof webSearchSettingsStatusSchema>;
+export type AgentWebSearchResult = z.infer<typeof webSearchResultSchema>;
+export type AgentWebFetchResult = z.infer<typeof webFetchResultSchema>;
+export type AgentMaterialItem = z.infer<typeof materialItemSchema>;
+export type AgentExtractedMaterial = z.infer<typeof extractedMaterialSchema>;
 export const agentEfforts = agentEffortSchema.options;
 export const getAgentSettings = async () =>
   agentSettingsStatusSchema.array().parse(await call(() => commands.agentGetSettings()));
 export const saveAgentSettings = async (settings: AgentSettings) =>
-  agentSettingsStatusSchema.parse(await call(() => commands.agentSaveSettings(settings)));
+  agentSettingsStatusSchema.parse(
+    await call(() =>
+      commands.agentSaveSettings({
+        ...settings,
+        advanced: {
+          ...settings.advanced,
+          context_window_tokens: settings.advanced.context_window_tokens ?? null,
+          auto_compact_threshold: settings.advanced.auto_compact_threshold ?? null,
+        },
+      }),
+    ),
+  );
 export const saveAgentKey = async (
   profileId: string,
   provider: AgentSettings["provider"],
@@ -380,6 +680,183 @@ export const agentApplyChange = async (
   z.string().parse(await call(() => commands.agentApplyChange(workId, area, changeId, approval)));
 export const agentDiscardChange = (changeId: string) =>
   call(() => commands.agentDiscardChange(changeId));
+export const agentGetWorkOverview = async (workId: string, area: string) =>
+  agentWorkOverviewSchema.parse(await call(() => commands.agentGetWorkOverview(workId, area)));
+export const agentSearchEntries = async (
+  workId: string,
+  area: string,
+  query: string | null,
+  category: string | null,
+  limit: number | null,
+) =>
+  agentEntrySearchResultSchema.parse(
+    await call(() => commands.agentSearchEntries(workId, area, query, category, limit)),
+  );
+export const agentFindBacklinks = async (
+  workId: string,
+  area: string,
+  target: string,
+  maxResults: number | null,
+) =>
+  agentBacklinkResultSchema.parse(
+    await call(() => commands.agentFindBacklinks(workId, area, target, maxResults)),
+  );
+export const agentCheckLinks = async (
+  workId: string,
+  area: string,
+  directory: string | null,
+  maxIssues: number | null,
+) =>
+  agentLinkCheckResultSchema.parse(
+    await call(() => commands.agentCheckLinks(workId, area, directory, maxIssues)),
+  );
+export const agentCountWords = async (
+  workId: string,
+  area: string,
+  targetPath: string | null,
+  groupByDirectory: boolean,
+) =>
+  agentWordCountResultSchema.parse(
+    await call(() => commands.agentCountWords(workId, area, targetPath, groupByDirectory)),
+  );
+export const agentListGuides = async (workId: string, area: string) =>
+  agentGuideSummarySchema.array().parse(await call(() => commands.agentListGuides(workId, area)));
+export const agentReadGuide = async (workId: string, area: string, nameOrPath: string) =>
+  agentGuideDocumentSchema.parse(
+    await call(() => commands.agentReadGuide(workId, area, nameOrPath)),
+  );
+export const agentListSnapshots = async (
+  workId: string,
+  area: string,
+  file: string,
+  limit?: number | null,
+) =>
+  agentSnapshotListSchema.parse(
+    await call(() => commands.agentListSnapshots(workId, area, file, limit ?? null)),
+  );
+export const agentReadSnapshot = async (
+  workId: string,
+  area: string,
+  snapshotId: string,
+  startLine?: number | null,
+  endLine?: number | null,
+) =>
+  agentSnapshotDocumentSchema.parse(
+    await call(() =>
+      commands.agentReadSnapshot(workId, area, snapshotId, startLine ?? null, endLine ?? null),
+    ),
+  );
+export const agentDiffSnapshots = async (
+  workId: string,
+  area: string,
+  file: string,
+  fromSnapshotId: string,
+  toSnapshotId?: string | null,
+) =>
+  agentSnapshotDiffSchema.parse(
+    await call(() =>
+      commands.agentDiffSnapshots(workId, area, file, fromSnapshotId, toSnapshotId ?? null),
+    ),
+  );
+export const agentCreateWorkCheckpoint = async (
+  workId: string,
+  area: string,
+  label: string,
+) =>
+  agentWorkCheckpointSchema.parse(
+    await call(() => commands.agentCreateWorkCheckpoint(workId, area, label)),
+  );
+export const agentListAnnotations = async (
+  workId: string,
+  area: string,
+  file?: string | null,
+  includeResolved?: boolean | null,
+  limit?: number | null,
+) =>
+  z.array(agentAnnotationSchema).parse(
+    await call(() =>
+      commands.agentListAnnotations(
+        workId,
+        area,
+        file ?? null,
+        includeResolved ?? null,
+        limit ?? null,
+      ),
+    ),
+  );
+export const agentAddAnnotation = async (
+  workId: string,
+  area: string,
+  input: {
+    file: string;
+    quote: string;
+    body: string;
+    author?: string | null;
+    line_hint?: number | null;
+  },
+) =>
+  agentAnnotationSchema.parse(
+    await call(() =>
+      commands.agentAddAnnotation(workId, area, {
+        file: input.file,
+        quote: input.quote,
+        body: input.body,
+        author: input.author ?? null,
+        line_hint: input.line_hint ?? null,
+      }),
+    ),
+  );
+export const agentResolveAnnotation = async (
+  workId: string,
+  area: string,
+  annotationId: string,
+  resolved?: boolean | null,
+) =>
+  agentAnnotationSchema.parse(
+    await call(() => commands.agentResolveAnnotation(workId, area, annotationId, resolved ?? null)),
+  );
+export const getWebSearchSettings = async () =>
+  webSearchSettingsStatusSchema.parse(await call(() => commands.agentGetWebSearchSettings()));
+export const saveWebSearchSettings = async (input: AgentWebSearchSettings) =>
+  webSearchSettingsStatusSchema.parse(
+    await call(() => commands.agentSaveWebSearchSettings(input)),
+  );
+export const saveWebSearchKey = async (
+  provider: AgentWebSearchProvider,
+  endpoint: string,
+  key: string,
+) => z.boolean().parse(await call(() => commands.agentSaveWebSearchKey(provider, endpoint, key)));
+export const agentWebSearch = async (
+  workId: string | null,
+  query: string,
+  maxResults?: number | null,
+) =>
+  webSearchResultSchema.parse(
+    await call(() => commands.agentWebSearch(workId, query, maxResults ?? null)),
+  );
+export const agentWebFetch = async (
+  workId: string,
+  url: string,
+  maxChars?: number | null,
+) =>
+  webFetchResultSchema.parse(
+    await call(() => commands.agentWebFetch(workId, url, maxChars ?? null)),
+  );
+export const agentListMaterials = async (workId: string, shelf?: string | null) =>
+  z
+    .array(materialItemSchema)
+    .parse(await call(() => commands.agentListMaterials(workId, shelf ?? null)));
+export const agentExtractMaterial = async (
+  workId: string,
+  path: string,
+  startLine?: number | null,
+  endLine?: number | null,
+) =>
+  extractedMaterialSchema.parse(
+    await call(() =>
+      commands.agentExtractMaterial(workId, path, startLine ?? null, endLine ?? null),
+    ),
+  );
 
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
 const workFoldersSchema = z.array(

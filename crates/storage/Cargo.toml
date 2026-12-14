@@ -30,6 +30,8 @@ trash.workspace = true
 ulid.workspace = true
 regex.workspace = true
 glob.workspace = true
+flate2.workspace = true
+quick-xml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56.0"

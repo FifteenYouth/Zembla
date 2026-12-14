@@ -10,16 +10,23 @@ pub mod error;
 pub use error::{Error, Result};
 
 mod agent_edit;
-pub use agent_edit::{apply_agent_edit, apply_agent_trash};
+pub use agent_edit::{
+    apply_agent_edit, apply_agent_edit_in_area, apply_agent_rename_in_area,
+    apply_agent_restore_in_area, apply_agent_trash, verify_restore_in_area,
+};
 
 use serde::{Deserialize, Serialize};
+use zembla_core::work::Manifest;
 use zembla_storage::{
     db::WorkDb,
+    index::list_active_files,
     snapshots::{
         RawSnapshotRow, count_blobs as storage_count_blobs, get_snapshot_row,
-        insert_snapshot_with_blob, latest_snapshot, list_snapshots_for_file, load_blob_bytes,
+        insert_snapshot_with_blob, insert_work_snapshot, latest_snapshot, list_snapshots_for_file,
+        list_snapshots_with_size, load_blob_bytes,
     },
     work::current_utc,
+    work_fs::WorkRoot,
 };
 
 /// 自动快照最小时间间隔（秒）：5 分钟。
@@ -169,6 +176,165 @@ pub fn unified_diff(path: &str, before: &str, after: &str) -> String {
         .context_radius(3)
         .header(path, path)
         .to_string()
+}
+
+/// 附带原始未压缩字节大小的快照列表项（按创建时间倒序）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotListEntry {
+    pub record: SnapshotRecord,
+    pub size_bytes: u64,
+}
+
+/// 倒序列举某文件的快照记录及原始字节大小。
+pub fn list_snapshots_newest_first(
+    db: &WorkDb,
+    file_id: &str,
+    limit: Option<u32>,
+) -> Result<Vec<SnapshotListEntry>> {
+    list_snapshots_with_size(db, file_id, limit)?
+        .into_iter()
+        .map(|item| {
+            Ok(SnapshotListEntry {
+                record: SnapshotRecord::try_from(item.row)?,
+                size_bytes: item.size_bytes,
+            })
+        })
+        .collect()
+}
+
+/// 整部作品检查点创建结果摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCheckpointSummary {
+    pub id: String,
+    pub label: String,
+    pub created_at: String,
+    pub file_count: u32,
+    pub new_snapshots: u32,
+}
+
+#[derive(Serialize)]
+struct CheckpointMember {
+    file_id: String,
+    path: String,
+    snapshot_id: String,
+    blob_hash: String,
+}
+
+/// 为当前作品全部受管活跃文件创建一次整部检查点并写入 `work_snapshots` 表。
+pub fn create_work_checkpoint(
+    root: &WorkRoot,
+    db: &WorkDb,
+    _manifest: &Manifest,
+    label: &str,
+) -> Result<WorkCheckpointSummary> {
+    let trimmed = label.trim();
+    let label_len = trimmed.chars().count();
+    if label_len == 0 || label_len > 120 || trimmed.chars().any(char::is_control) {
+        return Err(Error::Corrupt("检查点名称须为 1–120 个可见字符。".into()));
+    }
+
+    let now_utc = current_utc()?;
+    let active = list_active_files(db)?;
+    let mut members = Vec::with_capacity(active.len());
+    let mut new_snapshots: u32 = 0;
+
+    for file in active {
+        let Ok(bytes) = root.read_head(&file.path, zembla_storage::agent::MAX_READ_DOCUMENT + 1)
+        else {
+            continue;
+        };
+        if bytes.len() > zembla_storage::agent::MAX_READ_DOCUMENT {
+            continue;
+        }
+        if let Some(created) = create_snapshot_at(
+            db,
+            &file.id,
+            &bytes,
+            SnapshotSource::Manual,
+            Some(trimmed),
+            None,
+            &now_utc,
+        )? {
+            new_snapshots = new_snapshots.saturating_add(1);
+            members.push(CheckpointMember {
+                file_id: file.id,
+                path: file.path.to_string(),
+                snapshot_id: created.id,
+                blob_hash: created.blob_hash,
+            });
+        } else if let Some(prev) = latest_snapshot(db, &file.id)? {
+            members.push(CheckpointMember {
+                file_id: file.id,
+                path: file.path.to_string(),
+                snapshot_id: prev.id,
+                blob_hash: prev.blob_hash,
+            });
+        }
+    }
+
+    let members_json =
+        serde_json::to_string(&members).map_err(|e| Error::Corrupt(e.to_string()))?;
+    let row = insert_work_snapshot(db, &now_utc, trimmed, &members_json)?;
+    Ok(WorkCheckpointSummary {
+        id: row.id,
+        label: row.label,
+        created_at: row.created_at,
+        file_count: u32::try_from(members.len()).unwrap_or(u32::MAX),
+        new_snapshots,
+    })
+}
+
+/// 文本差异统计与截断输出。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSummary {
+    pub diff: String,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub identical: bool,
+    pub truncated: bool,
+}
+
+/// 生成统一 diff 并统计增删行数，超出 `max_bytes` 时按 UTF-8 字符边界安全截断。
+pub fn diff_texts(path: &str, before: &str, after: &str, max_bytes: usize) -> DiffSummary {
+    if before == after {
+        return DiffSummary {
+            diff: String::new(),
+            added_lines: 0,
+            removed_lines: 0,
+            identical: true,
+            truncated: false,
+        };
+    }
+    let full = unified_diff(path, before, after);
+    let mut added_lines: u32 = 0;
+    let mut removed_lines: u32 = 0;
+    for line in full.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added_lines = added_lines.saturating_add(1);
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed_lines = removed_lines.saturating_add(1);
+        }
+    }
+    if full.len() <= max_bytes {
+        return DiffSummary {
+            diff: full,
+            added_lines,
+            removed_lines,
+            identical: false,
+            truncated: false,
+        };
+    }
+    let mut end = max_bytes;
+    while end > 0 && !full.is_char_boundary(end) {
+        end -= 1;
+    }
+    DiffSummary {
+        diff: format!("{}\n…（差异输出已按上限截断）", &full[..end]),
+        added_lines,
+        removed_lines,
+        identical: false,
+        truncated: true,
+    }
 }
 
 fn parse_utc_epoch_secs(ts: &str) -> Option<i64> {
@@ -351,5 +517,49 @@ mod tests {
         assert!(diff.contains("+++ 正文/第一章.md"));
         assert!(diff.contains("-第二句。"));
         assert!(diff.contains("+改后第二句。"));
+    }
+
+    #[test]
+    fn creates_work_checkpoint_and_computes_diff_summary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = zembla_storage::work::create_work(tmp.path(), "检查点测试", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest = serde_json::from_slice(
+            &root
+                .read(&zembla_core::path::WorkPath::new("zembla.json").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let p1 = zembla_core::path::WorkPath::new("正文/第一章.md").unwrap();
+        let p2 = zembla_core::path::WorkPath::new("大纲/全书.md").unwrap();
+        root.write(&p1, "第一版正文。\n".as_bytes()).unwrap();
+        root.write(&p2, "全书大纲。\n".as_bytes()).unwrap();
+        zembla_storage::index::scan_work(&root, &db, &manifest).unwrap();
+
+        let cp1 = create_work_checkpoint(&root, &db, &manifest, "大修前备份").unwrap();
+        // create_work 自带初始大纲模板文件，加上本测试写入的两篇正文/大纲共 3 个活跃文件。
+        assert_eq!(cp1.file_count, 3);
+        assert_eq!(cp1.new_snapshots, 3);
+
+        // 内容未变再次创建检查点应复用原有快照而不产生新 snapshot / blob。
+        let cp2 = create_work_checkpoint(&root, &db, &manifest, "二次确认").unwrap();
+        assert_eq!(cp2.file_count, 3);
+        assert_eq!(cp2.new_snapshots, 0);
+
+        let same = diff_texts("正文/第一章.md", "相同\n", "相同\n", 1024);
+        assert!(same.identical);
+        assert_eq!(same.added_lines, 0);
+
+        let changed = diff_texts(
+            "正文/第一章.md",
+            "旧行1\n旧行2\n",
+            "旧行1\n新行2\n新增3\n",
+            32,
+        );
+        assert!(!changed.identical);
+        assert_eq!(changed.removed_lines, 1);
+        assert_eq!(changed.added_lines, 2);
+        assert!(changed.truncated);
     }
 }

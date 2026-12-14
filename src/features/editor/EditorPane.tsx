@@ -1,4 +1,6 @@
 import { zhCN } from "../../i18n/zh-CN";
+import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { AnnotationsPanel } from "./AnnotationsPanel";
 import { EditEditor } from "./EditEditor";
 import { PropertiesBar } from "./PropertiesBar";
 import { SourceEditor } from "./SourceEditor";
@@ -7,10 +9,16 @@ import { isMarkdownPath, useEditorStore } from "./store";
 const t = zhCN.editor;
 
 /**
- * 编辑器主容器：统一承载编码/外部修改提示、共享文档属性条、三选项冲突对话框，
+ * 编辑器主容器：统一承载编码/外部修改提示、共享文档属性条、审稿批注与三选项冲突对话框，
  * 并按当前模式互斥挂载 EditEditor（Milkdown）或 SourceEditor（CodeMirror 6）。
  */
-export function EditorPane() {
+export function EditorPane({
+  workId = null,
+  area = "manuscript",
+}: {
+  workId?: string | null;
+  area?: WorkspaceArea;
+}) {
   const activePath = useEditorStore((s) => s.activePath);
   const initialContent = useEditorStore((s) => s.initialContent);
   const transitionSnapshot = useEditorStore((s) => s.transitionSnapshot);
@@ -32,6 +40,7 @@ export function EditorPane() {
   const convertCurrentToUtf8 = useEditorStore((s) => s.convertCurrentToUtf8);
   const resolveConflict = useEditorStore((s) => s.resolveConflict);
   const dismissExternalNotice = useEditorStore((s) => s.dismissExternalNotice);
+  const revealLine = useEditorStore((s) => s.revealLine);
 
   const isReadOnly = fileReadOnly || workReadOnly || initialContent === null;
   const hasPropertiesHeader = Boolean(frontmatter && frontmatter.status !== "none");
@@ -111,6 +120,16 @@ export function EditorPane() {
           frontmatter={frontmatter}
           readOnly={isReadOnly}
           onChangeStatus={updateStatusField}
+        />
+      )}
+
+      {workId && activePath && isMarkdownPath(activePath) && (
+        <AnnotationsPanel
+          workId={workId}
+          area={area}
+          activePath={activePath}
+          readOnly={isReadOnly}
+          onJumpToLine={revealLine}
         />
       )}
 

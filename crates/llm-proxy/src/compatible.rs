@@ -2,9 +2,9 @@ use crate::{Error, Result, credentials::read_key};
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url, header::CONTENT_TYPE, redirect::Policy,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod stream;
 
@@ -130,9 +130,78 @@ impl Config {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct UsageInfo {
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
+    pub cached_tokens: Option<u32>,
+}
+
+fn to_u32(value: Option<u64>) -> Option<u32> {
+    value.map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+pub(super) fn saturating_ms(elapsed: Duration) -> u32 {
+    u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
+}
+
+pub(super) fn parse_usage(value: &Value) -> Option<UsageInfo> {
+    let usage = value.as_object()?;
+    let prompt_tokens = to_u32(usage.get("prompt_tokens").and_then(Value::as_u64));
+    let completion_tokens = to_u32(usage.get("completion_tokens").and_then(Value::as_u64));
+    let total_tokens = to_u32(usage.get("total_tokens").and_then(Value::as_u64));
+    let cached_tokens = to_u32(
+        usage
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64)),
+    );
+    if prompt_tokens.is_none()
+        && completion_tokens.is_none()
+        && total_tokens.is_none()
+        && cached_tokens.is_none()
+    {
+        return None;
+    }
+    Some(UsageInfo {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cached_tokens,
+    })
+}
+
+pub(super) fn attach_metrics(
+    message_json: &str,
+    usage: Option<&UsageInfo>,
+    ttft_ms: Option<u32>,
+    duration_ms: u32,
+) -> Result<String> {
+    let mut message: Value = serde_json::from_str(message_json)
+        .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
+    if let Some(object) = message.as_object_mut() {
+        object.insert(
+            "_metrics".into(),
+            json!({
+                "prompt_tokens": usage.and_then(|u| u.prompt_tokens),
+                "completion_tokens": usage.and_then(|u| u.completion_tokens),
+                "total_tokens": usage.and_then(|u| u.total_tokens),
+                "cached_tokens": usage.and_then(|u| u.cached_tokens),
+                "ttft_ms": ttft_ms,
+                "duration_ms": duration_ms,
+            }),
+        );
+    }
+    Ok(message.to_string())
+}
+
 #[derive(Deserialize)]
 struct Completion {
     choices: Vec<Choice>,
+    #[serde(default)]
+    usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -141,9 +210,10 @@ struct Choice {
     message: Value,
 }
 
-fn parse_completion(bytes: &[u8]) -> Result<String> {
+fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo>)> {
     let reply: Completion = serde_json::from_slice(bytes)
         .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
+    let usage = reply.usage.as_ref().and_then(parse_usage);
     let choice = reply
         .choices
         .into_iter()
@@ -160,14 +230,18 @@ fn parse_completion(bytes: &[u8]) -> Result<String> {
         if !message
             .get("tool_calls")
             .and_then(Value::as_array)
-            .is_some_and(|calls| !calls.is_empty() && calls.len() <= 4)
+            .is_some_and(|calls| !calls.is_empty() && calls.len() <= 8)
         {
             return Err(Error::Parse("工具调用数量无效。".into()));
         }
     } else if let Some(object) = message.as_object_mut() {
         object.remove("tool_calls");
     }
-    Ok(message.to_string())
+    Ok((message.to_string(), usage))
+}
+
+fn parse_completion(bytes: &[u8]) -> Result<String> {
+    Ok(parse_completion_with_usage(bytes)?.0)
 }
 
 /// 代理一个模型步骤。只有用户可见的文本增量会发送到输出通道。
@@ -231,7 +305,11 @@ pub async fn complete(
         };
         body[field] = json!(max_output_tokens);
     }
+    if output.is_some() && matches!(config.provider, Provider::OpenAi | Provider::DeepSeek) {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     let client = client(config.options.timeout)?;
+    let started = Instant::now();
     let response = send(
         client.post(config.endpoint.clone()).json(&body),
         &config.endpoint,
@@ -245,10 +323,11 @@ pub async fn complete(
         .is_some_and(|value| value.starts_with("text/event-stream"))
     {
         let mut ignore = |_: &str| {};
-        return stream::read(response, output.take().unwrap_or(&mut ignore)).await;
+        return stream::read(response, started, output.take().unwrap_or(&mut ignore)).await;
     }
     let bytes = read_bytes(response).await?;
-    let message = parse_completion(&bytes)?;
+    let duration_ms = saturating_ms(started.elapsed());
+    let (message, usage) = parse_completion_with_usage(&bytes)?;
     if let Some(output) = output {
         let parsed: Value = serde_json::from_str(&message)
             .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
@@ -256,7 +335,7 @@ pub async fn complete(
             output(text);
         }
     }
-    Ok(message)
+    attach_metrics(&message, usage.as_ref(), None, duration_ms)
 }
 
 fn client(timeout: Duration) -> Result<Client> {
@@ -420,15 +499,17 @@ mod tests {
     async fn sends_chat_completions_to_the_configured_local_endpoint() {
         let (config, server) = serve_reply(
             "application/json",
-            r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":200,"completion_tokens":50,"total_tokens":250,"prompt_tokens_details":{"cached_tokens":150}}}"#,
             false,
         );
         let config = config.with_options(RequestOptions::new(Some(0.4), Some(1024), 120).unwrap());
         let reply = complete(&config, INPUT, "default", None).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&reply).unwrap()["content"],
-            "ok"
-        );
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(parsed["content"], "ok");
+        assert_eq!(parsed["_metrics"]["prompt_tokens"], 200);
+        assert_eq!(parsed["_metrics"]["completion_tokens"], 50);
+        assert_eq!(parsed["_metrics"]["cached_tokens"], 150);
+        assert!(parsed["_metrics"]["duration_ms"].is_number());
         server.join().unwrap();
     }
 

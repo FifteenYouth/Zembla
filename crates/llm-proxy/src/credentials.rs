@@ -57,3 +57,52 @@ pub fn save_key(
         Err(Error::Keyring("当前平台无法保存 Windows 凭据。".into()))
     }
 }
+
+#[cfg(windows)]
+fn web_search_entry(account: &str) -> Result<keyring::Entry> {
+    let trimmed = account.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return Err(Error::Auth("联网搜索凭据标识无效。".into()));
+    }
+    keyring::Entry::new("Zembla/WebSearch", trimmed)
+        .map_err(|_| Error::Keyring("无法定位联网搜索凭据。".into()))
+}
+
+pub(crate) fn read_web_search_key(account: &str) -> Result<Option<Zeroizing<String>>> {
+    #[cfg(windows)]
+    match web_search_entry(account)?.get_password() {
+        Ok(password) => Ok(Some(Zeroizing::new(password))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(Error::Keyring("无法读取联网搜索凭据。".into())),
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account;
+        Ok(None)
+    }
+}
+
+pub fn has_web_search_key(account: &str) -> Result<bool> {
+    Ok(read_web_search_key(account)?.is_some())
+}
+
+pub fn save_web_search_key(account: &str, key: String) -> Result<()> {
+    let key = Zeroizing::new(key);
+    let value = key.trim();
+    if value.is_empty() || value.len() > 1024 || !value.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(Error::Auth("请输入有效的 API Key。".into()));
+    }
+    #[cfg(windows)]
+    {
+        web_search_entry(account)?
+            .set_password(value)
+            .map_err(|_| Error::Keyring("无法保存联网搜索凭据。".into()))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (account, value);
+        Err(Error::Keyring("当前平台无法保存 Windows 凭据。".into()))
+    }
+}

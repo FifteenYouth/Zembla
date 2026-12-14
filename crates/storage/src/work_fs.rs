@@ -228,6 +228,14 @@ impl WorkRoot {
         modified_ns(&file.metadata()?)
     }
 
+    /// 读取受管文件的字节大小（不跟随链接）。
+    pub fn file_size(&self, path: &WorkPath) -> Result<u64> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let file = open_file_nofollow(&chain.path.join(name))?;
+        Ok(file.metadata()?.len())
+    }
+
     /// 安全重命名或移动作品内的文件/文件夹（目标不得已存在；只改大小写须由调用方拆成两步）。
     pub fn rename_direct(&self, from: &WorkPath, to: &WorkPath) -> Result<()> {
         if from == to {

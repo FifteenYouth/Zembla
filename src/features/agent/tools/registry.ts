@@ -1,11 +1,25 @@
 import { z } from "zod";
 import type { WorkspaceArea } from "../../workspace/useWorkspaceFolder";
 
-export type ToolRisk = "read_only" | "ui_only" | "workspace_write" | "destructive" | "shell";
+export type ToolRisk =
+  | "read_only"
+  | "ui_only"
+  | "workspace_write"
+  | "destructive"
+  | "network"
+  | "shell";
 
 const pathSchema = z.string().min(1).max(1024);
 const hashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const contentSchema = z.string().max(2 * 1024 * 1024);
+const frontmatterValueSchema = z.union([
+  z.string().min(1).max(4096),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string().min(1).max(1024)).max(50),
+]);
+
+const writableAreas = ["manuscript", "outline", "entry", "material", "board"] as const;
 
 export const toolArgs = {
   list_files: z.object({ directory: z.string().max(1024).nullish() }).strict(),
@@ -34,6 +48,57 @@ export const toolArgs = {
     })
     .strict(),
   get_editor_context: z.object({}).strict(),
+  get_work_overview: z.object({}).strict(),
+  search_entries: z
+    .object({
+      query: z.string().max(256).nullish(),
+      category: z.string().max(128).nullish(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+  find_backlinks: z
+    .object({
+      target: z.string().min(1).max(512),
+      max_results: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+  check_links: z
+    .object({
+      directory: z.string().max(1024).nullish(),
+      max_issues: z.number().int().min(1).max(200).optional(),
+    })
+    .strict(),
+  count_words: z
+    .object({
+      path: z.string().max(1024).nullish(),
+      group_by_directory: z.boolean().optional(),
+    })
+    .strict(),
+  list_guides: z.object({}).strict(),
+  read_guide: z
+    .object({
+      name_or_path: z.string().min(1).max(1024),
+    })
+    .strict(),
+  ask_user: z
+    .object({
+      question: z.string().min(1).max(500),
+      options: z
+        .array(
+          z
+            .object({
+              label: z.string().min(1).max(80),
+              description: z.string().max(200).optional(),
+            })
+            .strict(),
+        )
+        .min(2)
+        .max(6)
+        .optional(),
+      multi_select: z.boolean().optional(),
+      allow_custom: z.boolean().optional(),
+    })
+    .strict(),
   propose_patch: z
     .object({
       path: pathSchema,
@@ -58,6 +123,14 @@ export const toolArgs = {
       content: contentSchema,
     })
     .strict(),
+  propose_frontmatter_edit: z
+    .object({
+      path: pathSchema,
+      base_hash: hashSchema,
+      set: z.record(z.string().min(1).max(64), frontmatterValueSchema).optional(),
+      remove: z.array(z.string().min(1).max(64)).max(20).optional(),
+    })
+    .strict(),
   propose_create_file: z
     .object({
       name: z.string().min(4).max(255),
@@ -65,7 +138,125 @@ export const toolArgs = {
       content: contentSchema,
     })
     .strict(),
+  propose_rename_or_move: z
+    .object({
+      path: pathSchema,
+      destination: pathSchema,
+      base_hash: hashSchema,
+    })
+    .strict(),
+  propose_create_directory: z
+    .object({
+      path: pathSchema,
+    })
+    .strict(),
+  propose_restore_snapshot: z
+    .object({
+      path: pathSchema,
+      snapshot_id: z.string().min(1).max(128),
+      base_hash: hashSchema,
+    })
+    .strict(),
   propose_trash_file: z.object({ path: pathSchema, base_hash: hashSchema }).strict(),
+  list_snapshots: z
+    .object({
+      path: pathSchema,
+      limit: z.number().int().min(1).max(200).optional(),
+    })
+    .strict(),
+  read_snapshot: z
+    .object({
+      snapshot_id: z.string().min(1).max(128),
+      start_line: z.number().int().min(1).optional(),
+      end_line: z.number().int().min(1).optional(),
+    })
+    .strict(),
+  diff_snapshots: z
+    .object({
+      path: pathSchema,
+      from_snapshot_id: z.string().min(1).max(128),
+      to_snapshot_id: z.string().min(1).max(128).nullish(),
+    })
+    .strict(),
+  create_work_checkpoint: z
+    .object({
+      label: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+  list_annotations: z
+    .object({
+      path: z.string().max(1024).nullish(),
+      include_resolved: z.boolean().optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    })
+    .strict(),
+  add_annotation: z
+    .object({
+      path: pathSchema,
+      quote: z.string().min(1).max(500),
+      body: z.string().min(1).max(4000),
+      line_hint: z.number().int().min(1).optional(),
+    })
+    .strict(),
+  resolve_annotation: z
+    .object({
+      annotation_id: z.string().min(1).max(128),
+      resolved: z.boolean().optional(),
+    })
+    .strict(),
+  update_plan: z
+    .object({
+      title: z.string().min(1).max(120).optional(),
+      steps: z
+        .array(
+          z
+            .object({
+              title: z.string().min(1).max(120),
+              status: z.enum(["pending", "in_progress", "done", "skipped"]),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(12),
+    })
+    .strict(),
+  navigate_to: z
+    .object({
+      path: pathSchema,
+      line: z.number().int().min(1).optional(),
+    })
+    .strict(),
+  web_search: z
+    .object({
+      query: z.string().trim().min(1).max(300),
+      max_results: z.number().int().min(1).max(10).optional(),
+    })
+    .strict(),
+  web_fetch: z
+    .object({
+      url: z.string().trim().min(8).max(2048),
+      max_chars: z.number().int().min(500).max(32_000).optional(),
+    })
+    .strict(),
+  list_materials: z
+    .object({
+      shelf: z.string().max(128).nullish(),
+    })
+    .strict(),
+  extract_material: z
+    .object({
+      path: pathSchema,
+      start_line: z.number().int().min(1).optional(),
+      end_line: z.number().int().min(1).optional(),
+    })
+    .strict(),
+  delegate_research: z
+    .object({
+      goal: z.string().trim().min(2).max(500),
+      focus_paths: z.array(pathSchema).max(12).optional(),
+      max_steps: z.number().int().min(1).max(10).optional(),
+    })
+    .strict(),
   run_command: z
     .object({
       command: z.string().min(1).max(4096),
@@ -120,26 +311,103 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     description:
       "Inspect the currently open editor: active_path, edit/source mode, dirty unsaved state, read_only flag, selected text, line range, and surrounding context.",
   },
+  get_work_overview: {
+    name: "get_work_overview",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Get a compact overview of the active work: title, folder structure, levels, counts per kind, manuscript/outline word totals, and up to 120 key items.",
+  },
+  search_entries: {
+    name: "search_entries",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Search story setting/entry cards (Before) by optional query and category subfolder, matching titles, aliases, summaries, paths, or body text.",
+  },
+  find_backlinks: {
+    name: "find_backlinks",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Find all [[wikilink]] backlinks across the work that reference a target entry/document name or relative path, with 1-based line numbers and snippets.",
+  },
+  check_links: {
+    name: "check_links",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Check managed Markdown documents (whole work or a directory prefix) for broken (unresolved) and ambiguous [[wikilinks]].",
+  },
+  count_words: {
+    name: "count_words",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Count CJK and prose characters (using Zembla's exact Markdown wordcount rules) for a single file, directory prefix, or the whole work, optionally grouped by directory.",
+  },
+  list_guides: {
+    name: "list_guides",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "List writing guides (Forge) in the active work with their path, name, description, and word count.",
+  },
+  read_guide: {
+    name: "read_guide",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Read a writing guide (Forge) by guide name, folder name, or work-relative path.",
+  },
+  ask_user: {
+    name: "ask_user",
+    risk: "ui_only",
+    areas: "all",
+    description:
+      "Ask the author a structured clarifying question (optional 2..6 choices, single or multi-select, and optional custom text input) before making major creative or structural decisions.",
+  },
   propose_patch: {
     name: "propose_patch",
     risk: "workspace_write",
-    areas: "all",
+    areas: writableAreas,
     description:
-      "Preferred way to edit an existing editable Markdown file. Supply base_hash from read_file and 1..20 exact unique old_text -> new_text replacements without rewriting unrelated text.",
+      "Preferred way to edit an existing Markdown file inside the active area's folder. Supply base_hash from read_file and 1..20 exact unique old_text -> new_text replacements.",
   },
   propose_edit: {
     name: "propose_edit",
     risk: "workspace_write",
-    areas: "all",
+    areas: writableAreas,
     description:
-      "Suggest a full-file replacement for an existing editable Markdown file. Use only for short files or complete rewrites; prefer propose_patch for targeted edits.",
+      "Suggest a full-file replacement for an existing Markdown file inside the active area's folder. Use only for short files or complete rewrites; prefer propose_patch for targeted edits.",
+  },
+  propose_frontmatter_edit: {
+    name: "propose_frontmatter_edit",
+    risk: "workspace_write",
+    areas: writableAreas,
+    description:
+      "Safely set or remove YAML frontmatter fields (title, status, aliases, characters, places, pov, etc.) on an editable Markdown file in the active area without touching the body text.",
   },
   propose_create_file: {
     name: "propose_create_file",
     risk: "workspace_write",
-    areas: ["manuscript"],
+    areas: writableAreas,
     description:
-      "Propose a new manuscript Markdown file. Give a filename ending in .md and its initial text. Omit directory for the manuscript root, or supply an existing work-relative manuscript directory.",
+      "Propose a new Markdown file inside the active area's folder (manuscript, outline, entry, material, or guide). Give a filename ending in .md and initial content; omit directory for the area root.",
+  },
+  propose_rename_or_move: {
+    name: "propose_rename_or_move",
+    risk: "workspace_write",
+    areas: writableAreas,
+    description:
+      "Propose renaming or moving an existing Markdown file within the active area's folder, automatically cascading [[wikilink]] updates across the entire work upon approval.",
+  },
+  propose_create_directory: {
+    name: "propose_create_directory",
+    risk: "workspace_write",
+    areas: writableAreas,
+    description:
+      "Propose creating a new subdirectory inside the active area's folder (e.g. a new entry category folder or chapter group folder).",
   },
   propose_trash_file: {
     name: "propose_trash_file",
@@ -147,6 +415,110 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     areas: ["manuscript"],
     description:
       "Propose moving one manuscript Markdown file to the system Recycle Bin. Only use for a deletion the user requested. Read the file first and reuse its exact base_hash.",
+  },
+  propose_restore_snapshot: {
+    name: "propose_restore_snapshot",
+    risk: "workspace_write",
+    areas: writableAreas,
+    description:
+      "Propose restoring a Markdown file in the active area from a historical snapshot_id. Read current disk base_hash first and preview diff before applying; automatically creates a pre-restore backup snapshot.",
+  },
+  list_snapshots: {
+    name: "list_snapshots",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "List historical snapshots for a managed file (newest first), including snapshot_id, timestamp, source, label, and size.",
+  },
+  read_snapshot: {
+    name: "read_snapshot",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Read text from a historical snapshot_id with optional 1-based start_line and end_line pagination.",
+  },
+  diff_snapshots: {
+    name: "diff_snapshots",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Show unified diff between two snapshots (from_snapshot_id vs to_snapshot_id), or between from_snapshot_id and current disk content when to_snapshot_id is omitted.",
+  },
+  create_work_checkpoint: {
+    name: "create_work_checkpoint",
+    risk: "workspace_write",
+    areas: "all",
+    description:
+      "Create a labeled work-wide snapshot checkpoint in the database covering all active managed files before major revisions.",
+  },
+  list_annotations: {
+    name: "list_annotations",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "List review annotations stored in the database for a specific file path or across the work, including quote, body, 1-based line, and resolved flag.",
+  },
+  add_annotation: {
+    name: "add_annotation",
+    risk: "workspace_write",
+    areas: "all",
+    description:
+      "Add a review annotation anchored to an exact quote in a managed Markdown file without modifying the Markdown text.",
+  },
+  resolve_annotation: {
+    name: "resolve_annotation",
+    risk: "workspace_write",
+    areas: "all",
+    description: "Mark an existing annotation_id as resolved (default true) or reopen it.",
+  },
+  update_plan: {
+    name: "update_plan",
+    risk: "ui_only",
+    areas: "all",
+    description:
+      "Publish or update a structured multi-step checklist in the assistant UI so the author can track multi-file or multi-step work.",
+  },
+  navigate_to: {
+    name: "navigate_to",
+    risk: "ui_only",
+    areas: "all",
+    description:
+      "Open a managed file in the workspace UI (switching area if needed) and optionally jump to a 1-based line number.",
+  },
+  web_search: {
+    name: "web_search",
+    risk: "network",
+    areas: "all",
+    description:
+      "Search the public web for external historical, technical, or factual references using the user's configured search provider. Never put private manuscript prose in queries.",
+  },
+  web_fetch: {
+    name: "web_fetch",
+    risk: "network",
+    areas: "all",
+    description:
+      "Fetch clean readable text from a public HTTPS webpage URL for factual reference (localhost and private IPs are blocked).",
+  },
+  list_materials: {
+    name: "list_materials",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "List all reference files under the work's materials/inbox folders (including .pdf, .docx, .txt, .html, .rtf, and .md) with format and size.",
+  },
+  extract_material: {
+    name: "extract_material",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Extract paginated plain text from a non-Markdown reference file in the materials folder (.pdf, .docx, .txt, .csv, .json, .html, .xml, .rtf).",
+  },
+  delegate_research: {
+    name: "delegate_research",
+    risk: "read_only",
+    areas: "all",
+    description:
+      "Delegate a multi-file read-only cross-checking or continuity research task to a bounded subagent with its own context window, returning concise cited findings.",
   },
   run_command: {
     name: "run_command",

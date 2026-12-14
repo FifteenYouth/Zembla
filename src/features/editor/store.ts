@@ -35,6 +35,7 @@ let contentGetter: (() => string) | null = null;
 let selectionGetter: (() => EditorSelectionInfo | null) | null = null;
 let sourceSearchOpener: ((withReplace: boolean) => void) | null = null;
 let frontmatterSavedListener: (() => void) | null = null;
+let lineRevealer: ((line: number) => void) | null = null;
 let inFlightSave: Promise<boolean> | null = null;
 
 function clearAutoSaveTimer() {
@@ -131,6 +132,10 @@ export function registerFrontmatterSavedListener(listener: (() => void) | null) 
   frontmatterSavedListener = listener;
 }
 
+export function registerEditorLineRevealer(revealer: ((line: number) => void) | null) {
+  lineRevealer = revealer;
+}
+
 interface EditorState {
   activePath: string | null;
   fileId: string | null;
@@ -156,6 +161,8 @@ interface EditorState {
   findFocusSeq: number;
   /** 从编辑模式按 Ctrl+H 切到源码模式后自动打开查找替换面板。 */
   pendingSourceSearch: "find" | "replace" | null;
+  /** 由助手导航或批注跳转请求滚动到的 1-based 目标行号。 */
+  pendingRevealLine: number | null;
   loadSeq: number;
   loading: boolean;
   dirty: boolean;
@@ -178,6 +185,8 @@ interface EditorState {
   openFindBar: (withReplace?: boolean) => void;
   closeFindBar: () => void;
   consumePendingSourceSearch: () => "find" | "replace" | null;
+  revealLine: (line: number) => void;
+  consumePendingRevealLine: () => number | null;
   openTargetFile: (path: string | null, draft?: FileOpenResult) => Promise<void>;
   createAndOpenManuscript: (outlinePath: string) => Promise<FileOpenResult | null>;
   convertCurrentToUtf8: () => Promise<void>;
@@ -256,6 +265,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   findBarOpen: false,
   findFocusSeq: 0,
   pendingSourceSearch: null,
+  pendingRevealLine: null,
   loadSeq: 0,
   loading: false,
   dirty: false,
@@ -366,6 +376,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return pending;
   },
 
+  revealLine: (line) => {
+    const target = Math.max(1, Math.floor(line));
+    if (lineRevealer && !get().loading) {
+      lineRevealer(target);
+      return;
+    }
+    set({ pendingRevealLine: target });
+  },
+
+  consumePendingRevealLine: () => {
+    const pending = get().pendingRevealLine;
+    if (pending !== null) {
+      set({ pendingRevealLine: null });
+    }
+    return pending;
+  },
+
   clearEditor: () => {
     latestOpenToken += 1;
     clearAutoSaveTimer();
@@ -384,6 +411,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       wordCount: null,
       findBarOpen: false,
       pendingSourceSearch: null,
+      pendingRevealLine: null,
       loading: false,
       dirty: false,
       saving: false,

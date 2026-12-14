@@ -30,6 +30,7 @@ import {
 } from "./markdown";
 import {
   registerEditorContentGetter,
+  registerEditorLineRevealer,
   registerEditorSelectionGetter,
   useEditorStore,
 } from "./store";
@@ -357,6 +358,31 @@ export function EditEditor({
           };
         });
       });
+
+      const revealLineInEdit = (line: number) => {
+        const host = hostRef.current;
+        if (!host) return;
+        const fm = useEditorStore.getState().frontmatter;
+        const fmLines = fm?.rawPrefix ? (fm.rawPrefix.match(/\n/g)?.length ?? 0) : 0;
+        const bodyLines = splitTocRef.current.beforeToc.split("\n");
+        const bodyTargetLine = Math.max(1, Math.min(bodyLines.length, Math.floor(line) - fmLines));
+        const blocks = Array.from(
+          host.querySelectorAll<HTMLElement>("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, hr"),
+        );
+        if (blocks.length === 0) return;
+        const ratio = bodyLines.length <= 1 ? 0 : (bodyTargetLine - 1) / (bodyLines.length - 1);
+        const targetIndex = Math.min(blocks.length - 1, Math.max(0, Math.round(ratio * (blocks.length - 1))));
+        const targetEl = blocks[targetIndex];
+        if (targetEl && typeof targetEl.scrollIntoView === "function") {
+          targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      };
+
+      registerEditorLineRevealer(revealLineInEdit);
+      const pendingLine = useEditorStore.getState().consumePendingRevealLine();
+      if (pendingLine !== null) {
+        revealLineInEdit(pendingLine);
+      }
     };
 
     void createEditor();
@@ -365,6 +391,7 @@ export function EditEditor({
       cancelled = true;
       readyRef.current = false;
       registerEditorContentGetter(null);
+      registerEditorLineRevealer(null);
       registerEditorSelectionGetter(null);
       const instance = editorRef.current;
       editorRef.current = null;

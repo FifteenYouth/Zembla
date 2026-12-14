@@ -17,13 +17,15 @@ import {
   closeWork,
   createWorkDraft,
   createWorkFolder,
+  listWorkFolders,
   trashWorkEntry,
   type WorkFileEntry,
   type WorkFolderId,
   type AgentApproval,
   type AgentChange,
 } from "../ipc/client";
-import { AgentSidebar } from "../features/agent/agent-sidebar";
+import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
+import type { AgentPermission, NavigateResult } from "../features/agent/harness";
 import type { WorkInfo } from "../ipc/bindings";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import { EntryDialog, type EntryTarget } from "../features/workspace/entry-dialog";
@@ -52,6 +54,10 @@ const fsRenamedPayloadSchema = z.object({
 
 export function App() {
   const [work, setWork] = useState<WorkInfo | null>(null);
+  const workRef = useRef(work);
+  useEffect(() => {
+    workRef.current = work;
+  }, [work]);
   const [closing, setClosing] = useState(false);
 
   const [sidebarVisible, setSidebarVisible] = useState(true);
@@ -59,6 +65,7 @@ export function App() {
     area: WorkspaceArea;
     panel: "history" | "chat";
   } | null>(null);
+  const [agentPermission, setAgentPermission] = useState<AgentPermission>("strict");
   const [applyingAgentChange, setApplyingAgentChange] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
   const [selectedEntryDirectory, setEntryDirectory] = useState<string | null>(null);
@@ -275,6 +282,59 @@ export function App() {
     }
   }
 
+  async function navigateToTarget(targetPath: string, line?: number): Promise<NavigateResult> {
+    if (!work) return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
+    const folders = folderState.folders ?? (await listWorkFolders().catch(() => null));
+    const lower = targetPath.toLowerCase();
+    const matchedFolder = folders?.find((folder) =>
+      folder.files.some((file) => file.toLowerCase() === lower),
+    );
+    const resolvedPath =
+      matchedFolder?.files.find((file) => file.toLowerCase() === lower) ?? targetPath;
+    const rawId = matchedFolder?.id;
+    const targetArea: WorkspaceArea | undefined =
+      rawId === "guide" ? "board" : rawId;
+
+    if (targetArea === "entry" || targetArea === "material") {
+      setEntryTarget({
+        kind: targetArea === "entry" ? "existing" : "material",
+        path: resolvedPath,
+      });
+      return { opened: true, area: targetArea };
+    }
+
+    if (targetArea === "outline" || targetArea === "manuscript") {
+      if (selectedFolder !== targetArea) {
+        const switched = await onSelectFolder(targetArea);
+        if (!switched) {
+          return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
+        }
+      }
+      if (!beginFileAction()) {
+        return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
+      }
+      setDraftNotice("");
+      try {
+        await openTargetFile(resolvedPath);
+        if (useEditorStore.getState().activePath?.toLowerCase() !== lower) {
+          return { opened: false, error: zhCN.editor.openFailed };
+        }
+        if (line !== undefined) {
+          useEditorStore.getState().revealLine(line);
+        }
+        return { opened: true, area: targetArea };
+      } finally {
+        endFileAction();
+      }
+    }
+
+    return {
+      opened: false,
+      ...(targetArea ? { area: targetArea } : {}),
+      error: zhCN.workspace.selectPrompt,
+    };
+  }
+
   async function showEntryDirectory(directory: string | null) {
     if (selectedFolder !== "entry" && !(await onSelectFolder("entry"))) return false;
     setEntryDirectory(directory);
@@ -360,9 +420,12 @@ export function App() {
       }
       setApplyingAgentChange(true);
       const path = await agentApplyChange(work.id, selectedFolder, proposal.id, approval);
-      if (current?.toLowerCase() === path.toLowerCase()) {
+      if (current?.toLowerCase() === proposal.path.toLowerCase()) {
         if (proposal.kind === "trash") clearEditor();
         if (proposal.kind === "edit") await handleExternalFileChanged(current, "modified");
+        if (proposal.kind === "rename") {
+          await followRenamedFile(current, path, () => workRef.current?.id === work.id);
+        }
       }
     } finally {
       setFolderRevision((revision) => revision + 1);
@@ -561,8 +624,24 @@ export function App() {
                 onTrash={(path, entries) => onTrash("entry", path, entries)}
               />
             ) : selectedFolder === "material" ? (
-              <MaterialLibrary folder={folderState.folders?.find((folder) => folder.id === "material")}
-                shelf={materialShelf} onOpen={(path) => void onOpenFile(path)} />
+              <MaterialLibrary
+                workId={work.id}
+                folder={folderState.folders?.find((folder) => folder.id === "material")}
+                shelf={materialShelf}
+                revision={folderRevision}
+                onOpen={(path) => void onOpenFile(path)}
+                onAskAssistant={(path) => {
+                  setAgentView({ area: "material", panel: "chat" });
+                  window.dispatchEvent(
+                    new CustomEvent(agentPrefillEvent, {
+                      detail: {
+                        area: "material",
+                        text: zhCN.before.materialAssistantPrefill(path),
+                      },
+                    }),
+                  );
+                }}
+              />
             ) : !canEditFiles ? (
               <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
                 <div className="w-full max-w-[68ch]">
@@ -576,7 +655,7 @@ export function App() {
               </div>
             ) : selectedPath ? (
               <div inert={closing || applyingAgentChange} className="flex min-h-0 flex-1 flex-col">
-                <EditorPane />
+                <EditorPane workId={work.id} area={selectedFolder} />
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
@@ -600,9 +679,12 @@ export function App() {
             area={selectedFolder}
             folders={folderState.folders}
             onOpenReference={onOpenFile}
+            onNavigate={navigateToTarget}
             panel={agentPanel}
             activePath={canEditFiles ? selectedPath : null}
             readOnly={work.read_only}
+            permission={agentPermission}
+            onPermissionChange={setAgentPermission}
             onApply={applyAgentChange}
             onPanelChange={(panel) =>
               setAgentView((current) =>

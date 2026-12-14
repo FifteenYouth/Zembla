@@ -1,13 +1,16 @@
-import { Check, Feather, Moon, Palette, Sun, X } from "lucide-react";
-import { useState, type RefObject } from "react";
+import { Check, Feather, Globe, Moon, Palette, Sun, X } from "lucide-react";
+import { useEffect, useState, type RefObject } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import { useThemeStore } from "./store";
 import { ModelSettings } from "./model-settings";
+import { WebSearchSettings } from "./web-search-settings";
 
 const t = zhCN.settings;
+export const openSettingsDialogEvent = "zembla-open-settings";
 
 const sections = [
   { id: "model", label: t.modelHeading, Icon: Feather, Content: ModelSettings },
+  { id: "web_search", label: t.webSearchHeading, Icon: Globe, Content: WebSearchSettings },
   { id: "palette", label: t.paletteHeading, Icon: Palette, Content: PaletteSettings },
 ] as const;
 
@@ -25,6 +28,20 @@ export function SettingsDialog({
 }) {
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("model");
   const titleId = `${id}-title`;
+
+  useEffect(() => {
+    function handleOpen(event: Event) {
+      const detail = (event as CustomEvent<{ section?: (typeof sections)[number]["id"] }>).detail;
+      if (detail?.section) {
+        setSection(detail.section);
+      }
+      if (dialogRef.current && !dialogRef.current.open) {
+        dialogRef.current.showModal();
+      }
+    }
+    window.addEventListener(openSettingsDialogEvent, handleOpen);
+    return () => window.removeEventListener(openSettingsDialogEvent, handleOpen);
+  }, [dialogRef]);
 
   return (
     <dialog
@@ -95,7 +112,11 @@ export function SettingsDialog({
                     {label}
                   </h3>
                   <p className="mt-1 text-[12px] text-ink-soft">
-                    {sectionId === "palette" ? t.paletteNotice : t.modelSubtitle}
+                    {sectionId === "palette"
+                      ? t.paletteNotice
+                      : sectionId === "web_search"
+                        ? t.webSearchSubtitle
+                        : t.modelSubtitle}
                   </p>
                 </div>
                 <Content groupId={panelId} />

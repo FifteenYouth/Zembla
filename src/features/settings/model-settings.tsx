@@ -29,6 +29,8 @@ const advancedValues = (value: Advanced) => ({
   temperature: value.temperature?.toString() ?? "",
   max_output_tokens: value.max_output_tokens?.toString() ?? "",
   timeout_seconds: value.timeout_seconds.toString(),
+  context_window_tokens: value.context_window_tokens?.toString() ?? "",
+  auto_compact_threshold: value.auto_compact_threshold?.toString() ?? "",
 });
 
 export function ModelSettings({ groupId }: { groupId: string }) {
@@ -245,7 +247,9 @@ function ProviderSettings({
     draft.extra_models.join("\n") !== settings?.extra_models.join("\n") ||
     advanced.temperature !== previousAdvanced.temperature ||
     advanced.max_output_tokens !== previousAdvanced.max_output_tokens ||
-    advanced.timeout_seconds !== previousAdvanced.timeout_seconds;
+    advanced.timeout_seconds !== previousAdvanced.timeout_seconds ||
+    advanced.context_window_tokens !== previousAdvanced.context_window_tokens ||
+    advanced.auto_compact_threshold !== previousAdvanced.auto_compact_threshold;
   const knownModels = [
     ...new Set(
       [draft.model, ...draft.extra_models, ...providerModels[draft.provider]].filter(Boolean),
@@ -344,6 +348,10 @@ function ProviderSettings({
       max_output_tokens:
         advanced.max_output_tokens === "" ? null : Number(advanced.max_output_tokens),
       timeout_seconds: Number(advanced.timeout_seconds),
+      context_window_tokens:
+        advanced.context_window_tokens === "" ? null : Number(advanced.context_window_tokens),
+      auto_compact_threshold:
+        advanced.auto_compact_threshold === "" ? null : Number(advanced.auto_compact_threshold),
     };
     if (
       (options.temperature !== null && !(options.temperature >= 0 && options.temperature <= 2)) ||
@@ -353,7 +361,15 @@ function ProviderSettings({
           options.max_output_tokens > 1_000_000)) ||
       !Number.isInteger(options.timeout_seconds) ||
       options.timeout_seconds < 10 ||
-      options.timeout_seconds > 600
+      options.timeout_seconds > 600 ||
+      (options.context_window_tokens !== null &&
+        (!Number.isInteger(options.context_window_tokens) ||
+          options.context_window_tokens < 4_096 ||
+          options.context_window_tokens > 4_000_000)) ||
+      (options.auto_compact_threshold !== null &&
+        (!Number.isInteger(options.auto_compact_threshold) ||
+          options.auto_compact_threshold < 50 ||
+          options.auto_compact_threshold > 95))
     ) {
       setTab("advanced");
       setError(t.invalidAdvanced);
@@ -715,6 +731,38 @@ function ProviderSettings({
                 setAdvanced({ ...advanced, timeout_seconds: event.currentTarget.value })
               }
             />
+          </label>
+          <label className={label}>
+            {t.contextWindowTokens}
+            <input
+              type="number"
+              min={4096}
+              max={4000000}
+              disabled={!!working}
+              className={control}
+              value={advanced.context_window_tokens}
+              placeholder={t.useProviderDefault}
+              onChange={(event) =>
+                setAdvanced({ ...advanced, context_window_tokens: event.currentTarget.value })
+              }
+            />
+            <span>{t.contextWindowHint}</span>
+          </label>
+          <label className={label}>
+            {t.autoCompactThreshold}
+            <input
+              type="number"
+              min={50}
+              max={95}
+              disabled={!!working}
+              className={control}
+              value={advanced.auto_compact_threshold}
+              placeholder="82"
+              onChange={(event) =>
+                setAdvanced({ ...advanced, auto_compact_threshold: event.currentTarget.value })
+              }
+            />
+            <span>{t.autoCompactThresholdHint}</span>
           </label>
         </div>
         <button

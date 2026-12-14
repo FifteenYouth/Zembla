@@ -43,6 +43,10 @@ pub struct AgentAdvanced {
     pub temperature: Option<f64>,
     pub max_output_tokens: Option<u32>,
     pub timeout_seconds: u32,
+    #[serde(default)]
+    pub context_window_tokens: Option<u32>,
+    #[serde(default)]
+    pub auto_compact_threshold: Option<u32>,
 }
 
 impl Default for AgentAdvanced {
@@ -51,6 +55,8 @@ impl Default for AgentAdvanced {
             temperature: None,
             max_output_tokens: None,
             timeout_seconds: 90,
+            context_window_tokens: None,
+            auto_compact_threshold: None,
         }
     }
 }
@@ -218,6 +224,26 @@ pub async fn agent_save_settings(
         for model in &mut input.extra_models {
             *model = model.trim().to_owned();
         }
+        if input
+            .advanced
+            .context_window_tokens
+            .is_some_and(|v| !(4_096..=4_000_000).contains(&v))
+        {
+            return Err(AppError::new(
+                ErrorCode::Parse,
+                "上下文窗口上限须在 4,096 到 4,000,000 tokens 之间。",
+            ));
+        }
+        if input
+            .advanced
+            .auto_compact_threshold
+            .is_some_and(|v| !(50..=95).contains(&v))
+        {
+            return Err(AppError::new(
+                ErrorCode::Parse,
+                "自动压缩阈值须在 50% 到 95% 之间。",
+            ));
+        }
         for model in &input.extra_models {
             input.config(model)?;
         }
@@ -365,9 +391,25 @@ pub(crate) struct PendingChange {
 }
 
 enum PendingAction {
-    Create { content: String },
-    Edit { base_hash: String, content: String },
-    Trash { base_hash: String },
+    Create {
+        content: String,
+    },
+    Edit {
+        base_hash: String,
+        content: String,
+    },
+    Rename {
+        base_hash: String,
+        destination: WorkPath,
+    },
+    CreateDir,
+    Restore {
+        base_hash: String,
+        snapshot_id: String,
+    },
+    Trash {
+        base_hash: String,
+    },
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -395,6 +437,22 @@ pub struct AgentPatchEdit {
     pub new_text: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum AgentFrontmatterValue {
+    String(String),
+    Strings(Vec<String>),
+    Int(i32),
+    Float(f64),
+    Bool(bool),
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct AgentFrontmatterEntry {
+    pub key: String,
+    pub value: AgentFrontmatterValue,
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChangeRequest {
@@ -412,6 +470,25 @@ pub enum AgentChangeRequest {
         path: String,
         base_hash: String,
         edits: Vec<AgentPatchEdit>,
+    },
+    FrontmatterEdit {
+        path: String,
+        base_hash: String,
+        set: Vec<AgentFrontmatterEntry>,
+        remove: Vec<String>,
+    },
+    RenameOrMove {
+        path: String,
+        destination: String,
+        base_hash: String,
+    },
+    CreateDirectory {
+        path: String,
+    },
+    RestoreSnapshot {
+        path: String,
+        snapshot_id: String,
+        base_hash: String,
     },
     Trash {
         path: String,
@@ -432,6 +509,8 @@ enum AgentChangeKind {
     Create,
     Edit,
     Trash,
+    Rename,
+    CreateDir,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -442,6 +521,7 @@ pub struct AgentChangePreview {
     pub before: Option<String>,
     pub after: Option<String>,
     pub diff: Option<String>,
+    pub target_path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -513,6 +593,227 @@ pub struct AgentCommandOutcome {
     pub stdout: String,
     pub stderr: String,
     pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentOverviewKindCounts {
+    pub outline: u32,
+    pub manuscript: u32,
+    pub entry: u32,
+    pub material: u32,
+    pub guide: u32,
+    pub board: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentOverviewLevel {
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentOverviewGroups {
+    pub outline: String,
+    pub manuscript: String,
+    pub entries: String,
+    pub materials: String,
+    pub guides: String,
+    pub workbench: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentOverviewItem {
+    pub path: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub word_count: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWorkOverview {
+    pub title: String,
+    pub groups: AgentOverviewGroups,
+    pub levels: Vec<AgentOverviewLevel>,
+    pub kind_counts: AgentOverviewKindCounts,
+    pub manuscript_words: u32,
+    pub outline_words: u32,
+    pub total_words: u32,
+    pub items: Vec<AgentOverviewItem>,
+    pub items_truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentEntrySummary {
+    pub path: String,
+    pub category: Option<String>,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub summary: Option<String>,
+    pub matched_in: Option<String>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentEntrySearchResult {
+    pub entries: Vec<AgentEntrySummary>,
+    pub total: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentBacklinkMatch {
+    pub source_path: String,
+    pub link_text: String,
+    pub line: u32,
+    pub snippet: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentBacklinkResult {
+    pub target_path: Option<String>,
+    pub candidates: Vec<String>,
+    pub backlinks: Vec<AgentBacklinkMatch>,
+    pub total: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentLinkIssue {
+    pub source_path: String,
+    pub line: u32,
+    pub link_text: String,
+    pub target: String,
+    pub issue_kind: String,
+    pub candidates: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentLinkCheckResult {
+    pub scanned_files: u32,
+    pub total_links: u32,
+    pub broken_count: u32,
+    pub ambiguous_count: u32,
+    pub issues: Vec<AgentLinkIssue>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWordCountFileItem {
+    pub path: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub chars: u32,
+    pub chars_with_punct: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWordCountDirectoryItem {
+    pub directory: String,
+    pub file_count: u32,
+    pub chars: u32,
+    pub chars_with_punct: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWordCountResult {
+    pub total_chars: u32,
+    pub total_chars_with_punct: u32,
+    pub file_count: u32,
+    pub by_directory: Vec<AgentWordCountDirectoryItem>,
+    pub files: Vec<AgentWordCountFileItem>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentGuideSummary {
+    pub path: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub word_count: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentGuideDocument {
+    pub path: String,
+    pub name: String,
+    pub text: String,
+    pub hash: String,
+    pub read_only: bool,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSnapshotItem {
+    pub id: String,
+    pub created_at: String,
+    pub source: String,
+    pub label: Option<String>,
+    pub base_hash: Option<String>,
+    pub blob_hash: String,
+    pub size_bytes: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSnapshotListResult {
+    pub path: String,
+    pub file_id: String,
+    pub snapshots: Vec<AgentSnapshotItem>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSnapshotDocument {
+    pub id: String,
+    pub path: Option<String>,
+    pub created_at: String,
+    pub source: String,
+    pub label: Option<String>,
+    pub blob_hash: String,
+    pub text: String,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentSnapshotDiffResult {
+    pub path: String,
+    pub from_id: String,
+    pub to_id: Option<String>,
+    pub diff: String,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub identical: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWorkCheckpoint {
+    pub id: String,
+    pub label: String,
+    pub created_at: String,
+    pub file_count: u32,
+    pub new_snapshots: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentAnnotationItem {
+    pub id: String,
+    pub file_id: String,
+    pub path: String,
+    pub anchor_hash: String,
+    pub context: String,
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub line: u32,
+    pub author: String,
+    pub body: String,
+    pub resolved: bool,
+    pub created_at: String,
 }
 
 type WorkManager = zembla_storage::work_manager::WorkManager;
@@ -903,11 +1204,7 @@ pub async fn agent_read_file(
             &file,
             &doc.frontmatter_head,
         )?;
-        let editable = if area == conversations::Area::Manuscript {
-            agent::require_manuscript(work.manifest(), &file).is_ok()
-        } else {
-            agent::editable_document(work.manifest(), &file)
-        };
+        let editable = agent::require_area_document(work.manifest(), area, &file).is_ok();
         Ok(AgentDocument {
             text: doc.text,
             hash: doc.hash,
@@ -950,15 +1247,15 @@ pub async fn agent_propose_change(
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
         let manifest = work.manifest();
-        let (file, change, kind, before, after, diff) = match request {
+        let (file, change, kind, before, after, diff, target_path) = match request {
             AgentChangeRequest::Create {
                 name,
                 directory,
                 content,
-            } if area == conversations::Area::Manuscript => {
+            } => {
                 let directory = directory.map(path).transpose()?;
-                let file = agent::manuscript_destination(manifest, directory.as_ref(), &name)?;
-                agent::verify_create(&root, manifest, &file, &content)?;
+                let file = agent::area_destination(manifest, area, directory.as_ref(), &name)?;
+                agent::verify_create_in_area(&root, manifest, area, &file, &content)?;
                 let after = Some(content.clone());
                 (
                     file,
@@ -966,6 +1263,7 @@ pub async fn agent_propose_change(
                     AgentChangeKind::Create,
                     None,
                     after,
+                    None,
                     None,
                 )
             }
@@ -975,10 +1273,8 @@ pub async fn agent_propose_change(
                 content,
             } => {
                 let file = path(file)?;
-                if area == conversations::Area::Manuscript {
-                    agent::require_manuscript(manifest, &file)?;
-                }
-                let doc = agent::verify_edit(&root, manifest, &file, &base_hash, &content)?;
+                let doc =
+                    agent::verify_edit_in_area(&root, manifest, area, &file, &base_hash, &content)?;
                 let diff = Some(zembla_snapshot::unified_diff(
                     file.as_str(),
                     &doc.text,
@@ -992,6 +1288,7 @@ pub async fn agent_propose_change(
                     Some(doc.text),
                     after,
                     diff,
+                    None,
                 )
             }
             AgentChangeRequest::Patch {
@@ -1000,9 +1297,6 @@ pub async fn agent_propose_change(
                 edits,
             } => {
                 let file = path(file)?;
-                if area == conversations::Area::Manuscript {
-                    agent::require_manuscript(manifest, &file)?;
-                }
                 let mapped: Vec<agent::PatchEdit> = edits
                     .into_iter()
                     .map(|edit| agent::PatchEdit {
@@ -1011,7 +1305,7 @@ pub async fn agent_propose_change(
                     })
                     .collect();
                 let (doc, content) =
-                    agent::verify_patch(&root, manifest, &file, &base_hash, &mapped)?;
+                    agent::verify_patch_in_area(&root, manifest, area, &file, &base_hash, &mapped)?;
                 let diff = Some(zembla_snapshot::unified_diff(
                     file.as_str(),
                     &doc.text,
@@ -1025,6 +1319,150 @@ pub async fn agent_propose_change(
                     Some(doc.text),
                     after,
                     diff,
+                    None,
+                )
+            }
+            AgentChangeRequest::FrontmatterEdit {
+                path: file,
+                base_hash,
+                set,
+                remove,
+            } => {
+                let file = path(file)?;
+                let mapped_set: Vec<(String, zembla_core::tree::FrontmatterValue)> = set
+                    .into_iter()
+                    .map(|entry| {
+                        let val = match entry.value {
+                            AgentFrontmatterValue::String(s) => {
+                                zembla_core::tree::FrontmatterValue::String(s)
+                            }
+                            AgentFrontmatterValue::Strings(items) => {
+                                zembla_core::tree::FrontmatterValue::Strings(items)
+                            }
+                            AgentFrontmatterValue::Int(n) => {
+                                zembla_core::tree::FrontmatterValue::Int(i64::from(n))
+                            }
+                            AgentFrontmatterValue::Float(n) => {
+                                zembla_core::tree::FrontmatterValue::Float(n)
+                            }
+                            AgentFrontmatterValue::Bool(b) => {
+                                zembla_core::tree::FrontmatterValue::Bool(b)
+                            }
+                        };
+                        (entry.key, val)
+                    })
+                    .collect();
+                let (doc, content) = agent::verify_frontmatter_edit(
+                    &root,
+                    manifest,
+                    area,
+                    &file,
+                    &base_hash,
+                    &mapped_set,
+                    &remove,
+                )?;
+                let diff = Some(zembla_snapshot::unified_diff(
+                    file.as_str(),
+                    &doc.text,
+                    &content,
+                ));
+                let after = Some(content.clone());
+                (
+                    file,
+                    PendingAction::Edit { base_hash, content },
+                    AgentChangeKind::Edit,
+                    Some(doc.text),
+                    after,
+                    diff,
+                    None,
+                )
+            }
+            AgentChangeRequest::RenameOrMove {
+                path: file,
+                destination,
+                base_hash,
+            } => {
+                let file = path(file)?;
+                let destination = path(destination)?;
+                let preview = agent::verify_rename_or_move(
+                    &root,
+                    work.db(),
+                    manifest,
+                    area,
+                    &file,
+                    &destination,
+                    &base_hash,
+                )?;
+                let mut summary = format!("重命名/移动：{file} -> {destination}\n");
+                if preview.affected_links.is_empty() {
+                    summary.push_str("无其他文件双链引用需要级联更新。");
+                } else {
+                    summary.push_str("将自动级联更新以下文件中的双链：\n");
+                    for affected in &preview.affected_links {
+                        summary.push_str(&format!(
+                            "- {}（{} 处）\n",
+                            affected.path, affected.match_count
+                        ));
+                    }
+                }
+                (
+                    file,
+                    PendingAction::Rename {
+                        base_hash,
+                        destination: destination.clone(),
+                    },
+                    AgentChangeKind::Rename,
+                    Some(preview.doc.text),
+                    None,
+                    Some(summary),
+                    Some(destination.to_string()),
+                )
+            }
+            AgentChangeRequest::CreateDirectory { path: dir } => {
+                let dir = path(dir)?;
+                agent::verify_create_directory(&root, manifest, area, &dir)?;
+                (
+                    dir,
+                    PendingAction::CreateDir,
+                    AgentChangeKind::CreateDir,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            AgentChangeRequest::RestoreSnapshot {
+                path: file,
+                snapshot_id,
+                base_hash,
+            } => {
+                let file = path(file)?;
+                let (doc, restored) = zembla_snapshot::verify_restore_in_area(
+                    &root,
+                    work.db(),
+                    manifest,
+                    area,
+                    &file,
+                    &snapshot_id,
+                    &base_hash,
+                )
+                .map_err(snapshot_error)?;
+                let diff = Some(zembla_snapshot::unified_diff(
+                    file.as_str(),
+                    &doc.text,
+                    &restored,
+                ));
+                (
+                    file,
+                    PendingAction::Restore {
+                        base_hash,
+                        snapshot_id,
+                    },
+                    AgentChangeKind::Edit,
+                    Some(doc.text),
+                    Some(restored),
+                    diff,
+                    None,
                 )
             }
             AgentChangeRequest::Trash {
@@ -1040,12 +1478,13 @@ pub async fn agent_propose_change(
                     Some(doc.text),
                     None,
                     None,
+                    None,
                 )
             }
             _ => {
                 return Err(AppError::new(
                     ErrorCode::InvalidPath,
-                    "当前区域不能新建或回收文稿。",
+                    "当前区域不能执行该文稿变更或回收操作。",
                 ));
             }
         };
@@ -1057,6 +1496,7 @@ pub async fn agent_propose_change(
             before,
             after,
             diff,
+            target_path,
         };
         let mut pending = pending.lock().map_err(|_| busy())?;
         pending.retain(|_, proposal| proposal.db.strong_count() != 0);
@@ -1102,15 +1542,52 @@ pub async fn agent_apply_change(
         let db = work.db();
         let saved = match (&proposal.change, approval) {
             (PendingAction::Create { content }, AgentApproval::Write) => {
-                agent::create_manuscript(&root, db, manifest, file, content)?
+                agent::create_document_in_area(&root, db, manifest, area, file, content)?
             }
             (PendingAction::Edit { base_hash, content }, AgentApproval::Write) => {
-                if area == conversations::Area::Manuscript {
-                    agent::require_manuscript(manifest, file)?;
-                }
-                zembla_snapshot::apply_agent_edit(&root, db, manifest, file, base_hash, content)
-                    .map_err(snapshot_error)?
-                    .path
+                zembla_snapshot::apply_agent_edit_in_area(
+                    &root, db, manifest, area, file, base_hash, content,
+                )
+                .map_err(snapshot_error)?
+                .path
+            }
+            (
+                PendingAction::Rename {
+                    base_hash,
+                    destination,
+                },
+                AgentApproval::Write,
+            ) => zembla_snapshot::apply_agent_rename_in_area(
+                &root,
+                db,
+                manifest,
+                area,
+                file,
+                destination,
+                base_hash,
+            )
+            .map_err(snapshot_error)?,
+            (PendingAction::CreateDir, AgentApproval::Write) => {
+                agent::create_directory_in_area(&root, db, manifest, area, file)?
+            }
+            (
+                PendingAction::Restore {
+                    base_hash,
+                    snapshot_id,
+                },
+                AgentApproval::Write,
+            ) => {
+                zembla_snapshot::apply_agent_restore_in_area(
+                    &root,
+                    db,
+                    manifest,
+                    area,
+                    file,
+                    snapshot_id,
+                    base_hash,
+                )
+                .map_err(snapshot_error)?
+                .path
             }
             (PendingAction::Trash { base_hash }, AgentApproval::Trash { confirmed_path })
                 if confirmed_path == file.as_str() =>
@@ -1134,6 +1611,602 @@ pub async fn agent_apply_change(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_get_work_overview(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+) -> Result<AgentWorkOverview, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let overview = agent::writing::get_work_overview(&root, work.db(), work.manifest())?;
+        Ok(AgentWorkOverview {
+            title: overview.title,
+            groups: AgentOverviewGroups {
+                outline: overview.groups.outline,
+                manuscript: overview.groups.manuscript,
+                entries: overview.groups.entries,
+                materials: overview.groups.materials,
+                guides: overview.groups.guides,
+                workbench: overview.groups.workbench,
+            },
+            levels: overview
+                .levels
+                .into_iter()
+                .map(|lvl| AgentOverviewLevel {
+                    key: lvl.key,
+                    name: lvl.name,
+                })
+                .collect(),
+            kind_counts: AgentOverviewKindCounts {
+                outline: overview.kind_counts.outline,
+                manuscript: overview.kind_counts.manuscript,
+                entry: overview.kind_counts.entry,
+                material: overview.kind_counts.material,
+                guide: overview.kind_counts.guide,
+                board: overview.kind_counts.board,
+            },
+            manuscript_words: overview.manuscript_words,
+            outline_words: overview.outline_words,
+            total_words: overview.total_words,
+            items: overview
+                .items
+                .into_iter()
+                .map(|item| AgentOverviewItem {
+                    path: item.path,
+                    kind: item.kind,
+                    title: item.title,
+                    status: item.status,
+                    word_count: item.word_count,
+                })
+                .collect(),
+            items_truncated: overview.items_truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_search_entries(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    query: Option<String>,
+    category: Option<String>,
+    limit: Option<u32>,
+) -> Result<AgentEntrySearchResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let result = agent::writing::search_entries(
+            &root,
+            work.db(),
+            work.manifest(),
+            query.as_deref(),
+            category.as_deref(),
+            limit,
+        )?;
+        Ok(AgentEntrySearchResult {
+            entries: result
+                .entries
+                .into_iter()
+                .map(|item| AgentEntrySummary {
+                    path: item.path,
+                    category: item.category,
+                    title: item.title,
+                    aliases: item.aliases,
+                    summary: item.summary,
+                    matched_in: item.matched_in,
+                })
+                .collect(),
+            total: result.total,
+            truncated: result.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_find_backlinks(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    target: String,
+    max_results: Option<u32>,
+) -> Result<AgentBacklinkResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let result = agent::writing::find_backlinks(
+            &root,
+            work.db(),
+            work.manifest(),
+            &target,
+            max_results,
+        )?;
+        Ok(AgentBacklinkResult {
+            target_path: result.target_path,
+            candidates: result.candidates,
+            backlinks: result
+                .backlinks
+                .into_iter()
+                .map(|m| AgentBacklinkMatch {
+                    source_path: m.source_path,
+                    link_text: m.link_text,
+                    line: m.line,
+                    snippet: m.snippet,
+                })
+                .collect(),
+            total: result.total,
+            truncated: result.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_check_links(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    directory: Option<String>,
+    max_issues: Option<u32>,
+) -> Result<AgentLinkCheckResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let directory = directory.map(path).transpose()?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let result = agent::writing::check_links(
+            &root,
+            work.db(),
+            work.manifest(),
+            directory.as_ref(),
+            max_issues,
+        )?;
+        Ok(AgentLinkCheckResult {
+            scanned_files: result.scanned_files,
+            total_links: result.total_links,
+            broken_count: result.broken_count,
+            ambiguous_count: result.ambiguous_count,
+            issues: result
+                .issues
+                .into_iter()
+                .map(|issue| AgentLinkIssue {
+                    source_path: issue.source_path,
+                    line: issue.line,
+                    link_text: issue.link_text,
+                    target: issue.target,
+                    issue_kind: issue.issue_kind,
+                    candidates: issue.candidates,
+                })
+                .collect(),
+            truncated: result.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_count_words(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    target_path: Option<String>,
+    group_by_directory: bool,
+) -> Result<AgentWordCountResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let target_path = target_path.map(path).transpose()?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let result = agent::writing::count_words(
+            &root,
+            work.db(),
+            work.manifest(),
+            target_path.as_ref(),
+            group_by_directory,
+        )?;
+        Ok(AgentWordCountResult {
+            total_chars: result.total_chars,
+            total_chars_with_punct: result.total_chars_with_punct,
+            file_count: result.file_count,
+            by_directory: result
+                .by_directory
+                .into_iter()
+                .map(|dir| AgentWordCountDirectoryItem {
+                    directory: dir.directory,
+                    file_count: dir.file_count,
+                    chars: dir.chars,
+                    chars_with_punct: dir.chars_with_punct,
+                })
+                .collect(),
+            files: result
+                .files
+                .into_iter()
+                .map(|f| AgentWordCountFileItem {
+                    path: f.path,
+                    kind: f.kind,
+                    title: f.title,
+                    status: f.status,
+                    chars: f.chars,
+                    chars_with_punct: f.chars_with_punct,
+                })
+                .collect(),
+            truncated: result.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_list_guides(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+) -> Result<Vec<AgentGuideSummary>, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        Ok(
+            agent::writing::list_guides(&root, work.db(), work.manifest())?
+                .into_iter()
+                .map(|guide| AgentGuideSummary {
+                    path: guide.path,
+                    name: guide.name,
+                    description: guide.description,
+                    word_count: guide.word_count,
+                })
+                .collect(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_read_guide(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    name_or_path: String,
+) -> Result<AgentGuideDocument, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let guide = agent::writing::read_guide(&root, work.db(), work.manifest(), &name_or_path)?;
+        Ok(AgentGuideDocument {
+            path: guide.path,
+            name: guide.name,
+            text: guide.slice.text,
+            hash: guide.slice.hash,
+            read_only: guide.slice.read_only || work.read_only(),
+            total_lines: guide.slice.total_lines,
+            start_line: guide.slice.start_line,
+            end_line: guide.slice.end_line,
+            truncated: guide.slice.truncated,
+        })
+    })
+    .await
+}
+
+fn decode_snapshot_lf(db: &WorkDb, snapshot_id: &str) -> Result<String, AppError> {
+    let bytes = zembla_snapshot::load_snapshot_bytes(db, snapshot_id).map_err(snapshot_error)?;
+    let detected = zembla_storage::encoding::detect_text(&bytes);
+    let text = detected
+        .text
+        .ok_or_else(|| AppError::new(ErrorCode::Parse, "该快照内容不是可读取的文本编码。"))?;
+    Ok(zembla_storage::file_io::normalize_to_lf(&text))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_list_snapshots(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    file: String,
+    limit: Option<u32>,
+) -> Result<AgentSnapshotListResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let file = path(file)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let file_id = agent::document_id(&root, work.db(), work.manifest(), &file)?;
+        let entries = zembla_snapshot::list_snapshots_newest_first(work.db(), &file_id, limit)
+            .map_err(snapshot_error)?;
+        Ok(AgentSnapshotListResult {
+            path: file.to_string(),
+            file_id,
+            snapshots: entries
+                .into_iter()
+                .map(|entry| AgentSnapshotItem {
+                    id: entry.record.id,
+                    created_at: entry.record.created_at,
+                    source: entry.record.source.as_str().to_owned(),
+                    label: entry.record.label,
+                    base_hash: entry.record.base_hash,
+                    blob_hash: entry.record.blob_hash,
+                    size_bytes: u32::try_from(entry.size_bytes).unwrap_or(u32::MAX),
+                })
+                .collect(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_read_snapshot(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    snapshot_id: String,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<AgentSnapshotDocument, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        let trimmed = snapshot_id.trim();
+        let row = zembla_storage::snapshots::get_snapshot_row(work.db(), trimmed)?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "找不到对应的历史快照。"))?;
+        let file_path = zembla_storage::snapshots::get_file_path_by_id(work.db(), &row.file_id)?;
+        let lf = decode_snapshot_lf(work.db(), trimmed)?;
+        let (sliced, total_lines, start, end, truncated) =
+            agent::slice_text_lines(&lf, start_line, end_line);
+        Ok(AgentSnapshotDocument {
+            id: row.id,
+            path: file_path,
+            created_at: row.created_at,
+            source: row.source,
+            label: row.label,
+            blob_hash: row.blob_hash,
+            text: sliced,
+            total_lines,
+            start_line: start,
+            end_line: end,
+            truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_diff_snapshots(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    file: String,
+    from_snapshot_id: String,
+    to_snapshot_id: Option<String>,
+) -> Result<AgentSnapshotDiffResult, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let file = path(file)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let file_id = agent::document_id(&root, work.db(), work.manifest(), &file)?;
+        let from_trimmed = from_snapshot_id.trim().to_owned();
+        let from_row = zembla_storage::snapshots::get_snapshot_row(work.db(), &from_trimmed)?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "找不到基准历史快照。"))?;
+        if from_row.file_id != file_id {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "基准快照不属于当前指定文稿。",
+            ));
+        }
+        let from_text = decode_snapshot_lf(work.db(), &from_trimmed)?;
+
+        let (to_id, to_text) = match to_snapshot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(target_id) => {
+                let to_row = zembla_storage::snapshots::get_snapshot_row(work.db(), target_id)?
+                    .ok_or_else(|| AppError::new(ErrorCode::NotFound, "找不到对比目标快照。"))?;
+                if to_row.file_id != file_id {
+                    return Err(AppError::new(
+                        ErrorCode::Conflict,
+                        "对比目标快照不属于当前指定文稿。",
+                    ));
+                }
+                (
+                    Some(target_id.to_owned()),
+                    decode_snapshot_lf(work.db(), target_id)?,
+                )
+            }
+            None => {
+                let current = agent::read_markdown_full(&root, work.manifest(), &file)?;
+                (None, current.text)
+            }
+        };
+
+        let summary = zembla_snapshot::diff_texts(file.as_str(), &from_text, &to_text, 48 * 1024);
+        Ok(AgentSnapshotDiffResult {
+            path: file.to_string(),
+            from_id: from_trimmed,
+            to_id,
+            diff: summary.diff,
+            added_lines: summary.added_lines,
+            removed_lines: summary.removed_lines,
+            identical: summary.identical,
+            truncated: summary.truncated,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_create_work_checkpoint(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    label: String,
+) -> Result<AgentWorkCheckpoint, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        let summary =
+            zembla_snapshot::create_work_checkpoint(&root, work.db(), work.manifest(), &label)
+                .map_err(snapshot_error)?;
+        Ok(AgentWorkCheckpoint {
+            id: summary.id,
+            label: summary.label,
+            created_at: summary.created_at,
+            file_count: summary.file_count,
+            new_snapshots: summary.new_snapshots,
+        })
+    })
+    .await
+}
+
+fn to_agent_annotation(
+    record: zembla_storage::annotations::AnnotationRecord,
+) -> AgentAnnotationItem {
+    AgentAnnotationItem {
+        id: record.id,
+        file_id: record.file_id,
+        path: record.path,
+        anchor_hash: record.anchor_hash,
+        context: record.context,
+        byte_start: record.byte_start,
+        byte_end: record.byte_end,
+        line: record.line,
+        author: record.author,
+        body: record.body,
+        resolved: record.resolved,
+        created_at: record.created_at,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_list_annotations(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    file: Option<String>,
+    include_resolved: Option<bool>,
+    limit: Option<u32>,
+) -> Result<Vec<AgentAnnotationItem>, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let file = file.map(path).transpose()?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let items = zembla_storage::annotations::list_annotations(
+            &root,
+            work.db(),
+            work.manifest(),
+            file.as_ref(),
+            include_resolved.unwrap_or(false),
+            limit,
+        )?;
+        Ok(items.into_iter().map(to_agent_annotation).collect())
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize, Type)]
+pub struct AgentAddAnnotationInput {
+    pub file: String,
+    pub quote: String,
+    pub body: String,
+    pub author: Option<String>,
+    pub line_hint: Option<u32>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_add_annotation(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    input: AgentAddAnnotationInput,
+) -> Result<AgentAnnotationItem, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    let file = path(input.file)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        let record = zembla_storage::annotations::add_annotation(
+            &root,
+            work.db(),
+            work.manifest(),
+            zembla_storage::annotations::AddAnnotationInput {
+                path: &file,
+                quote: &input.quote,
+                body: &input.body,
+                author: input.author.as_deref().unwrap_or("agent"),
+                line_hint: input.line_hint,
+            },
+        )?;
+        Ok(to_agent_annotation(record))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_resolve_annotation(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    annotation_id: String,
+    resolved: Option<bool>,
+) -> Result<AgentAnnotationItem, AppError> {
+    let manager = services.manager.clone();
+    conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        let record = zembla_storage::annotations::resolve_annotation(
+            &root,
+            work.db(),
+            work.manifest(),
+            &annotation_id,
+            resolved.unwrap_or(true),
+        )?;
+        Ok(to_agent_annotation(record))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn agent_discard_change(
     services: State<'_, WorkServices>,
     change_id: String,
@@ -1144,6 +2217,349 @@ pub fn agent_discard_change(
         .map_err(|_| busy())?
         .remove(&change_id);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentWebSearchProvider {
+    DuckDuckGo,
+    Tavily,
+    Brave,
+    Custom,
+}
+
+impl From<AgentWebSearchProvider> for zembla_llm_proxy::WebSearchProvider {
+    fn from(provider: AgentWebSearchProvider) -> Self {
+        match provider {
+            AgentWebSearchProvider::DuckDuckGo => Self::DuckDuckGo,
+            AgentWebSearchProvider::Tavily => Self::Tavily,
+            AgentWebSearchProvider::Brave => Self::Brave,
+            AgentWebSearchProvider::Custom => Self::Custom,
+        }
+    }
+}
+
+impl From<zembla_llm_proxy::WebSearchProvider> for AgentWebSearchProvider {
+    fn from(provider: zembla_llm_proxy::WebSearchProvider) -> Self {
+        match provider {
+            zembla_llm_proxy::WebSearchProvider::DuckDuckGo => Self::DuckDuckGo,
+            zembla_llm_proxy::WebSearchProvider::Tavily => Self::Tavily,
+            zembla_llm_proxy::WebSearchProvider::Brave => Self::Brave,
+            zembla_llm_proxy::WebSearchProvider::Custom => Self::Custom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+pub struct AgentWebSearchSettings {
+    pub enabled: bool,
+    pub provider: AgentWebSearchProvider,
+    pub endpoint: String,
+    pub max_results: u32,
+    pub timeout_seconds: u32,
+}
+
+impl Default for AgentWebSearchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: AgentWebSearchProvider::DuckDuckGo,
+            endpoint: String::new(),
+            max_results: 5,
+            timeout_seconds: 15,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWebSearchSettingsStatus {
+    pub settings: AgentWebSearchSettings,
+    pub has_key: bool,
+    pub key_required: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWebSearchItem {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWebSearchResult {
+    pub query: String,
+    pub provider: AgentWebSearchProvider,
+    pub items: Vec<AgentWebSearchItem>,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentWebFetchResult {
+    pub url: String,
+    pub final_url: String,
+    pub title: Option<String>,
+    pub content_type: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentMaterialItem {
+    pub path: String,
+    pub shelf: Option<String>,
+    pub file_name: String,
+    pub extension: String,
+    pub is_markdown: bool,
+    pub extractable: bool,
+    pub size_bytes: u32,
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct AgentExtractedMaterial {
+    pub path: String,
+    pub format: String,
+    pub size_bytes: u32,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub truncated: bool,
+    pub text: String,
+    pub warning: Option<String>,
+}
+
+fn parse_web_search_settings(
+    value: Option<serde_json::Value>,
+) -> Result<AgentWebSearchSettings, AppError> {
+    let Some(value) = value else {
+        return Ok(AgentWebSearchSettings::default());
+    };
+    serde_json::from_value(value)
+        .map_err(|_| AppError::new(ErrorCode::Parse, "联网搜索配置格式无效，请重新保存。"))
+}
+
+fn web_search_status(
+    mut cfg: AgentWebSearchSettings,
+) -> Result<AgentWebSearchSettingsStatus, AppError> {
+    cfg.endpoint = match cfg.provider {
+        AgentWebSearchProvider::Custom => cfg.endpoint.trim().to_owned(),
+        _ => String::new(),
+    };
+    cfg.max_results = cfg.max_results.clamp(1, 10);
+    cfg.timeout_seconds = cfg.timeout_seconds.clamp(5, 60);
+    if cfg.provider == AgentWebSearchProvider::Custom && !cfg.endpoint.is_empty() {
+        zembla_llm_proxy::validate_custom_endpoint(&cfg.endpoint)?;
+    }
+    let proxy_provider: zembla_llm_proxy::WebSearchProvider = cfg.provider.into();
+    let has_key = if cfg.provider == AgentWebSearchProvider::Custom && cfg.endpoint.is_empty() {
+        false
+    } else {
+        zembla_llm_proxy::has_provider_web_search_key(proxy_provider, &cfg.endpoint)?
+    };
+    let key_required = zembla_llm_proxy::web_search_key_required(proxy_provider, &cfg.endpoint);
+    Ok(AgentWebSearchSettingsStatus {
+        settings: cfg,
+        has_key,
+        key_required,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_get_web_search_settings(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<AgentWebSearchSettingsStatus, AppError> {
+    let store = settings(&app, &services)?;
+    blocking(move || web_search_status(parse_web_search_settings(store.web_search_config()?)?))
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_save_web_search_settings(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    input: AgentWebSearchSettings,
+) -> Result<AgentWebSearchSettingsStatus, AppError> {
+    let store = settings(&app, &services)?;
+    blocking(move || {
+        if input.provider == AgentWebSearchProvider::Custom && input.endpoint.trim().is_empty() {
+            return Err(AppError::new(
+                ErrorCode::Parse,
+                "选择自定义接口时请填写搜索服务地址。",
+            ));
+        }
+        let status = web_search_status(input)?;
+        let value = serde_json::to_value(&status.settings)
+            .map_err(|_| AppError::new(ErrorCode::Internal, "无法编码联网搜索设置。"))?;
+        store.set_web_search_config(value)?;
+        Ok(status)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_save_web_search_key(
+    provider: AgentWebSearchProvider,
+    endpoint: String,
+    key: String,
+) -> Result<bool, AppError> {
+    blocking(move || {
+        zembla_llm_proxy::save_provider_web_search_key(provider.into(), &endpoint, key)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_web_search(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    work_id: Option<String>,
+    query: String,
+    max_results: Option<u32>,
+) -> Result<AgentWebSearchResult, AppError> {
+    let store = settings(&app, &services)?;
+    let manager = services.manager.clone();
+    let cfg = blocking(move || {
+        if let Some(wid) = work_id {
+            let guard = manager.lock().map_err(|_| busy())?;
+            active(&guard, &wid)?;
+            let parsed = parse_web_search_settings(store.web_search_config()?)?;
+            if !parsed.enabled {
+                return Err(AppError::new(
+                    ErrorCode::Auth,
+                    "联网考据未启用，请先在「设置 → 联网考据」中开启。",
+                ));
+            }
+            Ok(parsed)
+        } else {
+            parse_web_search_settings(store.web_search_config()?)
+        }
+    })
+    .await?;
+
+    let proxy_cfg = zembla_llm_proxy::WebSearchConfig {
+        provider: cfg.provider.into(),
+        endpoint: cfg.endpoint,
+        max_results: cfg.max_results.clamp(1, 10),
+        timeout_seconds: cfg.timeout_seconds.clamp(5, 60),
+    };
+    let output = zembla_llm_proxy::web_search(&proxy_cfg, &query, max_results).await?;
+    Ok(AgentWebSearchResult {
+        query: output.query,
+        provider: output.provider.into(),
+        items: output
+            .items
+            .into_iter()
+            .map(|item| AgentWebSearchItem {
+                title: item.title,
+                url: item.url,
+                snippet: item.snippet,
+            })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_web_fetch(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    work_id: String,
+    url: String,
+    max_chars: Option<u32>,
+) -> Result<AgentWebFetchResult, AppError> {
+    let store = settings(&app, &services)?;
+    let manager = services.manager.clone();
+    let timeout_seconds = blocking(move || {
+        let guard = manager.lock().map_err(|_| busy())?;
+        active(&guard, &work_id)?;
+        let cfg = parse_web_search_settings(store.web_search_config()?)?;
+        if !cfg.enabled {
+            return Err(AppError::new(
+                ErrorCode::Auth,
+                "联网考据未启用，请先在「设置 → 联网考据」中开启。",
+            ));
+        }
+        Ok(cfg.timeout_seconds.clamp(5, 60))
+    })
+    .await?;
+
+    let output = zembla_llm_proxy::web_fetch(&url, max_chars, timeout_seconds).await?;
+    Ok(AgentWebFetchResult {
+        url: output.url,
+        final_url: output.final_url,
+        title: output.title,
+        content_type: output.content_type,
+        text: output.text,
+        truncated: output.truncated,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_list_materials(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    shelf: Option<String>,
+) -> Result<Vec<AgentMaterialItem>, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let items = agent::materials::list_materials(&root, work.manifest(), shelf.as_deref())?;
+        Ok(items
+            .into_iter()
+            .map(|item| AgentMaterialItem {
+                path: item.path.to_string(),
+                shelf: item.shelf,
+                file_name: item.file_name,
+                extension: item.extension,
+                is_markdown: item.is_markdown,
+                extractable: item.extractable,
+                size_bytes: u32::try_from(item.size_bytes).unwrap_or(u32::MAX),
+            })
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_extract_material(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    path: String,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<AgentExtractedMaterial, AppError> {
+    let manager = services.manager.clone();
+    let target = self::path(path)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let extracted = agent::materials::extract_material(
+            &root,
+            work.manifest(),
+            &target,
+            start_line,
+            end_line,
+        )?;
+        Ok(AgentExtractedMaterial {
+            path: extracted.path.to_string(),
+            format: extracted.format,
+            size_bytes: u32::try_from(extracted.size_bytes).unwrap_or(u32::MAX),
+            total_lines: extracted.total_lines,
+            start_line: extracted.start_line,
+            end_line: extracted.end_line,
+            truncated: extracted.truncated,
+            text: extracted.text,
+            warning: extracted.warning,
+        })
+    })
+    .await
 }
 
 fn snapshot_error(error: zembla_snapshot::Error) -> AppError {

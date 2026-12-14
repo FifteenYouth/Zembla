@@ -1,15 +1,21 @@
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
+  Circle,
   FileText,
+  HelpCircle,
   ListChecks,
   LoaderCircle,
   MessageSquare,
+  Minus,
   Plus,
   ShieldCheck,
   Square,
+  Terminal,
   X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -22,17 +28,34 @@ import {
   type AgentEffort,
   type AgentMessage,
   type AgentSettingsStatus,
+  type AgentShellEvent,
+  type AgentToolEvent,
   type WorkFolder,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { ComposerOptions } from "./composer-options";
-import type { AgentPermission, ToolName } from "./harness";
+import {
+  computeContextBreakdown,
+  emptyTelemetry,
+  formatCompactTokens,
+  sliceAfterLatestCompaction,
+} from "./context";
+import { ContextWindowPopover } from "./context-window-popover";
+import type {
+  AgentPermission,
+  AgentPlan,
+  NavigateResult,
+  ToolName,
+  UserQuestionAnswer,
+  UserQuestionRequest,
+} from "./harness";
 import { MessageMarkdown } from "./message-markdown";
 import { PermissionSelect } from "./permission-select";
 import { agentSettingsChanged, createAgentStore, providerModels } from "./store";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
 
 const t = zhCN.agent;
+export const agentPrefillEvent = "zembla-agent-prefill";
 const button =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line px-2.5 text-[12px] hover:bg-bg-muted disabled:opacity-50";
 const iconButton =
@@ -50,9 +73,12 @@ export function AgentSidebar({
   area,
   folders,
   onOpenReference,
+  onNavigate,
   panel,
   activePath,
   readOnly,
+  permission,
+  onPermissionChange,
   onPanelChange,
   onApply,
   onClose,
@@ -61,9 +87,12 @@ export function AgentSidebar({
   area: WorkspaceArea;
   folders: WorkFolder[] | null;
   onOpenReference: (path: string) => Promise<void>;
+  onNavigate?: (path: string, line?: number) => Promise<NavigateResult>;
   panel: Panel | "closed";
   activePath: string | null;
   readOnly: boolean;
+  permission: AgentPermission;
+  onPermissionChange: (permission: AgentPermission) => void;
   onPanelChange: (panel: Panel) => void;
   onApply: (proposal: AgentChange, approval: AgentApproval) => Promise<void>;
   onClose: () => void;
@@ -74,11 +103,16 @@ export function AgentSidebar({
     session,
     sessions,
     proposals,
+    plans,
+    telemetry,
     progress,
     streaming,
     activeTool,
+    activeToolTarget,
     reviewing,
+    compacting,
     approvalRequest,
+    userQuestion,
     initialized,
     busy,
     error,
@@ -93,13 +127,14 @@ export function AgentSidebar({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [modelChoice, setModelChoice] = useState<{ providerId: string; model: string }>();
   const [effortChoice, setEffortChoice] = useState<AgentEffort>("default");
-  const [permission, setPermission] = useState<AgentPermission>("strict");
   const closeButton = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const sessionId = session?.summary.id ?? "";
-  const proposal = proposals[sessionId];
+  const sessionProposals = proposals[sessionId] ?? [];
+  const sessionPlan = plans[sessionId];
+  const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
   const message = drafts[sessionId] ?? "";
@@ -109,9 +144,9 @@ export function AgentSidebar({
 
   useEffect(() => store.getState().reset, [store]);
   useEffect(() => {
-    // 有待审批的命令时，会话列表处于忙碌状态，重新打开侧栏应直接回到审批卡片。
-    if (approvalRequest && panel === "history") onPanelChange("chat");
-  }, [approvalRequest, panel, onPanelChange]);
+    // 有待审批的命令或待回答追问时，重新打开侧栏应直接回到对话界面。
+    if ((approvalRequest || userQuestion) && panel === "history") onPanelChange("chat");
+  }, [approvalRequest, userQuestion, panel, onPanelChange]);
   useEffect(() => {
     if (!visible) return;
     void store.getState().initialize();
@@ -140,6 +175,19 @@ export function AgentSidebar({
   }, [store, visible]);
 
   useEffect(() => {
+    function handlePrefill(event: Event) {
+      const detail = (event as CustomEvent<{ area?: WorkspaceArea; text?: string }>).detail;
+      if (!detail?.text || (detail.area && detail.area !== area)) return;
+      store.getState().start();
+      setDrafts((previous) => ({ ...previous, "": detail.text ?? "" }));
+      onPanelChange("chat");
+      requestAnimationFrame(() => composer.current?.focus());
+    }
+    window.addEventListener(agentPrefillEvent, handlePrefill);
+    return () => window.removeEventListener(agentPrefillEvent, handlePrefill);
+  }, [area, onPanelChange, store]);
+
+  useEffect(() => {
     followOutput.current = true;
   }, [sessionId, panel]);
   useEffect(() => {
@@ -155,7 +203,8 @@ export function AgentSidebar({
     streaming,
     activeTool,
     approvalRequest,
-    proposal,
+    userQuestion,
+    sessionProposals.length,
     busy,
     error,
     panel,
@@ -192,10 +241,35 @@ export function AgentSidebar({
     ],
   }));
   const sendEnabled =
-    initialized && ready && !readOnly && !busy && !proposal && !!model && !!message.trim();
+    initialized &&
+    ready &&
+    !readOnly &&
+    !busy &&
+    !hasProposals &&
+    !userQuestion &&
+    !!model &&
+    !!message.trim();
+  const sessionTelemetry = telemetry[sessionId] ?? emptyTelemetry();
+  const { compactionCount, activeMessages } = sliceAfterLatestCompaction(messages);
+  const canCompact =
+    !readOnly &&
+    Boolean(session) &&
+    activeMessages.some((entry) => entry.role === "user" || entry.role === "assistant");
+  const contextBreakdown = useMemo(
+    () =>
+      computeContextBreakdown({
+        model,
+        contextWindowTokens: selected?.settings.advanced.context_window_tokens ?? null,
+        autoCompactThreshold: selected?.settings.advanced.auto_compact_threshold ?? null,
+        messages: session?.messages ?? [],
+        pendingProgress: progress,
+        streaming,
+        telemetry: sessionTelemetry,
+      }),
+    [model, selected, session?.messages, progress, streaming, sessionTelemetry],
+  );
 
   async function readSession(id: string) {
-    setPermission("strict");
     await store.getState().select(id);
     if (store.getState().session?.summary.id === id) onPanelChange("chat");
   }
@@ -227,7 +301,7 @@ export function AgentSidebar({
             aria-label={t.backToHistory}
             title={t.backToHistory}
             className={iconButton}
-            disabled={Boolean(approvalRequest)}
+            disabled={Boolean(approvalRequest) || Boolean(userQuestion)}
             onClick={() => onPanelChange("history")}
           >
             <ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />
@@ -260,7 +334,6 @@ export function AgentSidebar({
               disabled={busy || readOnly}
               className={`${button} border-transparent bg-accent-soft text-accent`}
               onClick={() => {
-                setPermission("strict");
                 store.getState().start();
                 onPanelChange("chat");
               }}
@@ -377,9 +450,11 @@ export function AgentSidebar({
                 entries={messages}
                 assistantTitle={title}
                 activeTool={reviewing ? null : activeTool}
+                activeToolTarget={reviewing ? null : activeToolTarget}
                 busy={busy}
                 references={references}
               />
+              {sessionPlan && <PlanCard plan={sessionPlan} />}
               {streaming && (
                 <Message
                   entry={{ role: "assistant", content: streaming }}
@@ -417,22 +492,7 @@ export function AgentSidebar({
                   </div>
                 )}
                 <p className="mt-2 text-[12px] leading-5 text-ink-soft">
-                  {approvalRequest.tool === "list_files" ||
-                  approvalRequest.tool === "list_directory"
-                    ? t.reviewList
-                    : approvalRequest.tool === "read_file"
-                      ? t.reviewRead
-                      : approvalRequest.tool === "search_text"
-                        ? t.reviewSearch
-                        : approvalRequest.tool === "get_editor_context"
-                          ? t.reviewEditor
-                          : approvalRequest.tool === "run_command"
-                            ? t.reviewShell
-                            : change?.kind === "trash"
-                              ? t.trashDescription
-                              : change
-                                ? t.reviewWrite
-                                : t.reviewChange}
+                  {reviewHint(approvalRequest.tool, change)}
                 </p>
                 <div className="mt-3 flex justify-end gap-2">
                   <button
@@ -448,31 +508,53 @@ export function AgentSidebar({
                     className={`h-8 rounded-sm px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50 ${change?.kind === "trash" ? "bg-danger" : "bg-accent"}`}
                     onClick={() => approvalRequest.decide(true)}
                   >
-                    {change?.kind === "trash"
-                      ? t.confirmTrash
-                      : change?.kind === "create"
-                        ? t.confirmCreate
-                        : change
-                          ? t.apply
-                          : t.allowOnce}
+                    {change ? proposalConfirmLabel(change.kind) : t.allowOnce}
                   </button>
                 </div>
               </section>
             )}
-            {proposal && (
+            {userQuestion && (
+              <UserQuestionCard
+                key={userQuestion.request.question}
+                request={userQuestion.request}
+                disabled={readOnly}
+                onRespond={userQuestion.respond}
+              />
+            )}
+            {sessionProposals.length === 1 && sessionProposals[0] && (
               <Proposal
-                key={proposal.id}
-                proposal={proposal}
+                key={sessionProposals[0].id}
+                proposal={sessionProposals[0]}
                 disabled={busy}
                 readOnly={readOnly}
                 onDecide={(approval) =>
                   void store
                     .getState()
-                    .decide(approval ? (proposal) => onApply(proposal, approval) : undefined)
+                    .decide(
+                      sessionProposals[0]?.id,
+                      approval ? (item) => onApply(item, approval) : undefined,
+                    )
                 }
               />
             )}
-            {busy && !approvalRequest && !streaming && (!activeTool || reviewing) && (
+            {sessionProposals.length > 1 && (
+              <ChangeSetPanel
+                proposals={sessionProposals}
+                disabled={busy}
+                readOnly={readOnly}
+                onDecideOne={(changeId, approval) =>
+                  void store
+                    .getState()
+                    .decide(changeId, approval ? (item) => onApply(item, approval) : undefined)
+                }
+                onDecideAll={(applyAll) =>
+                  void store
+                    .getState()
+                    .decideAll(applyAll ? (item) => onApply(item, { kind: "write" }) : undefined)
+                }
+              />
+            )}
+            {busy && !approvalRequest && !userQuestion && !streaming && (!activeTool || reviewing) && (
               <p role="status" className="flex items-center gap-2 text-[12px] text-ink-soft">
                 <LoaderCircle
                   size={14}
@@ -506,6 +588,7 @@ export function AgentSidebar({
                   { provider_id: providerId, endpoint, model, effort },
                   permission,
                   onApply,
+                  onNavigate,
                 )
                 .then((messageSaved) => {
                   if (messageSaved) return;
@@ -515,9 +598,6 @@ export function AgentSidebar({
                   setDrafts((previous) =>
                     previous[id] ? previous : { ...previous, [id]: message },
                   );
-                })
-                .finally(() => {
-                  setPermission("strict");
                 });
               setDrafts((previous) => ({ ...previous, [sessionId]: "" }));
             }}
@@ -531,7 +611,7 @@ export function AgentSidebar({
                     : configError || (providers.length ? t.setup : t.noModels)}
               </p>
             )}
-            {proposal && (
+            {hasProposals && (
               <p role="status" className="px-1 text-[12px] text-accent">
                 {t.pendingHint}
               </p>
@@ -579,10 +659,25 @@ export function AgentSidebar({
                 />
                 <PermissionSelect
                   value={permission}
-                  disabled={busy || readOnly || Boolean(proposal)}
-                  onSelect={setPermission}
+                  disabled={busy || readOnly || hasProposals}
+                  onSelect={onPermissionChange}
                 />
-                {busy && !approvalRequest ? (
+                <ContextWindowPopover
+                  model={model}
+                  breakdown={contextBreakdown}
+                  telemetry={sessionTelemetry}
+                  compactionCount={compactionCount}
+                  compacting={compacting}
+                  canCompact={canCompact}
+                  disabled={busy || readOnly || !ready}
+                  onCompact={() => {
+                    if (!model || !endpoint) return;
+                    void store
+                      .getState()
+                      .compact({ provider_id: providerId, endpoint, model, effort });
+                  }}
+                />
+                {busy && !approvalRequest && !userQuestion ? (
                   <button
                     type="button"
                     aria-label={t.stop}
@@ -625,12 +720,14 @@ function Messages({
   entries,
   assistantTitle,
   activeTool,
+  activeToolTarget,
   busy,
   references,
 }: {
   entries: AgentMessage[];
   assistantTitle: string;
   activeTool: ToolName | null;
+  activeToolTarget: string | null;
   busy: boolean;
   references: ReferenceView;
 }) {
@@ -639,20 +736,29 @@ function Messages({
   for (const [index, entry] of entries.entries()) {
     if (entry.role === "user") lastQuestion = index;
     const previous = groups.at(-1);
-    if (entry.role === "notice" && previous?.entries[0]?.role === "notice") {
+    if (
+      entry.role === "notice" &&
+      !entry.compaction &&
+      previous?.entries[0]?.role === "notice" &&
+      !previous.entries[0]?.compaction
+    ) {
       previous.entries.push(entry);
     } else {
       groups.push({ index, entries: [entry] });
     }
   }
   const lastGroup = groups.at(-1);
-  const activeInLastGroup = lastGroup?.entries[0]?.role === "notice";
+  const activeInLastGroup =
+    lastGroup?.entries[0]?.role === "notice" && !lastGroup.entries[0]?.compaction;
 
   return (
     <>
       {groups.map((group) => {
         const entry = group.entries[0];
         if (!entry) return null;
+        if (entry.role === "notice" && entry.compaction) {
+          return <CompactionDivider key={group.index} entry={entry} />;
+        }
         if (entry.role !== "notice")
           return (
             <Message
@@ -667,26 +773,194 @@ function Messages({
             key={group.index}
             entries={group.entries}
             activeTool={group === lastGroup ? activeTool : null}
+            activeToolTarget={group === lastGroup ? activeToolTarget : null}
             references={references}
             expanded={group === lastGroup || (busy && group.index > lastQuestion)}
           />
         );
       })}
       {activeTool && !activeInLastGroup && (
-        <ToolActivity entries={[]} activeTool={activeTool} expanded references={references} />
+        <ToolActivity
+          entries={[]}
+          activeTool={activeTool}
+          activeToolTarget={activeToolTarget}
+          expanded
+          references={references}
+        />
       )}
     </>
+  );
+}
+
+function ShellCommandCard({
+  shell,
+  isError,
+  summary,
+}: {
+  shell: AgentShellEvent;
+  isError: boolean;
+  summary: string | null | undefined;
+}) {
+  const hasOutput = Boolean(shell.stdout || shell.stderr);
+  return (
+    <div
+      className={`overflow-hidden rounded-md border ${
+        isError ? "border-danger/55 bg-danger/5" : "border-line bg-bg"
+      }`}
+    >
+      <div
+        className={`flex items-center justify-between gap-2 border-b px-2.5 py-1.5 text-[11px] ${
+          isError ? "border-danger/25" : "border-line"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Terminal
+            size={12}
+            className={`shrink-0 ${isError ? "text-danger" : "text-ink-soft"}`}
+            aria-hidden="true"
+          />
+          <span className="shrink-0 rounded-sm bg-bg-subtle px-1.5 py-0.5 font-mono font-semibold text-ink">
+            {shell.label}
+          </span>
+          {shell.cwd && shell.cwd !== "." && (
+            <span className="truncate font-mono text-ink-soft" title={shell.cwd}>
+              {shell.cwd}
+            </span>
+          )}
+        </div>
+        <span
+          className={`shrink-0 rounded-sm px-1.5 py-0.5 font-medium ${
+            isError ? "bg-danger/15 text-danger" : "text-ink-soft"
+          }`}
+        >
+          {summary ?? (isError ? t.shellFailed : t.shellSuccess)}
+        </span>
+      </div>
+      <div className="px-2.5 py-1.5 font-mono text-[12px] leading-5 break-words whitespace-pre-wrap text-ink">
+        <span className="mr-1.5 select-none text-ink-soft">$</span>
+        {shell.command}
+      </div>
+      {hasOutput && (
+        <div
+          className={`max-h-40 overflow-auto border-t px-2.5 py-2 font-mono text-[11px] leading-5 ${
+            isError ? "border-danger/25 bg-danger/5" : "border-line bg-bg-subtle/40"
+          }`}
+        >
+          {shell.stdout && (
+            <pre className="break-words whitespace-pre-wrap text-ink">{shell.stdout}</pre>
+          )}
+          {shell.stderr && (
+            <pre
+              className={`break-words whitespace-pre-wrap text-danger ${
+                shell.stdout ? "mt-1.5 border-t border-danger/20 pt-1.5" : ""
+              }`}
+            >
+              {shell.stderr}
+            </pre>
+          )}
+          {shell.truncated && (
+            <p className="mt-1 text-[10px] text-ink-soft">{t.shellTruncated}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompactionDivider({ entry }: { entry: AgentMessage }) {
+  const rec = entry.compaction;
+  if (!rec) return null;
+  const tc = t.contextWindow;
+  return (
+    <details className="group my-1 rounded-lg border border-line bg-bg-subtle/60 px-3 py-2 text-[12px]">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-soft hover:text-ink [&::-webkit-details-marker]:hidden">
+        <span className="h-px flex-1 bg-line" aria-hidden="true" />
+        <span className="shrink-0 font-medium text-accent">{tc.dividerTitle}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-ink-soft">
+          {tc.dividerStats(
+            rec.compacted_count,
+            formatCompactTokens(rec.before_tokens),
+            formatCompactTokens(rec.after_tokens),
+          )}
+        </span>
+        <span className="shrink-0 text-[11px] text-ink-faint group-open:hidden">
+          {tc.expandSummary}
+        </span>
+        <ChevronDown
+          size={12}
+          className="shrink-0 text-ink-faint transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+        <span className="h-px flex-1 bg-line" aria-hidden="true" />
+      </summary>
+      <div className="mt-2 rounded-md border border-line/70 bg-bg px-3 py-2 text-[12px] leading-5 whitespace-pre-wrap text-ink-soft">
+        {rec.summary}
+      </div>
+    </details>
+  );
+}
+
+function ToolEventCard({ event }: { event: AgentToolEvent }) {
+  if (event.shell) {
+    return (
+      <ShellCommandCard
+        shell={event.shell}
+        isError={event.status === "error"}
+        summary={event.summary}
+      />
+    );
+  }
+  const toolLabel = (t.tools as Record<string, string>)[event.tool] ?? event.tool;
+  const isError = event.status === "error";
+  if (isError) {
+    return (
+      <div className="rounded-md border border-danger/50 bg-danger/5 px-2.5 py-2 text-danger">
+        <div className="flex items-start gap-1.5 font-medium">
+          <AlertCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 wrap-anywhere">
+            {toolLabel}
+            {event.target ? ` · ${event.target}` : ""}
+          </span>
+          <span className="shrink-0 rounded-sm bg-danger/15 px-1.5 py-0.5 text-[10px]">
+            {t.toolErrorBadge}
+          </span>
+        </div>
+        {event.summary && (
+          <p className="mt-1 pl-[19px] text-[11px] wrap-anywhere text-danger/90">
+            {event.summary}
+          </p>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-ink">
+      {event.tool === "delegate_research" && (
+        <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+          {t.subagentBadge}
+        </span>
+      )}
+      <span className="font-medium">{toolLabel}</span>
+      {event.target && (
+        <code className="rounded-sm bg-bg px-1.5 py-0.5 font-mono text-[11px] wrap-anywhere text-ink-soft">
+          {event.target}
+        </code>
+      )}
+      {event.summary && <span className="text-[11px] text-ink-soft">· {event.summary}</span>}
+    </div>
   );
 }
 
 function ToolActivity({
   entries,
   activeTool,
+  activeToolTarget,
   expanded,
   references,
 }: {
   entries: AgentMessage[];
   activeTool: ToolName | null;
+  activeToolTarget: string | null;
   expanded: boolean;
   references: ReferenceView;
 }) {
@@ -708,9 +982,13 @@ function ToolActivity({
         </span>
       </summary>
       <ol className="mx-3 mb-3 ml-[19px] space-y-2 border-l border-line pl-3 text-[12px] leading-5">
-        {entries.map(({ content }, index) => (
+        {entries.map((entry, index) => (
           <li key={index} className="wrap-anywhere">
-            <MessageMarkdown content={content} references={references} />
+            {entry.tool_event ? (
+              <ToolEventCard event={entry.tool_event} />
+            ) : (
+              <MessageMarkdown content={entry.content} references={references} />
+            )}
           </li>
         ))}
         {activeTool && (
@@ -720,7 +998,10 @@ function ToolActivity({
               className="shrink-0 motion-safe:animate-spin"
               aria-hidden="true"
             />
-            {t.tools[activeTool]} · {t.toolRunning}
+            <span className="min-w-0 wrap-anywhere">
+              {t.tools[activeTool]}
+              {activeToolTarget ? ` · ${activeToolTarget}` : ""} · {t.toolRunning}
+            </span>
           </li>
         )}
       </ol>
@@ -760,6 +1041,163 @@ function Message({
         )}
       </div>
     </article>
+  );
+}
+
+function reviewHint(
+  tool: ToolName,
+  change?: Pick<AgentChange, "kind" | "before" | "after">,
+): string {
+  if (tool === "list_files" || tool === "list_directory") return t.reviewList;
+  if (tool === "read_file") return t.reviewRead;
+  if (tool === "search_text") return t.reviewSearch;
+  if (tool === "get_editor_context") return t.reviewEditor;
+  if (
+    tool === "get_work_overview" ||
+    tool === "search_entries" ||
+    tool === "find_backlinks" ||
+    tool === "check_links" ||
+    tool === "count_words" ||
+    tool === "list_guides" ||
+    tool === "read_guide"
+  ) {
+    return t.reviewWriting;
+  }
+  if (tool === "list_snapshots" || tool === "read_snapshot" || tool === "diff_snapshots") {
+    return t.reviewSnapshots;
+  }
+  if (tool === "create_work_checkpoint") return t.reviewCheckpoint;
+  if (tool === "list_annotations") return t.reviewAnnotationRead;
+  if (tool === "add_annotation" || tool === "resolve_annotation") return t.reviewAnnotationWrite;
+  if (tool === "navigate_to") return t.reviewNavigate;
+  if (tool === "web_search") return t.reviewWebSearch;
+  if (tool === "web_fetch") return t.reviewWebFetch;
+  if (tool === "list_materials" || tool === "extract_material") return t.reviewMaterialRead;
+  if (tool === "delegate_research") return t.reviewResearch;
+  if (tool === "run_command") return t.reviewShell;
+  if (change?.kind === "trash") return t.trashDescription;
+  if (change?.kind === "rename") return t.reviewRename;
+  if (change?.kind === "create_dir") return t.reviewCreateDir;
+  if (change) return t.reviewWrite;
+  if (tool === "propose_restore_snapshot") return t.reviewRestoreSnapshot;
+  if (tool === "propose_frontmatter_edit") return t.reviewFrontmatter;
+  if (tool === "propose_rename_or_move") return t.reviewRename;
+  if (tool === "propose_create_directory") return t.reviewCreateDir;
+  return t.reviewChange;
+}
+
+function proposalConfirmLabel(kind: AgentChange["kind"]): string {
+  if (kind === "trash") return t.confirmTrash;
+  if (kind === "create") return t.confirmCreate;
+  if (kind === "rename") return t.confirmRename;
+  if (kind === "create_dir") return t.confirmCreateDir;
+  return t.apply;
+}
+
+function formatProposalPath(
+  proposal: Pick<AgentChange, "path" | "target_path">,
+): string {
+  return proposal.target_path ? `${proposal.path} → ${proposal.target_path}` : proposal.path;
+}
+
+function UserQuestionCard({
+  request,
+  disabled,
+  onRespond,
+}: {
+  request: UserQuestionRequest;
+  disabled: boolean;
+  onRespond: (answer: UserQuestionAnswer) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [customText, setCustomText] = useState("");
+  const trimmed = customText.trim();
+  const canSubmit = !disabled && (selected.length > 0 || trimmed.length > 0);
+
+  function toggleOption(label: string) {
+    if (request.multi_select) {
+      setSelected((prev) =>
+        prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
+      );
+    } else {
+      setSelected((prev) => (prev[0] === label && prev.length === 1 ? [] : [label]));
+    }
+  }
+
+  return (
+    <section
+      aria-label={t.questionTitle}
+      aria-live="polite"
+      className="space-y-3 rounded-lg border border-accent/40 bg-bg-subtle p-3.5"
+    >
+      <h3 className="flex items-center gap-2 text-[13px] font-semibold">
+        <HelpCircle size={15} className="text-accent" aria-hidden="true" />
+        {t.questionTitle}
+      </h3>
+      <p className="text-[14px] leading-6 text-ink">{request.question}</p>
+      {request.options && request.options.length > 0 && (
+        <div className="space-y-1.5">
+          {request.options.map((option) => {
+            const active = selected.includes(option.label);
+            return (
+              <button
+                key={option.label}
+                type="button"
+                aria-label={option.label}
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => toggleOption(option.label)}
+                className={`w-full rounded-sm border px-2.5 py-2 text-left transition-colors ${
+                  active
+                    ? "border-accent bg-accent-soft text-accent"
+                    : "border-line bg-bg text-ink hover:bg-bg-muted"
+                }`}
+              >
+                <span className="block text-[13px] font-medium">{option.label}</span>
+                {option.description && (
+                  <span className="mt-0.5 block text-[11px] text-ink-soft">
+                    {option.description}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {request.allow_custom && (
+        <input
+          type="text"
+          value={customText}
+          disabled={disabled}
+          onChange={(event) => setCustomText(event.currentTarget.value)}
+          placeholder={t.customAnswerPlaceholder}
+          className="w-full rounded-sm border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
+        />
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          className={button}
+          onClick={() => onRespond({ answered: false, skipped: true })}
+        >
+          {t.skipQuestion}
+        </button>
+        <button
+          type="button"
+          disabled={!canSubmit}
+          className="h-8 rounded-sm bg-accent px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
+          onClick={() =>
+            onRespond({
+              answered: true,
+              ...(selected.length ? { selected } : {}),
+              ...(trimmed ? { text: trimmed } : {}),
+            })
+          }
+        >
+          {t.submitAnswer}
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -806,6 +1244,51 @@ function ChangePreview({
   );
 }
 
+function TrashConfirmDialog({
+  dialogRef,
+  path,
+  disabled,
+  readOnly,
+  onConfirm,
+}: {
+  dialogRef: React.RefObject<HTMLDialogElement | null>;
+  path: string;
+  disabled: boolean;
+  readOnly: boolean;
+  onConfirm: () => void;
+}) {
+  const titleId = useId();
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="m-auto w-[calc(100%_-_3rem)] max-w-[460px] rounded-[10px] border border-line bg-bg p-6 text-ink shadow-pop backdrop:bg-ink/35"
+    >
+      <h4 id={titleId} className="text-[15px] font-semibold">
+        {t.confirmTrash}
+      </h4>
+      <p className="mt-2 text-[12px] text-ink-soft">{t.trashDescription}</p>
+      <p className="mt-2 rounded-sm bg-bg-subtle px-3 py-2 text-[12px] break-all">{path}</p>
+      <div className="mt-4 flex justify-end gap-2">
+        <button type="button" onClick={() => dialogRef.current?.close()} className={button}>
+          {t.cancelTrash}
+        </button>
+        <button
+          type="button"
+          disabled={disabled || readOnly}
+          onClick={() => {
+            dialogRef.current?.close();
+            onConfirm();
+          }}
+          className="h-8 rounded-sm bg-danger px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50"
+        >
+          {t.confirmTrash}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function Proposal({
   proposal,
   disabled,
@@ -818,7 +1301,6 @@ function Proposal({
   onDecide: (approval?: AgentApproval) => void;
 }) {
   const title = t.proposal[proposal.kind];
-  const titleId = useId();
   const trashDialog = useRef<HTMLDialogElement>(null);
   const isTrash = proposal.kind === "trash";
   return (
@@ -829,7 +1311,9 @@ function Proposal({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-serif text-[16px] font-semibold">{title}</h3>
-          <p className="mt-1 text-[12px] wrap-anywhere text-ink-soft">{proposal.path}</p>
+          <p className="mt-1 text-[12px] wrap-anywhere text-ink-soft">
+            {formatProposalPath(proposal)}
+          </p>
         </div>
         <span className="shrink-0 rounded-full bg-accent-soft px-2 py-1 text-[11px] font-semibold text-accent">
           {t.pendingApproval}
@@ -856,41 +1340,219 @@ function Proposal({
             onClick={() => onDecide({ kind: "write" })}
             className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
           >
-            {proposal.kind === "create" ? t.confirmCreate : t.apply}
+            {proposalConfirmLabel(proposal.kind)}
           </button>
         )}
       </div>
       {isTrash && (
-        <dialog
-          ref={trashDialog}
-          aria-labelledby={titleId}
-          className="m-auto w-[calc(100%_-_3rem)] max-w-[460px] rounded-[10px] border border-line bg-bg p-6 text-ink shadow-pop backdrop:bg-ink/35"
-        >
-          <h4 id={titleId} className="text-[15px] font-semibold">
-            {t.confirmTrash}
-          </h4>
-          <p className="mt-2 text-[12px] text-ink-soft">{t.trashDescription}</p>
-          <p className="mt-2 rounded-sm bg-bg-subtle px-3 py-2 text-[12px] break-all">
-            {proposal.path}
-          </p>
-          <div className="mt-4 flex justify-end gap-2">
-            <button type="button" onClick={() => trashDialog.current?.close()} className={button}>
-              {t.cancelTrash}
-            </button>
+        <TrashConfirmDialog
+          dialogRef={trashDialog}
+          path={proposal.path}
+          disabled={disabled}
+          readOnly={readOnly}
+          onConfirm={() => onDecide({ kind: "trash", confirmed_path: proposal.path })}
+        />
+      )}
+    </section>
+  );
+}
+
+function ChangeSetItem({
+  proposal,
+  disabled,
+  readOnly,
+  onDecide,
+}: {
+  proposal: AgentChange;
+  disabled: boolean;
+  readOnly: boolean;
+  onDecide: (approval?: AgentApproval) => void;
+}) {
+  const trashDialog = useRef<HTMLDialogElement>(null);
+  const isTrash = proposal.kind === "trash";
+  const hasPreview = Boolean(proposal.diff || proposal.before !== null || proposal.after !== null);
+
+  return (
+    <li className="space-y-2 rounded-md border border-line bg-bg px-3 py-2.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span className="inline-block rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-soft">
+            {t.proposal[proposal.kind]}
+          </span>
+          <p className="mt-1 text-[12px] wrap-anywhere text-ink">{formatProposalPath(proposal)}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onDecide()}
+            className="rounded-sm border border-line px-2 py-1 text-[11px] text-ink-soft hover:bg-bg-muted disabled:opacity-50"
+          >
+            {t.discardItem}
+          </button>
+          {isTrash ? (
             <button
               type="button"
               disabled={disabled || readOnly}
-              onClick={() => {
-                trashDialog.current?.close();
-                onDecide({ kind: "trash", confirmed_path: proposal.path });
-              }}
-              className="h-8 rounded-sm bg-danger px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50"
+              onClick={() => trashDialog.current?.showModal()}
+              className="rounded-sm border border-danger/40 px-2 py-1 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
             >
-              {t.confirmTrash}
+              {t.reviewTrash}
             </button>
+          ) : (
+            <button
+              type="button"
+              disabled={disabled || readOnly}
+              onClick={() => onDecide({ kind: "write" })}
+              className="rounded-sm bg-accent px-2 py-1 text-[11px] text-white hover:opacity-90 disabled:opacity-50"
+            >
+              {t.applyItem}
+            </button>
+          )}
+        </div>
+      </div>
+      {hasPreview && (
+        <details className="text-[12px]">
+          <summary className="cursor-pointer text-[11px] text-ink-soft hover:text-ink">
+            {t.diff}
+          </summary>
+          <div className="mt-2 space-y-2">
+            <ChangePreview proposal={proposal} />
           </div>
-        </dialog>
+        </details>
       )}
+      {isTrash && (
+        <TrashConfirmDialog
+          dialogRef={trashDialog}
+          path={proposal.path}
+          disabled={disabled}
+          readOnly={readOnly}
+          onConfirm={() => onDecide({ kind: "trash", confirmed_path: proposal.path })}
+        />
+      )}
+    </li>
+  );
+}
+
+function PlanCard({ plan }: { plan: AgentPlan }) {
+  const doneCount = plan.steps.filter((step) => step.status === "done").length;
+  return (
+    <details
+      open
+      aria-label={plan.title ?? t.planTitle}
+      className="group rounded-lg border border-line bg-bg-subtle/60 text-ink"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-semibold hover:bg-bg-muted [&::-webkit-details-marker]:hidden">
+        <ListChecks size={14} className="shrink-0 text-accent" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{plan.title ?? t.planTitle}</span>
+        <span className="shrink-0 rounded-sm bg-bg px-1.5 py-0.5 text-[11px] font-normal text-ink-soft">
+          {t.planProgress(doneCount, plan.steps.length)}
+        </span>
+        <ChevronDown
+          size={13}
+          className="shrink-0 text-ink-soft transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+      </summary>
+      <ul className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-[12px]">
+        {plan.steps.map((step, index) => (
+          <li key={`${index}-${step.title}`} className="flex items-start gap-2">
+            {step.status === "done" ? (
+              <Check size={13} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+            ) : step.status === "in_progress" ? (
+              <LoaderCircle
+                size={13}
+                className="mt-0.5 shrink-0 text-accent motion-safe:animate-spin"
+                aria-hidden="true"
+              />
+            ) : step.status === "skipped" ? (
+              <Minus size={13} className="mt-0.5 shrink-0 text-ink-faint" aria-hidden="true" />
+            ) : (
+              <Circle size={13} className="mt-0.5 shrink-0 text-ink-faint" aria-hidden="true" />
+            )}
+            <span
+              className={`min-w-0 flex-1 wrap-anywhere ${
+                step.status === "done" || step.status === "skipped"
+                  ? "text-ink-soft line-through"
+                  : step.status === "in_progress"
+                    ? "font-medium text-ink"
+                    : "text-ink-soft"
+              }`}
+            >
+              {step.title}
+            </span>
+            <span className="shrink-0 text-[10.5px] text-ink-faint">
+              {t.planStatus[step.status]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function ChangeSetPanel({
+  proposals,
+  disabled,
+  readOnly,
+  onDecideOne,
+  onDecideAll,
+}: {
+  proposals: AgentChange[];
+  disabled: boolean;
+  readOnly: boolean;
+  onDecideOne: (changeId: string, approval?: AgentApproval) => void;
+  onDecideAll: (applyAll: boolean) => void;
+}) {
+  const title = t.changeSetTitle(proposals.length);
+  const hasTrash = proposals.some((item) => item.kind === "trash");
+  const hasNonTrash = proposals.some((item) => item.kind !== "trash");
+
+  return (
+    <section
+      aria-label={title}
+      className="space-y-3 rounded-lg border border-line bg-bg-subtle/60 px-3.5 py-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-serif text-[16px] font-semibold">{title}</h3>
+        <span className="shrink-0 rounded-full bg-accent-soft px-2 py-1 text-[11px] font-semibold text-accent">
+          {t.pendingApproval}
+        </span>
+      </div>
+      {hasTrash && (
+        <p className="text-[12px] text-danger">{t.trashRequiresIndividualConfirm}</p>
+      )}
+      <ul className="space-y-2">
+        {proposals.map((item) => (
+          <ChangeSetItem
+            key={item.id}
+            proposal={item}
+            disabled={disabled}
+            readOnly={readOnly}
+            onDecide={(approval) => onDecideOne(item.id, approval)}
+          />
+        ))}
+      </ul>
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onDecideAll(false)}
+          className={button}
+        >
+          {t.discardAll}
+        </button>
+        {hasNonTrash && (
+          <button
+            type="button"
+            disabled={disabled || readOnly}
+            onClick={() => onDecideAll(true)}
+            className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {t.applyAll}
+          </button>
+        )}
+      </div>
     </section>
   );
 }

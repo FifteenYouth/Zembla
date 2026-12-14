@@ -66,12 +66,63 @@ pub enum Role {
     Notice,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEventStatus {
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellEvent {
+    pub label: String,
+    pub cwd: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolEvent {
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub status: ToolEventStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRecord {
+    pub summary: String,
+    pub compacted_count: u32,
+    pub before_tokens: u32,
+    pub after_tokens: u32,
+    pub created_at: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_context: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_event: Option<ToolEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionRecord>,
 }
 
 #[derive(Serialize)]
@@ -156,8 +207,24 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                         return Err(Error::InvalidPath("会话消息为空或过长。".into()));
                     }
                     if let Some(context) = &message.model_context {
-                        if !matches!(message.role, Role::Assistant) || serde_json::to_vec(context)?.len() > 2 * 1024 * 1024 {
+                        if !matches!(message.role, Role::Assistant)
+                            || serde_json::to_vec(context)?.len() > 2 * 1024 * 1024
+                        {
                             return Err(Error::InvalidPath("会话的模型上下文过长或无效。".into()));
+                        }
+                    }
+                    if let Some(tool_event) = &message.tool_event {
+                        if !matches!(message.role, Role::Notice)
+                            || serde_json::to_vec(tool_event)?.len() > 128 * 1024
+                        {
+                            return Err(Error::InvalidPath("工具记录过长或无效。".into()));
+                        }
+                    }
+                    if let Some(compaction) = &message.compaction {
+                        if !matches!(message.role, Role::Notice)
+                            || serde_json::to_vec(compaction)?.len() > 128 * 1024
+                        {
+                            return Err(Error::InvalidPath("会话压缩摘要过长或无效。".into()));
                         }
                     }
                     if conversation.summary.title.is_none() && matches!(message.role, Role::User) {
@@ -210,6 +277,8 @@ mod tests {
                     role: Role::User,
                     content: "续写 第一章".into(),
                     model_context: None,
+                    tool_event: None,
+                    compaction: None,
                 }],
             },
         )
@@ -252,6 +321,165 @@ mod tests {
                     model: "unrelated".into(),
                     effort: Effort::Default
                 }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_tool_events_and_keeps_legacy_notices_compatible() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![
+                    Message {
+                        role: Role::Notice,
+                        content: "旧版纯文本记录".into(),
+                        model_context: None,
+                        tool_event: None,
+                        compaction: None,
+                    },
+                    Message {
+                        role: Role::Notice,
+                        content: "run_command · ls 正文".into(),
+                        model_context: None,
+                        tool_event: Some(ToolEvent {
+                            tool: "run_command".into(),
+                            target: Some("ls 正文".into()),
+                            status: ToolEventStatus::Error,
+                            summary: Some("退出 2".into()),
+                            shell: Some(ShellEvent {
+                                label: "bash".into(),
+                                cwd: ".".into(),
+                                command: "ls 正文".into(),
+                                exit_code: Some(2),
+                                timed_out: false,
+                                cancelled: false,
+                                stdout: None,
+                                stderr: Some("No such file or directory".into()),
+                                truncated: false,
+                            }),
+                        }),
+                        compaction: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let loaded = load(&db, Area::Manuscript, &id).unwrap();
+        assert_eq!(loaded.messages.len(), 2);
+        assert!(loaded.messages[0].tool_event.is_none());
+        let ev = loaded.messages[1].tool_event.as_ref().unwrap();
+        assert_eq!(ev.status, ToolEventStatus::Error);
+        assert_eq!(ev.shell.as_ref().unwrap().label, "bash");
+        assert_eq!(
+            ev.shell.as_ref().unwrap().stderr.as_deref(),
+            Some("No such file or directory")
+        );
+
+        // 非 Notice 角色携带 tool_event 应被拒绝
+        assert!(
+            update(
+                &db,
+                Area::Manuscript,
+                &id,
+                Update::Append {
+                    messages: vec![Message {
+                        role: Role::User,
+                        content: "非法".into(),
+                        model_context: None,
+                        tool_event: Some(ToolEvent {
+                            tool: "read_file".into(),
+                            target: None,
+                            status: ToolEventStatus::Ok,
+                            summary: None,
+                            shell: None,
+                        }),
+                        compaction: None,
+                    }],
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_compaction_records_and_keeps_legacy_compatible() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![Message {
+                    role: Role::Notice,
+                    content: "已压缩 8 条早期对话（约 12.4k → 1.8k tokens）".into(),
+                    model_context: None,
+                    tool_event: None,
+                    compaction: Some(CompactionRecord {
+                        summary: "核心设定与已修改章节清单。".into(),
+                        compacted_count: 8,
+                        before_tokens: 12400,
+                        after_tokens: 1800,
+                        created_at: "2026-12-14T10:00:00Z".into(),
+                    }),
+                }],
+            },
+        )
+        .unwrap();
+
+        let loaded = load(&db, Area::Manuscript, &id).unwrap();
+        assert_eq!(loaded.messages.len(), 1);
+        let rec = loaded.messages[0].compaction.as_ref().unwrap();
+        assert_eq!(rec.compacted_count, 8);
+        assert_eq!(rec.before_tokens, 12400);
+        assert_eq!(rec.after_tokens, 1800);
+        assert_eq!(rec.summary, "核心设定与已修改章节清单。");
+
+        assert!(
+            update(
+                &db,
+                Area::Manuscript,
+                &id,
+                Update::Append {
+                    messages: vec![Message {
+                        role: Role::Assistant,
+                        content: "非法压缩字段".into(),
+                        model_context: None,
+                        tool_event: None,
+                        compaction: Some(rec.clone()),
+                    }],
+                },
             )
             .is_err()
         );

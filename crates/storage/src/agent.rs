@@ -4,20 +4,24 @@ use crate::{
     db::WorkDb,
     encoding::detect_text,
     file_io::{ensure_file_indexed, normalize_to_lf},
+    fs_ops::{RenamedFileTarget, append_link_rewrite_steps, find_affected_link_files},
     index::{LinkTargetIndex, Resolution, list_active_files, scan_work},
-    op_log::{OpKind, OpPlan, PlannedStep, execute_op},
+    op_log::{OpKind, OpPlan, PlannedStep, execute_op, push_rename_steps},
     work_folders::{validate_target, writing_directory},
     work_fs::WorkRoot,
 };
 use std::io::ErrorKind;
 use zembla_core::{
+    naming::comparison_key,
     path::WorkPath,
-    work::{FileKind, Manifest, classify_file},
+    work::{FileKind, Groups, Manifest, classify_file},
 };
 
 pub mod conversations;
+pub mod materials;
 pub mod search;
 pub mod shell;
+pub mod writing;
 
 pub const MAX_DOCUMENT: usize = 96 * 1024;
 pub const MAX_READ_DOCUMENT: usize = 2 * 1024 * 1024;
@@ -127,6 +131,7 @@ pub fn require_manuscript(manifest: &Manifest, path: &WorkPath) -> Result<()> {
     validate_target(&manifest.groups, FileKind::Manuscript, path)
 }
 
+#[derive(Debug, Clone)]
 pub struct DocumentSlice {
     pub text: String,
     pub frontmatter_head: String,
@@ -220,67 +225,37 @@ pub fn read_markdown_full(
     )
 }
 
-pub fn read_markdown_range(
-    root: &WorkRoot,
-    manifest: &Manifest,
-    path: &WorkPath,
+/// 对纯文本执行 1-based 行分页切片（供 Markdown 与快照分片复用，不触盘）。
+pub fn slice_text_lines(
+    text: &str,
     start_line: Option<u32>,
     end_line: Option<u32>,
-) -> Result<DocumentSlice> {
-    let doc = read_markdown_full(root, manifest, path)?;
-    let mut head_end = (16 * 1024).min(doc.text.len());
-    while !doc.text.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let frontmatter_head = doc.text[..head_end].to_owned();
-    let lines: Vec<&str> = doc.text.split('\n').collect();
-    let total_lines = if doc.text.is_empty() {
+) -> (String, u32, u32, u32, bool) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let total_lines = if text.is_empty() {
         0
     } else {
         u32::try_from(lines.len()).unwrap_or(u32::MAX)
     };
 
-    if start_line.is_none() && end_line.is_none() && doc.text.len() <= MAX_DOCUMENT {
-        return Ok(DocumentSlice {
-            text: doc.text,
-            frontmatter_head,
-            bytes: doc.bytes,
-            hash: doc.hash,
-            read_only: doc.read_only,
-            total_lines,
-            start_line: if total_lines == 0 { 0 } else { 1 },
-            end_line: total_lines,
-            truncated: false,
-        });
+    if start_line.is_none() && end_line.is_none() && text.len() <= MAX_DOCUMENT {
+        let start = if total_lines == 0 { 0 } else { 1 };
+        return (text.to_owned(), total_lines, start, total_lines, false);
     }
 
     if total_lines == 0 {
-        return Ok(DocumentSlice {
-            text: String::new(),
-            frontmatter_head,
-            bytes: doc.bytes,
-            hash: doc.hash,
-            read_only: doc.read_only,
-            total_lines: 0,
-            start_line: 0,
-            end_line: 0,
-            truncated: false,
-        });
+        return (String::new(), 0, 0, 0, false);
     }
 
     let start = start_line.unwrap_or(1).max(1);
     if start > total_lines {
-        return Ok(DocumentSlice {
-            text: String::new(),
-            frontmatter_head,
-            bytes: doc.bytes,
-            hash: doc.hash,
-            read_only: doc.read_only,
+        return (
+            String::new(),
             total_lines,
-            start_line: start,
-            end_line: start.saturating_sub(1),
-            truncated: false,
-        });
+            start,
+            start.saturating_sub(1),
+            false,
+        );
     }
 
     let requested_end = end_line
@@ -310,8 +285,26 @@ pub fn read_markdown_range(
     }
 
     let truncated = byte_capped || actual_end < total_lines;
+    (out, total_lines, start, actual_end, truncated)
+}
+
+pub fn read_markdown_range(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &WorkPath,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<DocumentSlice> {
+    let doc = read_markdown_full(root, manifest, path)?;
+    let mut head_end = (16 * 1024).min(doc.text.len());
+    while !doc.text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let frontmatter_head = doc.text[..head_end].to_owned();
+    let (sliced, total_lines, start, actual_end, truncated) =
+        slice_text_lines(&doc.text, start_line, end_line);
     Ok(DocumentSlice {
-        text: out,
+        text: sliced,
         frontmatter_head,
         bytes: doc.bytes,
         hash: doc.hash,
@@ -603,6 +596,384 @@ pub fn editable_document(manifest: &Manifest, path: &WorkPath) -> bool {
         classify_file(path, &manifest.groups),
         FileKind::Outline | FileKind::Manuscript
     )
+}
+
+fn normalize_dir(dir: &str) -> String {
+    dir.split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_inside_dir(path_key: &str, dir_key: &str) -> bool {
+    path_key
+        .strip_prefix(dir_key)
+        .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+pub fn writable_kind_for_area(area: conversations::Area) -> Option<FileKind> {
+    match area {
+        conversations::Area::Manuscript => Some(FileKind::Manuscript),
+        conversations::Area::Outline => Some(FileKind::Outline),
+        conversations::Area::Entry => Some(FileKind::Entry),
+        conversations::Area::Material => Some(FileKind::Material),
+        conversations::Area::Board => Some(FileKind::Guide),
+        conversations::Area::Preference => None,
+    }
+}
+
+pub fn area_directory(groups: &Groups, kind: FileKind) -> Result<WorkPath> {
+    let raw = match kind {
+        FileKind::Outline => &groups.outline,
+        FileKind::Manuscript => &groups.manuscript,
+        FileKind::Entry => &groups.entries,
+        FileKind::Material => &groups.materials,
+        FileKind::Guide => &groups.guides,
+        _ => return Err(Error::InvalidPath("当前区域不支持写入内容文件。".into())),
+    };
+    Ok(WorkPath::new(normalize_dir(raw))?)
+}
+
+pub fn validate_area_target(groups: &Groups, kind: FileKind, target: &WorkPath) -> Result<()> {
+    let home = area_directory(groups, kind)?;
+    let target_key = comparison_key(target.as_str());
+    let home_key = comparison_key(home.as_str());
+    let in_home = is_inside_dir(&target_key, &home_key);
+    let in_inbox = kind == FileKind::Material && {
+        let inbox = normalize_dir(&groups.inbox);
+        !inbox.is_empty() && is_inside_dir(&target_key, &comparison_key(&inbox))
+    };
+    if !in_home && !in_inbox {
+        return Err(Error::InvalidPath(
+            "目标必须在当前工作区对应目录内。".into(),
+        ));
+    }
+    let all_folders = [
+        (FileKind::Outline, &groups.outline),
+        (FileKind::Manuscript, &groups.manuscript),
+        (FileKind::Entry, &groups.entries),
+        (FileKind::Material, &groups.materials),
+        (FileKind::Material, &groups.inbox),
+        (FileKind::Guide, &groups.guides),
+        (FileKind::Board, &groups.workbench),
+    ];
+    for (other_kind, dir) in all_folders {
+        if other_kind == kind {
+            continue;
+        }
+        let other_norm = normalize_dir(dir);
+        if other_norm.is_empty() {
+            continue;
+        }
+        let other_key = comparison_key(&other_norm);
+        if target_key == other_key
+            || is_inside_dir(&target_key, &other_key)
+            || is_inside_dir(&other_key, &target_key)
+        {
+            return Err(Error::InvalidPath("目标与其他作品分区重叠。".into()));
+        }
+    }
+    Ok(())
+}
+
+pub fn require_area_document(
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+) -> Result<FileKind> {
+    let expected = writable_kind_for_area(area)
+        .ok_or_else(|| Error::InvalidPath("当前设置区为只读上下文，不能修改或新建文件。".into()))?;
+    if classify_file(path, &manifest.groups) != expected {
+        return Err(Error::InvalidPath(
+            "当前区域只能变更所属分区内的 Markdown 文件。".into(),
+        ));
+    }
+    validate_area_target(&manifest.groups, expected, path)?;
+    Ok(expected)
+}
+
+pub fn area_destination(
+    manifest: &Manifest,
+    area: conversations::Area,
+    directory: Option<&WorkPath>,
+    name: &str,
+) -> Result<WorkPath> {
+    if name.contains('/') || name.contains('\\') {
+        return Err(Error::InvalidPath("请输入独立的 Markdown 文件名。".into()));
+    }
+    let trimmed = name.trim();
+    if trimmed.len() <= 3
+        || !trimmed.is_char_boundary(trimmed.len() - 3)
+        || !trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md")
+    {
+        return Err(Error::InvalidPath("新文件必须以 .md 结尾。".into()));
+    }
+    let stem = &trimmed[..trimmed.len() - 3];
+    zembla_core::naming::validate_display_name(stem)?;
+    let expected = writable_kind_for_area(area)
+        .ok_or_else(|| Error::InvalidPath("当前设置区不能新建文件。".into()))?;
+    let home = area_directory(&manifest.groups, expected)?;
+    let destination = WorkPath::new(format!("{}/{trimmed}", directory.unwrap_or(&home)))?;
+    require_area_document(manifest, area, &destination)?;
+    Ok(destination)
+}
+
+pub fn verify_edit_in_area(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    hash: &str,
+    next: &str,
+) -> Result<Document> {
+    require_area_document(manifest, area, path)?;
+    validate_content(next)?;
+    let current = verify_base(root, manifest, path, hash)?;
+    if current.read_only {
+        return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
+    }
+    if current.text == normalize_to_lf(next) {
+        return Err(Error::InvalidPath("建议未改变文稿内容。".into()));
+    }
+    Ok(current)
+}
+
+pub fn verify_patch_in_area(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    hash: &str,
+    edits: &[PatchEdit],
+) -> Result<(Document, String)> {
+    require_area_document(manifest, area, path)?;
+    let current = verify_base(root, manifest, path, hash)?;
+    if current.read_only {
+        return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
+    }
+    let next = apply_patch_edits(&current.text, edits)?;
+    validate_content(&next)?;
+    Ok((current, next))
+}
+
+pub fn verify_frontmatter_edit(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    hash: &str,
+    set: &[(String, zembla_core::tree::FrontmatterValue)],
+    remove: &[String],
+) -> Result<(Document, String)> {
+    require_area_document(manifest, area, path)?;
+    let current = verify_base(root, manifest, path, hash)?;
+    if current.read_only {
+        return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
+    }
+    let next = zembla_core::tree::apply_frontmatter_edits(&current.text, set, remove)?;
+    validate_content(&next)?;
+    Ok((current, next))
+}
+
+fn ensure_parent_ready(root: &WorkRoot, home: &WorkPath, parent: &WorkPath) -> Result<()> {
+    match root.inspect_entry(parent) {
+        Ok(entry) if entry.is_dir => Ok(()),
+        Ok(_) => Err(Error::InvalidPath("目标上级路径不是目录。".into())),
+        Err(Error::Io(err))
+            if err.kind() == ErrorKind::NotFound
+                && comparison_key(parent.as_str()) == comparison_key(home.as_str()) =>
+        {
+            Ok(())
+        }
+        Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => Err(Error::InvalidPath(
+            "目标必须位于当前分区已有目录中。".into(),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn verify_create_in_area(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    content: &str,
+) -> Result<()> {
+    let kind = require_area_document(manifest, area, path)?;
+    validate_content(content)?;
+    let (parent, _) = path
+        .as_str()
+        .rsplit_once('/')
+        .ok_or_else(|| Error::InvalidPath("新文件必须位于当前分区目录中。".into()))?;
+    let parent_wp = WorkPath::new(parent)?;
+    let home = area_directory(&manifest.groups, kind)?;
+    ensure_parent_ready(root, &home, &parent_wp)?;
+    match root.inspect_entry(path) {
+        Ok(_) => Err(Error::AlreadyExists),
+        Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn create_document_in_area(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    content: &str,
+) -> Result<WorkPath> {
+    verify_create_in_area(root, manifest, area, path, content)?;
+    let kind = writable_kind_for_area(area)
+        .ok_or_else(|| Error::InvalidPath("当前设置区不能新建文件。".into()))?;
+    let home = area_directory(&manifest.groups, kind)?;
+    if matches!(
+        root.inspect_entry(&home),
+        Err(Error::Io(ref err)) if err.kind() == ErrorKind::NotFound
+    ) {
+        root.create_dir_all(&home)?;
+    }
+    let created = root.create_file(path, content.as_bytes())?;
+    ensure_file_indexed(root, db, manifest, &created).map_err(|source| Error::DraftCreated {
+        path: created.clone(),
+        source: Box::new(source),
+    })?;
+    Ok(created)
+}
+
+pub fn verify_create_directory(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+) -> Result<()> {
+    let kind = writable_kind_for_area(area)
+        .ok_or_else(|| Error::InvalidPath("当前设置区为只读上下文，不能新建目录。".into()))?;
+    validate_area_target(&manifest.groups, kind, path)?;
+    let (parent, dir_name) = path
+        .as_str()
+        .rsplit_once('/')
+        .ok_or_else(|| Error::InvalidPath("新目录必须位于当前工作区分区内。".into()))?;
+    if dir_name.len() > 3
+        && dir_name.is_char_boundary(dir_name.len() - 3)
+        && dir_name[dir_name.len() - 3..].eq_ignore_ascii_case(".md")
+    {
+        return Err(Error::InvalidPath("目录名称不能以 .md 结尾。".into()));
+    }
+    zembla_core::naming::validate_display_name(dir_name)?;
+    let parent_wp = WorkPath::new(parent)?;
+    let home = area_directory(&manifest.groups, kind)?;
+    ensure_parent_ready(root, &home, &parent_wp)?;
+    match root.inspect_entry(path) {
+        Ok(_) => Err(Error::AlreadyExists),
+        Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn create_directory_in_area(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+) -> Result<WorkPath> {
+    verify_create_directory(root, manifest, area, path)?;
+    let kind = writable_kind_for_area(area)
+        .ok_or_else(|| Error::InvalidPath("当前设置区不能新建目录。".into()))?;
+    let home = area_directory(&manifest.groups, kind)?;
+    if matches!(
+        root.inspect_entry(&home),
+        Err(Error::Io(ref err)) if err.kind() == ErrorKind::NotFound
+    ) {
+        root.create_dir_all(&home)?;
+    }
+    root.create_dir(path)?;
+    scan_work(root, db, manifest)?;
+    Ok(path.clone())
+}
+
+pub struct RenamePreview {
+    pub doc: Document,
+    pub destination: WorkPath,
+    pub affected_links: Vec<crate::fs_ops::AffectedLinkFile>,
+}
+
+pub fn verify_rename_or_move(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    destination: &WorkPath,
+    hash: &str,
+) -> Result<RenamePreview> {
+    require_area_document(manifest, area, path)?;
+    require_area_document(manifest, area, destination)?;
+    if path == destination {
+        return Err(Error::InvalidPath("目标路径与原路径相同。".into()));
+    }
+    let doc = verify_base(root, manifest, path, hash)?;
+    if doc.read_only {
+        return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
+    }
+    let (dest_parent, _) = destination
+        .as_str()
+        .rsplit_once('/')
+        .ok_or_else(|| Error::InvalidPath("目标文件必须位于当前分区目录中。".into()))?;
+    let dest_parent_wp = WorkPath::new(dest_parent)?;
+    if !root.inspect_entry(&dest_parent_wp)?.is_dir {
+        return Err(Error::InvalidPath("目标所在目录不存在。".into()));
+    }
+    if comparison_key(path.as_str()) != comparison_key(destination.as_str()) {
+        match root.inspect_entry(destination) {
+            Ok(_) => return Err(Error::AlreadyExists),
+            Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let active_files = list_active_files(db)?;
+    let affected_links = find_affected_link_files(root, &active_files, manifest, path);
+    Ok(RenamePreview {
+        doc,
+        destination: destination.clone(),
+        affected_links,
+    })
+}
+
+pub fn rename_or_move_in_area(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+    destination: &WorkPath,
+    hash: &str,
+) -> Result<WorkPath> {
+    verify_rename_or_move(root, db, manifest, area, path, destination, hash)?;
+    let file_id = ensure_file_indexed(root, db, manifest, path)?;
+    let active_files = list_active_files(db)?;
+    let mut steps = Vec::new();
+    push_rename_steps(&mut steps, path.clone(), destination.clone())?;
+    let target = RenamedFileTarget {
+        file_id,
+        old_path: path.clone(),
+        new_path: destination.clone(),
+        new_kind: classify_file(destination, &manifest.groups),
+        title_override: None,
+    };
+    append_link_rewrite_steps(&mut steps, root, db, manifest, &active_files, &[target])?;
+    execute_op(
+        root,
+        db,
+        OpPlan {
+            kind: OpKind::Rename,
+            detail: Some(format!("助手重命名/移动：{path} -> {destination}")),
+            steps,
+        },
+    )?;
+    scan_work(root, db, manifest)?;
+    Ok(destination.clone())
 }
 
 pub fn manuscript_destination(
@@ -971,5 +1342,130 @@ mod tests {
             patched,
             "第一段：暴雨如注。\n重复句。\n第二段：街灯熄灭。\n重复句。\n"
         );
+    }
+
+    #[test]
+    fn enforces_area_write_boundaries_and_cascades_wikilinks_on_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = crate::work::create_work(temp.path(), "跨区测试", vec![]).unwrap();
+        let root = WorkRoot::new(&directory).unwrap();
+        let manifest = serde_json::from_slice::<Manifest>(
+            &root.read(&WorkPath::new("zembla.json").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+
+        // 1. Entry 区可创建分类子目录并新建设定卡
+        let chars_dir = WorkPath::new("设定/人物").unwrap();
+        create_directory_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Entry,
+            &chars_dir,
+        )
+        .unwrap();
+        let lin = area_destination(
+            &manifest,
+            conversations::Area::Entry,
+            Some(&chars_dir),
+            "林晚.md",
+        )
+        .unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Entry,
+            &lin,
+            "# 林晚\n旧设定正文\n",
+        )
+        .unwrap();
+
+        // 2. Entry 区不可新建大纲/正文文件；Preference 区不可新建任何文件
+        let bad_ms = WorkPath::new("正文/越权.md").unwrap();
+        assert!(
+            verify_create_in_area(
+                &root,
+                &manifest,
+                conversations::Area::Entry,
+                &bad_ms,
+                "越权",
+            )
+            .is_err()
+        );
+        assert!(
+            area_destination(&manifest, conversations::Area::Preference, None, "设置.md",).is_err()
+        );
+
+        // 3. 大纲/指南（Board）各自只能在对应分区写
+        let guide_dir = WorkPath::new("指南/文风").unwrap();
+        create_directory_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Board,
+            &guide_dir,
+        )
+        .unwrap();
+        let guide_file = area_destination(
+            &manifest,
+            conversations::Area::Board,
+            Some(&guide_dir),
+            "SKILL.md",
+        )
+        .unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Board,
+            &guide_file,
+            "# 文风",
+        )
+        .unwrap();
+
+        // 4. 在正文引用 [[林晚]] 后重命名设定卡为 设定/人物/林晓.md，验证双链自动级联更新
+        let ch1 = WorkPath::new("正文/第1章.md").unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Manuscript,
+            &ch1,
+            "雨停后，[[林晚]]推开门。\n",
+        )
+        .unwrap();
+        scan_work(&root, &db, &manifest).unwrap();
+
+        let lin_doc = read_markdown_full(&root, &manifest, &lin).unwrap();
+        let lin_xiao = WorkPath::new("设定/人物/林晓.md").unwrap();
+        let preview = verify_rename_or_move(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Entry,
+            &lin,
+            &lin_xiao,
+            &lin_doc.hash,
+        )
+        .unwrap();
+        assert_eq!(preview.affected_links.len(), 1);
+        assert_eq!(preview.affected_links[0].path, "正文/第1章.md");
+
+        rename_or_move_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Entry,
+            &lin,
+            &lin_xiao,
+            &lin_doc.hash,
+        )
+        .unwrap();
+        assert!(!root.exists_exact_case(&lin).unwrap());
+        assert!(root.exists_exact_case(&lin_xiao).unwrap());
+        let ch1_after = String::from_utf8(root.read(&ch1).unwrap()).unwrap();
+        assert_eq!(ch1_after, "雨停后，[[林晓]]推开门。\n");
     }
 }

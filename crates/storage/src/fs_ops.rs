@@ -2087,12 +2087,12 @@ fn collect_nested_dirs_deepest_first(files: &[WorkPath], root_dir: &str) -> Vec<
 }
 
 #[derive(Debug, Clone)]
-struct RenamedFileTarget {
-    file_id: String,
-    old_path: WorkPath,
-    new_path: WorkPath,
-    new_kind: FileKind,
-    title_override: Option<String>,
+pub(crate) struct RenamedFileTarget {
+    pub(crate) file_id: String,
+    pub(crate) old_path: WorkPath,
+    pub(crate) new_path: WorkPath,
+    pub(crate) new_kind: FileKind,
+    pub(crate) title_override: Option<String>,
 }
 
 fn collect_outline_renamed_targets(
@@ -2226,7 +2226,7 @@ fn build_link_index_from_files(
 }
 
 /// 为逻辑章节（同路径下的大纲与正文）建立等价组，用于识别 `[[雨夜]]` 同时指向该章的大纲与正文。
-fn build_logical_peer_groups(
+pub(crate) fn build_logical_peer_groups(
     manifest: &Manifest,
     active_files: &[IndexedFile],
 ) -> HashMap<String, HashSet<String>> {
@@ -2271,7 +2271,7 @@ fn collect_impact_target_ids(
         .collect()
 }
 
-fn append_link_rewrite_steps(
+pub(crate) fn append_link_rewrite_steps(
     steps: &mut Vec<PlannedStep>,
     work_root: &WorkRoot,
     db: &WorkDb,

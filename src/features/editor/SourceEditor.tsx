@@ -13,6 +13,7 @@ import {
 } from "./markdown-source";
 import {
   registerEditorContentGetter,
+  registerEditorLineRevealer,
   registerEditorSelectionGetter,
   registerSourceSearchOpener,
   useEditorStore,
@@ -87,6 +88,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
   const setComposing = useEditorStore((s) => s.setComposing);
   const clearTransitionSnapshot = useEditorStore((s) => s.clearTransitionSnapshot);
   const consumePendingSourceSearch = useEditorStore((s) => s.consumePendingSourceSearch);
+  const consumePendingRevealLine = useEditorStore((s) => s.consumePendingRevealLine);
 
   const isReadOnly = fileReadOnly || workReadOnly || initialContent === null;
 
@@ -168,17 +170,33 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
         surrounding_context: surrounding.join("\n") || null,
       };
     });
+    const revealLineInView = (line: number) => {
+      const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(line)));
+      const pos = view.state.doc.line(clamped).from;
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: "center" }),
+      });
+      view.focus();
+    };
+
     registerSourceSearchOpener(openSearch);
+    registerEditorLineRevealer(revealLineInView);
     clearTransitionSnapshot();
 
     const pending = consumePendingSourceSearch();
     if (pending !== null) {
       openSearch(pending === "replace");
     }
+    const pendingLine = consumePendingRevealLine();
+    if (pendingLine !== null) {
+      revealLineInView(pendingLine);
+    }
 
     return () => {
       registerEditorContentGetter(null);
       registerEditorSelectionGetter(null);
+      registerEditorLineRevealer(null);
       registerSourceSearchOpener(null);
       view.destroy();
       viewRef.current = null;
@@ -192,6 +210,15 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
     if (!view || loadSeq === 0 || lastLoadedSeqRef.current === loadSeq) return;
     lastLoadedSeqRef.current = loadSeq;
     view.setState(createState(initialContent ?? "", isReadOnly, hasPropertiesHeader));
+    const pendingLine = consumePendingRevealLine();
+    if (pendingLine !== null) {
+      const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(pendingLine)));
+      const pos = view.state.doc.line(clamped).from;
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: "center" }),
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadSeq]);
 

@@ -172,3 +172,92 @@ pub fn count_blobs(db: &WorkDb) -> Result<usize> {
         Ok(usize::try_from(count).unwrap_or(0))
     })
 }
+
+/// 附带原始未压缩字节大小的快照记录（按时间倒序供历史列表使用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawSnapshotWithSize {
+    pub row: RawSnapshotRow,
+    pub size_bytes: u64,
+}
+
+/// 倒序查询某文件的全部快照及其未压缩字节长度。
+pub fn list_snapshots_with_size(
+    db: &WorkDb,
+    file_id: &str,
+    limit: Option<u32>,
+) -> Result<Vec<RawSnapshotWithSize>> {
+    let cap = i64::from(limit.unwrap_or(50).clamp(1, 200));
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.file_id, s.blob_hash, s.created_at, s.source, s.label, s.base_hash, b.size
+             FROM snapshots s
+             JOIN blobs b ON s.blob_hash = b.hash
+             WHERE s.file_id = ?1
+             ORDER BY s.created_at DESC, s.id DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![file_id, cap], |r| {
+            let raw_size: i64 = r.get(7)?;
+            Ok(RawSnapshotWithSize {
+                row: RawSnapshotRow {
+                    id: r.get(0)?,
+                    file_id: r.get(1)?,
+                    blob_hash: r.get(2)?,
+                    created_at: r.get(3)?,
+                    source: r.get(4)?,
+                    label: r.get(5)?,
+                    base_hash: r.get(6)?,
+                },
+                size_bytes: u64::try_from(raw_size).unwrap_or(0),
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    })
+}
+
+/// 根据 `file_id` 查询对应文件在 `files` 表中的相对路径。
+pub fn get_file_path_by_id(db: &WorkDb, file_id: &str) -> Result<Option<String>> {
+    db.with_conn(|conn| {
+        Ok(conn
+            .query_row("SELECT path FROM files WHERE id = ?1", [file_id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    })
+}
+
+/// `work_snapshots` 表的一条整部作品检查点记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawWorkSnapshotRow {
+    pub id: String,
+    pub created_at: String,
+    pub label: String,
+    pub members: String,
+}
+
+/// 写入一条整部作品检查点记录到 `work_snapshots` 表。
+pub fn insert_work_snapshot(
+    db: &WorkDb,
+    created_at: &str,
+    label: &str,
+    members_json: &str,
+) -> Result<RawWorkSnapshotRow> {
+    let id = ulid::Ulid::generate().to_string();
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO work_snapshots (id, created_at, label, members) VALUES (?1, ?2, ?3, ?4)",
+            params![id, created_at, label, members_json],
+        )?;
+        Ok(())
+    })?;
+    Ok(RawWorkSnapshotRow {
+        id,
+        created_at: created_at.to_owned(),
+        label: label.to_owned(),
+        members: members_json.to_owned(),
+    })
+}

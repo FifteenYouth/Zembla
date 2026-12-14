@@ -60,6 +60,31 @@ pub fn extract_frontmatter_summary(head: &str) -> FrontmatterSummary {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuideMetadata {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// 从指南文档头部安全提取 `name`/`title` 与 `description`/`summary`。
+pub fn guide_metadata(head: &str) -> GuideMetadata {
+    let Some(mapping) = frontmatter_mapping(head) else {
+        return GuideMetadata::default();
+    };
+    let text = |key: &str| {
+        mapping
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    GuideMetadata {
+        name: text("name").or_else(|| text("title")),
+        description: text("description").or_else(|| text("summary")),
+    }
+}
+
 pub(crate) fn frontmatter_mapping(head: &str) -> Option<yaml_serde::Mapping> {
     let text = head.strip_prefix('\u{feff}').unwrap_or(head);
     let mut lines = text.lines();
@@ -194,6 +219,216 @@ pub fn update_frontmatter_title(input: &str, new_title: &str) -> Option<String> 
     out.push_str(&format!("---{eol}{replacement_line}{eol}---{eol}{eol}"));
     out.push_str(body);
     Some(out)
+}
+
+/// 可安全写入 YAML frontmatter 的字段值。
+#[derive(Debug, Clone, PartialEq)]
+pub enum FrontmatterValue {
+    String(String),
+    Strings(Vec<String>),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+fn validate_frontmatter_key(key: &str) -> crate::Result<&str> {
+    if key.is_empty()
+        || key.trim() != key
+        || key.chars().count() > 64
+        || key.contains(':')
+        || key.chars().any(char::is_control)
+    {
+        return Err(crate::Error::Validate("元数据字段名无效。".into()));
+    }
+    Ok(key)
+}
+
+fn frontmatter_value_to_yaml(value: &FrontmatterValue) -> crate::Result<yaml_serde::Value> {
+    match value {
+        FrontmatterValue::String(s) => {
+            if s.is_empty() || s.contains('\0') {
+                return Err(crate::Error::Validate(
+                    "元数据字符串值不能为空或包含空字符。".into(),
+                ));
+            }
+            Ok(yaml_serde::Value::String(s.clone()))
+        }
+        FrontmatterValue::Strings(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if item.is_empty() || item.contains('\0') {
+                    return Err(crate::Error::Validate(
+                        "元数据列表项不能为空或包含空字符。".into(),
+                    ));
+                }
+                out.push(yaml_serde::Value::String(item.clone()));
+            }
+            Ok(yaml_serde::Value::Sequence(out))
+        }
+        FrontmatterValue::Int(n) => Ok(yaml_serde::Value::Number((*n).into())),
+        FrontmatterValue::Float(n) => {
+            if !n.is_finite() {
+                return Err(crate::Error::Validate(
+                    "元数据数值必须是有效有限数字。".into(),
+                ));
+            }
+            yaml_serde::to_value(n)
+                .map_err(|_| crate::Error::Validate("元数据数值序列化失败。".into()))
+        }
+        FrontmatterValue::Bool(b) => Ok(yaml_serde::Value::Bool(*b)),
+    }
+}
+
+/// 在保留正文、UTF-8 BOM 与换行风格的前提下，安全新增、修改或删除 YAML frontmatter 字段。
+pub fn apply_frontmatter_edits(
+    input: &str,
+    set: &[(String, FrontmatterValue)],
+    remove: &[String],
+) -> crate::Result<String> {
+    if set.is_empty() && remove.is_empty() {
+        return Err(crate::Error::Validate(
+            "请至少提供一项要设置或删除的元数据字段。".into(),
+        ));
+    }
+    for key in remove {
+        validate_frontmatter_key(key)?;
+    }
+    let mut prepared_set = Vec::with_capacity(set.len());
+    for (key, value) in set {
+        validate_frontmatter_key(key)?;
+        prepared_set.push((key.clone(), frontmatter_value_to_yaml(value)?));
+    }
+
+    let (has_bom, raw) = match input.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, input),
+    };
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+
+    // 按字节切片追踪每行范围，以便精确保留关闭分隔线之后的正文字节。
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    let bytes = raw.as_bytes();
+    while pos < bytes.len() {
+        if let Some(rel_nl) = raw[pos..].find('\n') {
+            let nl = pos + rel_nl;
+            let content_end = if nl > pos && bytes[nl - 1] == b'\r' {
+                nl - 1
+            } else {
+                nl
+            };
+            lines.push((pos, content_end));
+            pos = nl + 1;
+        } else {
+            let content_end = if raw[pos..].ends_with('\r') {
+                bytes.len() - 1
+            } else {
+                bytes.len()
+            };
+            lines.push((pos, content_end));
+            break;
+        }
+    }
+
+    let starts_with_fence = lines
+        .first()
+        .is_some_and(|&(s, e)| raw[s..e].trim_end_matches([' ', '\t']) == "---");
+
+    let (mut mapping, has_existing_fm, after_close_start, after_close_eol_end) =
+        if starts_with_fence {
+            let Some((close_idx, close_end)) =
+                lines.iter().enumerate().skip(1).find_map(|(idx, &(s, e))| {
+                    let trimmed = raw[s..e].trim_end_matches([' ', '\t']);
+                    (trimmed == "---" || trimmed == "...").then_some((idx, e))
+                })
+            else {
+                return Err(crate::Error::Validate(
+                    "现有 frontmatter YAML 格式无效，请先修复后再编辑元数据。".into(),
+                ));
+            };
+            let yaml_start = lines[1].0;
+            let yaml_end = lines[close_idx].0;
+            let yaml_slice = &raw[yaml_start..yaml_end];
+            let parsed = yaml_serde::from_str::<yaml_serde::Value>(yaml_slice).map_err(|_| {
+                crate::Error::Validate(
+                    "现有 frontmatter YAML 格式无效，请先修复后再编辑元数据。".into(),
+                )
+            })?;
+            let mapping = match parsed {
+                yaml_serde::Value::Mapping(m) => m,
+                yaml_serde::Value::Null => yaml_serde::Mapping::new(),
+                _ => {
+                    return Err(crate::Error::Validate(
+                        "现有 frontmatter YAML 格式无效，请先修复后再编辑元数据。".into(),
+                    ));
+                }
+            };
+            // close_end 紧邻关闭行内容结尾（含可选 \r\n 或 \n 之前）
+            let next_line_start = lines.get(close_idx + 1).map_or(raw.len(), |&(s, _)| s);
+            (mapping, true, close_end, next_line_start)
+        } else {
+            (yaml_serde::Mapping::new(), false, 0, 0)
+        };
+
+    for key in remove {
+        mapping.remove(yaml_serde::Value::String(key.clone()));
+    }
+    for (key, value) in prepared_set {
+        mapping.insert(yaml_serde::Value::String(key), value);
+    }
+
+    let mut out = String::new();
+    if has_bom {
+        out.push('\u{feff}');
+    }
+
+    if mapping.is_empty() {
+        if !has_existing_fm {
+            return Err(crate::Error::Validate("元数据未发生变化。".into()));
+        }
+        let mut body = &raw[after_close_eol_end..];
+        if let Some(stripped) = body.strip_prefix("\r\n") {
+            body = stripped;
+        } else if let Some(stripped) = body.strip_prefix('\n') {
+            body = stripped;
+        }
+        out.push_str(body);
+    } else {
+        let serialized = yaml_serde::to_string(&mapping)
+            .map_err(|_| crate::Error::Validate("序列化元数据失败。".into()))?;
+        let trimmed_yaml = serialized
+            .strip_prefix("---\n")
+            .unwrap_or(&serialized)
+            .trim_end_matches(['\r', '\n']);
+        let normalized_yaml = if eol == "\r\n" {
+            trimmed_yaml.replace('\n', "\r\n")
+        } else {
+            trimmed_yaml.to_owned()
+        };
+        out.push_str("---");
+        out.push_str(eol);
+        out.push_str(&normalized_yaml);
+        out.push_str(eol);
+        out.push_str("---");
+
+        if has_existing_fm {
+            out.push_str(&raw[after_close_start..]);
+        } else if raw.is_empty() {
+            out.push_str(eol);
+        } else if raw.starts_with("\r\n") || raw.starts_with('\n') {
+            out.push_str(eol);
+            out.push_str(raw);
+        } else {
+            out.push_str(eol);
+            out.push_str(eol);
+            out.push_str(raw);
+        }
+    }
+
+    if out == input {
+        return Err(crate::Error::Validate("元数据未发生变化。".into()));
+    }
+    Ok(out)
 }
 
 /// 从去掉扩展名的文件名提取基础显示名与可选编号。
@@ -375,5 +610,77 @@ status: done
 
         let ch_none = level("chinese", "none", "章");
         assert_eq!(format_node_display_label(&ch_none, 3, "雨夜"), "雨夜");
+    }
+
+    #[test]
+    fn edits_frontmatter_safely_preserving_bom_crlf_and_body() {
+        // 1. 无 frontmatter 文档新增字段
+        let plain = "# 第一章\n\n正文内容。";
+        let added = apply_frontmatter_edits(
+            plain,
+            &[
+                ("title".into(), FrontmatterValue::String("初入雨城".into())),
+                (
+                    "characters".into(),
+                    FrontmatterValue::Strings(vec!["[[林晚]]".into(), "[[周伯]]".into()]),
+                ),
+                ("word_goal".into(), FrontmatterValue::Int(3000)),
+                ("pinned".into(), FrontmatterValue::Bool(true)),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert!(added.starts_with("---\n"));
+        assert!(added.ends_with("\n---\n\n# 第一章\n\n正文内容。"));
+        let summary = extract_frontmatter_summary(&added);
+        assert_eq!(summary.title.as_deref(), Some("初入雨城"));
+
+        // 2. 已有 frontmatter 更新/新增/删除，保留 BOM 与 CRLF
+        let existing = "\u{feff}---\r\ntitle: 旧题\r\nstatus: draft\r\n---\r\n\r\n# 章节\r\n";
+        let updated = apply_frontmatter_edits(
+            existing,
+            &[
+                ("status".into(), FrontmatterValue::String("revising".into())),
+                ("pov".into(), FrontmatterValue::String("[[林晚]]".into())),
+            ],
+            &["title".into()],
+        )
+        .unwrap();
+        assert!(updated.starts_with("\u{feff}---\r\n"));
+        assert!(updated.contains("status: revising\r\n"));
+        assert!(
+            updated.contains("pov: '[[林晚]]'\r\n")
+                || updated.contains("pov: \"[[林晚]]\"\r\n")
+                || updated.contains("pov:")
+        );
+        assert!(!updated.contains("title:"));
+        assert!(updated.ends_with("\r\n---\r\n\r\n# 章节\r\n"));
+
+        // 3. 删除所有字段后干净移除 frontmatter 块
+        let removed_all = apply_frontmatter_edits(
+            "\u{feff}---\r\ntitle: 仅此一条\r\n---\r\n\r\n正文保留\r\n",
+            &[],
+            &["title".into()],
+        )
+        .unwrap();
+        assert_eq!(removed_all, "\u{feff}正文保留\r\n");
+
+        // 4. 未闭合或损坏 frontmatter 拒绝编辑
+        assert!(
+            apply_frontmatter_edits(
+                "---\ntitle: [broken\n---\n正文",
+                &[("status".into(), FrontmatterValue::String("done".into()))],
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            apply_frontmatter_edits(
+                "---\ntitle: 未闭合\n正文",
+                &[("status".into(), FrontmatterValue::String("done".into()))],
+                &[]
+            )
+            .is_err()
+        );
     }
 }
