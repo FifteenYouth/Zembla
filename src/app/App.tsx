@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
+import { usePreferences } from "../features/settings/store";
+import { useBackupTimer, useBackup } from "../features/settings/backup";
+import { useReadingPosition, rememberPosition } from "../features/settings/position";
+import { WelcomeSettings } from "../features/settings/settings-dialog";
 import { TitleBar } from "./TitleBar";
 import { StatusBar } from "./StatusBar";
 import { Welcome } from "../features/welcome/Welcome";
@@ -56,8 +60,17 @@ const fsRenamedPayloadSchema = z.object({
   to: z.string(),
 });
 
-export function App() {
-  const [work, setWork] = useState<WorkInfo | null>(null);
+export function App({
+  initialWork = null,
+  startupFailed = false,
+}: { initialWork?: WorkInfo | null; startupFailed?: boolean } = {}) {
+  const [work, setWork] = useState<WorkInfo | null>(initialWork);
+  useBackupTimer(work);
+  const backupError = useBackup((s) => s.error);
+  const indent = usePreferences((s) => s.prefs.indent);
+  useEffect(() => {
+    useEditorStore.setState({ paragraphIndent: indent });
+  }, [indent]);
   const workRef = useRef(work);
   useEffect(() => {
     workRef.current = work;
@@ -83,7 +96,9 @@ export function App() {
     if (!entryFolder || selectedEntryDirectory) return selectedEntryDirectory;
     const parents = new Set(entryFolder.files.map((path) => path.slice(0, path.lastIndexOf("/"))));
     if (parents.has(entryFolder.directory)) return null;
-    return entryFolder.directories.find((dir) => parents.has(dir)) ?? entryFolder.directories[0] ?? null;
+    return (
+      entryFolder.directories.find((dir) => parents.has(dir)) ?? entryFolder.directories[0] ?? null
+    );
   }, [entryFolder, selectedEntryDirectory]);
   const [draftNotice, setDraftNotice] = useState("");
   const {
@@ -94,6 +109,10 @@ export function App() {
     followRenamedFile,
     resetFolder,
   } = useWorkspaceFolder();
+  useEffect(() => {
+    usePreferences.setState({ work, outline: selectedFolder === "outline" });
+  }, [work, selectedFolder]);
+  useReadingPosition(work?.id, work?.path, selectFolder, setDraftNotice);
   const agentPanel = agentView?.area === selectedFolder ? agentView.panel : "closed";
   const assistantTrigger = useRef<HTMLButtonElement>(null);
   const agentVisible = agentPanel !== "closed";
@@ -233,6 +252,12 @@ export function App() {
     try {
       void listen("app:close-requested", () => {
         if (entryCloseRequest.current) entryCloseRequest.current();
+        else if (document.querySelector("dialog[open][data-pending-settings]")) return;
+        else if (document.querySelector("dialog[open][data-settings]")) {
+          const settings = document.querySelector<HTMLDialogElement>("dialog[open][data-settings]");
+          (settings?.querySelector<HTMLDialogElement>("dialog[open]") ?? settings)?.close();
+        } else if (usePreferences.getState().prefs.remember)
+          void rememberPosition().then(handleCloseRequested);
         else void handleCloseRequested();
       })
         .then((fn) => {
@@ -258,6 +283,7 @@ export function App() {
     if (closing || !beginFileAction()) return;
     setClosing(true);
     try {
+      await rememberPosition();
       const saved = await flushBeforeSwitchOrClose();
       if (!saved || useEditorStore.getState().dirty) return;
       try {
@@ -382,7 +408,8 @@ export function App() {
   }
 
   async function showMaterialShelf(shelf: string | null) {
-    if (selectedFolder === "material" || await onSelectFolder("material")) setMaterialShelf(shelf);
+    if (selectedFolder === "material" || (await onSelectFolder("material")))
+      setMaterialShelf(shelf);
   }
 
   async function jumpToSkill(skillId?: string) {
@@ -421,8 +448,9 @@ export function App() {
   }
 
   async function onCreateFolder(folder: WorkFolderId, title: string, parent: string | null) {
-    const available = folder === selectedFolder && canEditFiles ||
-      folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material");
+    const available =
+      (folder === selectedFolder && canEditFiles) ||
+      (folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material"));
     if (!available || !beginFileAction()) {
       throw new Error(tf.createFolderFailed);
     }
@@ -435,8 +463,9 @@ export function App() {
   }
 
   async function onTrash(folder: WorkFolderId, path: string, confirmed: WorkFileEntry[]) {
-    const available = folder === selectedFolder && canEditFiles ||
-      folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material");
+    const available =
+      (folder === selectedFolder && canEditFiles) ||
+      (folder === "entry" && (selectedFolder === "entry" || selectedFolder === "material"));
     if (!available || !beginFileAction()) {
       throw new Error(tf.trashFailed);
     }
@@ -675,6 +704,15 @@ export function App() {
               </div>
             </div>
 
+            {backupError && (
+              <button
+                role="alert"
+                className="bg-panel px-4 py-2 text-xs text-danger"
+                onClick={() => useBackup.setState({ error: "" })}
+              >
+                {backupError} · {zhCN.settings.closeBackup}
+              </button>
+            )}
             {draftNotice && (
               <p
                 role="status"
@@ -781,7 +819,13 @@ export function App() {
           />
         </div>
       ) : (
-        <main className="min-h-0 flex-1 overflow-auto">
+        <main className="relative min-h-0 flex-1 overflow-auto">
+          <WelcomeSettings />
+          {startupFailed && (
+            <p role="alert" className="p-3 text-danger">
+              {zhCN.settings.startupError}
+            </p>
+          )}
           <Welcome work={work} onWorkChange={setWork} />
         </main>
       )}

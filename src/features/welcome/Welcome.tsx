@@ -1,3 +1,4 @@
+import { usePreferences } from "../settings/store";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { BookOpen, FolderOpen, Plus, Trash2 } from "lucide-react";
@@ -143,6 +144,7 @@ export function Welcome({
       const path = await open({
         directory: true,
         multiple: false,
+        ...(kind==="create" && usePreferences.getState().prefs.parent_dir ? {defaultPath: usePreferences.getState().prefs.parent_dir}:{}),
         title: kind === "open" ? t.folderChoose : t.parentChoose,
       });
       if (typeof path !== "string") return;

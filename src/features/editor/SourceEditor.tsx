@@ -5,6 +5,7 @@ import { syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
+import {registerCursor,resumeOffset} from "../settings/position";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   frontmatterExtension,
@@ -20,6 +21,16 @@ import {
 } from "./store";
 
 const t = zhCN.editor;
+
+function restoreCursor(view: EditorView) {
+  const offset = resumeOffset(true);
+  if (offset === null) return;
+  const anchor = Math.min(view.state.doc.length, offset);
+  view.dispatch({
+    selection: { anchor },
+    effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+  });
+}
 
 const editorTheme = EditorView.theme({
   "&": {
@@ -136,6 +147,8 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
       parent: container,
     });
     viewRef.current = view;
+    registerCursor(()=>view.state.selection.main.head);
+    restoreCursor(view);
     lastLoadedSeqRef.current = loadSeq;
     const openSearch = (withReplace: boolean) => {
       openSearchPanel(view);
@@ -199,6 +212,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
       registerEditorLineRevealer(null);
       registerSourceSearchOpener(null);
       view.destroy();
+      registerCursor(null);
       viewRef.current = null;
     };
     // 仅在组件挂载时创建 CodeMirror 实例，避免随每次击键重建。
@@ -210,6 +224,7 @@ export function SourceEditor({ hasPropertiesHeader = false }: SourceEditorProps)
     if (!view || loadSeq === 0 || lastLoadedSeqRef.current === loadSeq) return;
     lastLoadedSeqRef.current = loadSeq;
     view.setState(createState(initialContent ?? "", isReadOnly, hasPropertiesHeader));
+    restoreCursor(view);
     const pendingLine = consumePendingRevealLine();
     if (pendingLine !== null) {
       const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(pendingLine)));

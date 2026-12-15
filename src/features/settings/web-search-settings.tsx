@@ -1,8 +1,10 @@
+import { ConfirmButton } from "./confirm-button";
 import { CheckCircle2, Globe, KeyRound, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   agentWebSearch,
+  clearSearchKey,
   getWebSearchSettings,
   saveWebSearchKey,
   saveWebSearchSettings,
@@ -32,6 +34,7 @@ const defaultWebSettings: AgentWebSearchSettings = {
 export function WebSearchSettings({ groupId }: { groupId: string }) {
   const [status, setStatus] = useState<AgentWebSearchSettingsStatus | null>(null);
   const [draft, setDraft] = useState<AgentWebSearchSettings>(defaultWebSettings);
+  const [attempt, retry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState<"save" | "key" | "test" | null>(null);
   const [notice, setNotice] = useState("");
@@ -57,36 +60,29 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
     return () => {
       active = false;
     };
-  }, []);
-
-  useEffect(() => {
-    const field = keyInput.current;
-    const dialog = field?.closest("dialog");
-    function clearField() {
-      if (field) field.value = "";
-    }
-    dialog?.addEventListener("close", clearField);
-    return () => {
-      clearField();
-      dialog?.removeEventListener("close", clearField);
-    };
-  }, []);
+  }, [attempt]);
 
   const changed =
-    !status ||
-    draft.enabled !== status.settings.enabled ||
-    draft.provider !== status.settings.provider ||
-    draft.endpoint.trim() !== status.settings.endpoint ||
-    draft.max_results !== status.settings.max_results ||
-    draft.timeout_seconds !== status.settings.timeout_seconds;
+    !!status &&
+    (draft.enabled !== status.settings.enabled ||
+      draft.provider !== status.settings.provider ||
+      draft.endpoint.trim() !== status.settings.endpoint ||
+      draft.max_results !== status.settings.max_results ||
+      draft.timeout_seconds !== status.settings.timeout_seconds);
 
+  const [savedTarget, setSavedTarget] = useState("");
+  const target = draft.provider + ":" + draft.endpoint.trim();
   const needsKey = draft.provider !== "duck_duck_go";
   const sameKeyTarget =
     status?.settings.provider === draft.provider &&
     (draft.provider !== "custom" || status.settings.endpoint === draft.endpoint.trim());
-  const hasKey = sameKeyTarget ? Boolean(status?.has_key) : false;
+  const hasKey = savedTarget === target || (sameKeyTarget && Boolean(status?.has_key));
 
-  async function runAction(kind: NonNullable<typeof working>, fallback: string, fn: () => Promise<void>) {
+  async function runAction(
+    kind: NonNullable<typeof working>,
+    fallback: string,
+    fn: () => Promise<void>,
+  ) {
     if (working) return;
     setWorking(kind);
     setError("");
@@ -102,11 +98,12 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
 
   function handleSaveKey() {
     const field = keyInput.current;
-    if (!field || !field.reportValidity()) return;
+    if (working || !field || !field.reportValidity()) return;
     const value = field.value;
     field.value = "";
     void runAction("key", t.credentialFailed, async () => {
       await saveWebSearchKey(draft.provider, draft.endpoint.trim(), value);
+      setSavedTarget(target);
       const refreshed = await getWebSearchSettings();
       setStatus(refreshed);
       setNotice(t.credentialSaved);
@@ -144,8 +141,31 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
     );
   }
 
+  if (!status)
+    return (
+      <div className="space-y-3">
+        <p role="alert" className="text-danger">
+          {error}
+        </p>
+        <button
+          className={button}
+          onClick={() => {
+            setLoading(true);
+            setError("");
+            retry((n) => n + 1);
+          }}
+        >
+          {zhCN.workFolders.retry}
+        </button>
+      </div>
+    );
   return (
-    <div id={`${groupId}-web-search`} className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-unsaved={changed}
+      data-settings-busy={!!working}
+      id={`${groupId}-web-search`}
+      className="flex min-h-0 flex-1 flex-col"
+    >
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-1 pt-2 pb-4">
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line bg-bg-subtle/60 px-3.5 py-3">
           <input
@@ -178,6 +198,7 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
                 setTestOutput(null);
                 setDraft({
                   ...draft,
+                  endpoint: "",
                   provider: event.currentTarget.value as AgentWebSearchProvider,
                 });
               }}
@@ -238,7 +259,12 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
               disabled={!!working}
               value={draft.endpoint}
               placeholder={t.webSearchEndpointPlaceholder}
-              onChange={(event) => setDraft({ ...draft, endpoint: event.currentTarget.value })}
+              onChange={(event) => {
+                if (keyInput.current) keyInput.current.value = "";
+                setNotice("");
+                setTestOutput(null);
+                setDraft({ ...draft, endpoint: event.currentTarget.value });
+              }}
             />
           </label>
         )}
@@ -278,6 +304,24 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
                 >
                   {working === "key" ? t.saving : t.saveKey}
                 </button>
+                {hasKey && (
+                  <ConfirmButton
+                    className={button}
+                    disabled={!!working}
+                    title={t.clearKey}
+                    prompt={t.keyConfirm}
+                    onConfirm={() => {
+                      if (keyInput.current) keyInput.current.value = "";
+                      void runAction("key", t.credentialFailed, async () => {
+                        await clearSearchKey(draft.provider, draft.endpoint.trim());
+                        setSavedTarget("");
+                        setStatus(await getWebSearchSettings());
+                        setNotice(t.cleared);
+                        setTestOutput(null);
+                      });
+                    }}
+                  />
+                )}
               </div>
               <p
                 aria-label={t.webSearchKeyStatus}
@@ -334,7 +378,20 @@ export function WebSearchSettings({ groupId }: { groupId: string }) {
             {error}
           </p>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className={button}
+            disabled={!!working}
+            onClick={() => {
+              if (keyInput.current) keyInput.current.value = "";
+              setDraft(defaultWebSettings);
+              setTestOutput(null);
+              setNotice("");
+              setError("");
+            }}
+          >
+            {t.reset}
+          </button>
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink-soft">
             {changed ? t.unsaved : t.webSearchTestIdle}
           </span>

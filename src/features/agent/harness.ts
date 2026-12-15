@@ -618,6 +618,7 @@ export async function runHarness({
   history,
   activePath,
   skillTree,
+  allowShell = false,
   contextWindowTokens,
   autoCompactThreshold,
   isCurrent,
@@ -644,6 +645,7 @@ export async function runHarness({
   preferences: AgentSession["preferences"];
   history: ChatMessage[];
   activePath: string | null;
+  allowShell?: boolean;
   skillTree?: SkillTree | null | undefined;
   contextWindowTokens?: number | null;
   autoCompactThreshold?: number | null;
@@ -670,10 +672,12 @@ export async function runHarness({
     preferences.endpoint === "https://api.deepseek.com/chat/completions" &&
     preferences.effort !== "default";
   const manuscript = area === "manuscript";
-  const availableTools = toolsForArea(area);
+  const availableTools = toolsForArea(area).filter(
+    (tool) => allowShell || tool.function.name !== "run_command",
+  );
   const toolSchemaBytes = encoder.encode(JSON.stringify(availableTools)).length;
   const shellInfo =
-    area !== "preference" && typeof agentGetShellInfo === "function"
+    allowShell && area !== "preference" && typeof agentGetShellInfo === "function"
       ? await agentGetShellInfo().catch(() => null)
       : null;
   if (!active()) return null;

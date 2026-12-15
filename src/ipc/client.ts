@@ -1,4 +1,5 @@
 /** IPC 薄封装：统一把后端错误转换为有类型的异常，并用 zod 校验外部命令返回。 */
+import type {ProviderAction} from "./bindings";
 import { Channel } from "@tauri-apps/api/core";
 import { z } from "zod";
 import {
@@ -119,6 +120,8 @@ export const defaultAgentAdvanced = {
   auto_compact_threshold: null,
 };
 const agentSettingsSchema = z.object({
+  disabled: z.boolean().optional(),
+  preferred: z.boolean().optional(),
   id: z.string(),
   name: z.string(),
   provider: z.enum(["deep_seek", "open_ai", "compatible"]),
@@ -526,6 +529,8 @@ export const saveAgentSettings = async (settings: AgentSettings) =>
     await call(() =>
       commands.agentSaveSettings({
         ...settings,
+        disabled: settings.disabled ?? false,
+        preferred: settings.preferred ?? false,
         advanced: {
           ...settings.advanced,
           context_window_tokens: settings.advanced.context_window_tokens ?? null,
@@ -1089,3 +1094,55 @@ export type {
   TreeNodeStatus,
   WorkLevelInput,
 };
+
+const desktopSchema = z.object({
+  reopen: z.boolean(),
+  remember: z.boolean(),
+  parent_dir: z.string(),
+  font: z.enum(["serif", "sans", "kai", "wenkai"]),
+  font_size: z.int().min(14).max(22),
+  line_height: z.int().min(130).max(260),
+  paragraph_gap: z.int().min(0).max(30),
+  width: z.int().min(40).max(100),
+  indent: z.boolean(),
+  source: z.boolean(),
+  focus: z.boolean(),
+  typewriter: z.boolean(),
+  save_delay: z.int().min(500).max(10000),
+  snapshot_minutes: z.int().min(1).max(60),
+  backup_dir: z.string(),
+  backup_minutes: z.int().min(0).max(360),
+  shell: z.boolean(),
+});
+export type DesktopPreferences = z.infer<typeof desktopSchema>;
+export const getDesktopPreferences = async () =>
+  desktopSchema.parse(await call(() => commands.settingsGetPreferences()));
+export const saveDesktopPreferences = (value: DesktopPreferences) =>
+  call(() => commands.settingsSavePreferences(desktopSchema.parse(value)));
+const positionSchema = z.object({
+  file: z.string().min(1),
+  outline: z.boolean(),
+  source: z.boolean(),
+  offset: z.int().nonnegative(),
+});
+export type ReadingPosition = z.infer<typeof positionSchema>;
+export const workPosition = async (id: string, root: string, position: ReadingPosition | null) =>
+  positionSchema.nullable().parse(await call(() => commands.settingsPosition(id, root, position)));
+export const backupWork = async (id: string, dir: string) =>
+  z.string().parse(await call(() => commands.workBackup(id, dir)));
+export const snapshotUsage = async (id: string) =>
+  z.tuple([z.int(), z.string().regex(/^\d+$/)]).parse(await call(() => commands.snapshotUsage(id)));
+export const restoreSnapshot = (
+  workId: string,
+  outline: boolean,
+  file: string,
+  snapshotId: string,
+  hash: string,
+) => call(() => commands.snapshotRestore(workId, outline, file, snapshotId, hash));
+export type { ProviderAction } from "./bindings";
+export const manageProvider = (id: string, endpoint: string, action: ProviderAction) =>
+  call(() => commands.agentManageProvider(id, endpoint, action));
+export const clearAgentKey = (id: string, provider: AgentSettings["provider"], base: string) =>
+  call(() => commands.agentClearKey(id, provider, base));
+export const clearSearchKey = (provider: AgentWebSearchProvider, endpoint: string) =>
+  call(() => commands.agentClearWebSearchKey(provider, endpoint));

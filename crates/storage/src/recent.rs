@@ -59,6 +59,52 @@ impl SettingsStore {
         write_settings(&self.path, &settings)
     }
 
+    pub fn desktop<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        match read_settings(&self.path)?.remove("desktop") {
+            Some(value) => Ok(serde_json::from_value(value)?),
+            None => Ok(T::default()),
+        }
+    }
+
+    pub fn set_desktop(&self, value: &impl Serialize) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let next = serde_json::to_value(value)?;
+        let desktop = settings
+            .entry("desktop")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let object = desktop
+            .as_object_mut()
+            .ok_or_else(|| Error::InvalidPath("偏好设置格式无效".into()))?;
+        object.extend(serde_json::from_value::<Map<String, Value>>(next)?);
+        write_settings(&self.path, &settings)
+    }
+
+    pub fn save_position(&self, id: &str, path: &str, position: Value) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let mut recent = parse_recent(&settings)?;
+        if let Some(work) = recent
+            .iter_mut()
+            .find(|item| item.id == id && item.path == path)
+        {
+            work.extra.insert("position".into(), position);
+            settings.insert("recentWorks".into(), serde_json::to_value(recent)?);
+            write_settings(&self.path, &settings)?;
+        }
+        Ok(())
+    }
+
     pub fn theme(&self) -> Result<Option<String>> {
         let _guard = self
             .guard
@@ -176,6 +222,33 @@ fn parse_recent(settings: &Map<String, Value>) -> Result<Vec<RecentWork>> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn preferences_and_cursor_preserve_other_settings_and_same_id_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        settings.set_theme("ember").unwrap();
+        settings.record_opened(entry(1)).unwrap();
+        let mut copy = entry(1);
+        copy.path = "/other".into();
+        settings.record_opened(copy).unwrap();
+        settings
+            .set_desktop(&json!({"font_size":17,"extra":true}))
+            .unwrap();
+        settings.set_desktop(&json!({"font_size":22})).unwrap();
+        assert_eq!(
+            settings.desktop::<Value>().unwrap(),
+            json!({"font_size":22,"extra":true})
+        );
+        let pos = json!({"file":"正文/一.md","offset":17});
+        let original = entry(1);
+        settings
+            .save_position(&original.id, &original.path, pos.clone())
+            .unwrap();
+        let works = settings.recent_works().unwrap();
+        assert_eq!(works[1].extra["position"], pos);
+        assert!(!works[0].extra.contains_key("position"));
+        assert_eq!(settings.theme().unwrap().as_deref(), Some("ember"));
+    }
     fn entry(i: usize) -> RecentWork {
         RecentWork {
             id: format!("{i}"),

@@ -1,0 +1,330 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { useState, type ReactNode } from "react";
+import { FolderOpen, RotateCcw } from "lucide-react";
+import { zhCN } from "../../i18n/zh-CN";
+import { defaults, fonts, usePreferences } from "./store";
+import type { DesktopPreferences } from "../../ipc/client";
+import { openSettingsDialogEvent, actionClass } from "./settings-controls";
+import { BackupActions } from "./backup-actions";
+
+const t = zhCN.settings;
+
+const control = "rounded-md border border-line bg-bg px-2 py-1.5 text-[13px] text-ink";
+export function Row({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-line/70 py-3 last:border-0">
+      <div className="min-w-36 flex-1">
+        <p className="text-[13px] font-medium">{title}</p>
+        {hint && <p className="mt-1 text-xs leading-5 break-all text-ink-soft">{hint}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function Toggle({
+  field,
+  title,
+  hint,
+}: {
+  field: "reopen" | "remember" | "source" | "indent" | "focus" | "typewriter" | "shell";
+  title: string;
+  hint?: string;
+}) {
+  const { prefs, update } = usePreferences();
+  return (
+    <Row title={title} {...(hint ? { hint } : {})}>
+      <button
+        type="button"
+        role="switch"
+        aria-label={title}
+        aria-checked={prefs[field]}
+        onClick={() => void update({ [field]: !prefs[field] })}
+        className="h-5 w-9 rounded-full bg-ink-faint/50 p-0.5 aria-checked:bg-accent"
+      >
+        <span
+          className={
+            "block size-4 rounded-full bg-white shadow-sm transition-transform " +
+            (prefs[field] ? "translate-x-4" : "")
+          }
+        />
+      </button>
+    </Row>
+  );
+}
+function Range({
+  field,
+  title,
+  min,
+  max,
+  step = 1,
+  unit,
+  scale = 1,
+}: {
+  field:
+    "font_size" | "line_height" | "paragraph_gap" | "width" | "snapshot_minutes" | "save_delay";
+  title: string;
+  min: number;
+  max: number;
+  step?: number;
+  unit: string;
+  scale?: number;
+}) {
+  const { prefs, update } = usePreferences();
+  return (
+    <Row title={title}>
+      <div className="flex items-center gap-2">
+        <input
+          type="range"
+          aria-label={title}
+          className="w-40 accent-accent"
+          min={min}
+          max={max}
+          step={step}
+          value={prefs[field]}
+          onChange={(e) => void update({ [field]: e.currentTarget.valueAsNumber })}
+        />
+        <output className="w-16 text-right text-xs text-ink-soft tabular-nums">
+          {prefs[field] / scale} {unit}
+        </output>
+      </div>
+    </Row>
+  );
+}
+function Directory({ backup = false }: { backup?: boolean }) {
+  const { prefs, update } = usePreferences();
+  const [error, setError] = useState("");
+  const key = backup ? "backup_dir" : "parent_dir";
+  const title = backup ? t.destination : t.parentDir;
+  async function choose() {
+    try {
+      setError("");
+      const path = await open({
+        directory: true,
+        multiple: false,
+        title,
+        ...(prefs[key] ? { defaultPath: prefs[key] } : {}),
+      });
+      if (typeof path === "string") await update({ [key]: path });
+    } catch {
+      setError(t.failed);
+    }
+  }
+  return (
+    <Row title={title} hint={error || prefs[key] || (backup ? t.noBackupDir : t.noDir)}>
+      <div className="flex gap-2">
+        {prefs[key] && (
+          <button
+            className={actionClass}
+            onClick={() =>
+              void update(backup ? { backup_dir: "", backup_minutes: 0 } : { parent_dir: "" })
+            }
+          >
+            {t.clearDir}
+          </button>
+        )}
+        <button className={actionClass} onClick={() => void choose()}>
+          <FolderOpen size={14} />
+          {t.chooseDir}
+        </button>
+      </div>
+    </Row>
+  );
+}
+const keys = {
+  general: ["reopen", "remember", "parent_dir"],
+  editor: [
+    "font",
+    "font_size",
+    "line_height",
+    "paragraph_gap",
+    "width",
+    "indent",
+    "source",
+    "focus",
+    "typewriter",
+  ],
+  protection: ["save_delay", "snapshot_minutes", "backup_dir", "backup_minutes"],
+  privacy: ["shell"],
+} as const satisfies Record<string, readonly (keyof DesktopPreferences)[]>;
+type Page = keyof typeof keys;
+function PreferencePage({ page, children }: { page: Page; children: ReactNode }) {
+  const { prefs, update, error, saving, loadFailed, initialize } = usePreferences();
+  const reset = () => update(Object.fromEntries(keys[page].map((key) => [key, defaults[key]])));
+  return (
+    <>
+      <fieldset
+        disabled={loadFailed}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-4"
+      >
+        {children}
+      </fieldset>
+      <div className="mt-2 flex shrink-0 items-center justify-between gap-3 border-t border-line pt-3">
+        <span role="status" className={"text-xs " + (error ? "text-danger" : "text-ink-soft")}>
+          {error || (saving ? t.saving : t.instant)}
+        </span>
+        {loadFailed ? (
+          <button className={actionClass} onClick={() => void initialize()}>
+            {zhCN.workFolders.retry}
+          </button>
+        ) : (
+          <button
+            className={actionClass}
+            title={t.resetHint}
+            disabled={saving || keys[page].every((key) => prefs[key] === defaults[key])}
+            onClick={() => void reset()}
+          >
+            <RotateCcw size={13} />
+            {t.reset}
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+export function GeneralPage() {
+  return (
+    <PreferencePage page="general">
+      <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
+      <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
+      <Directory />
+    </PreferencePage>
+  );
+}
+export function EditorPage() {
+  const { prefs: p, update } = usePreferences();
+  return (
+    <PreferencePage page="editor">
+      <div className="sticky top-0 z-10 rounded-lg border border-line bg-panel px-5 py-3 shadow-sm">
+        <p className="mb-1 text-xs text-accent">{t.preview}</p>
+        <div
+          className="mx-auto max-h-32 overflow-auto"
+          style={{
+            fontFamily: fonts[p.font],
+            fontSize: p.font_size,
+            lineHeight: p.line_height / 100,
+            textIndent: p.indent ? "2em" : 0,
+            maxWidth: p.width + "ch",
+          }}
+        >
+          <p style={{ marginBottom: p.paragraph_gap / 10 + "em" }}>{t.paletteSample}</p>
+          <p>{t.previewText}</p>
+        </div>
+      </div>
+      <Row title={t.font} hint={t.fontHint}>
+        <select
+          aria-label={t.font}
+          className={control}
+          value={p.font}
+          onChange={(e) =>
+            void update({ font: e.currentTarget.value as DesktopPreferences["font"] })
+          }
+        >
+          {Object.entries(t.fonts).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Range field="font_size" title={t.size} min={14} max={22} unit="px" />
+      <Range
+        field="line_height"
+        title={t.lineHeight}
+        min={130}
+        max={260}
+        step={5}
+        scale={100}
+        unit=""
+      />
+      <Range field="paragraph_gap" title={t.gap} min={0} max={30} scale={10} unit="em" />
+      <Range field="width" title={t.width} min={40} max={100} step={2} unit="ch" />
+      <Toggle field="indent" title={t.indent} />
+      <Toggle field="source" title={t.source} hint={t.sourceHint} />
+      <Toggle field="focus" title={t.focus} />
+      <Toggle field="typewriter" title={t.typewriter} hint={t.typeHint} />
+    </PreferencePage>
+  );
+}
+export function ProtectionPage() {
+  const { prefs, update, work } = usePreferences();
+  return (
+    <PreferencePage page="protection">
+      <Range
+        field="save_delay"
+        title={t.autosave}
+        min={500}
+        max={10000}
+        step={500}
+        scale={1000}
+        unit={t.seconds}
+      />
+      <Range
+        field="snapshot_minutes"
+        title={t.snapshotInterval}
+        min={1}
+        max={60}
+        unit={t.minutes}
+      />
+      <h4 className="mt-5 font-serif text-base font-semibold">{t.local}</h4>
+      {work ? (
+        <BackupActions key={work.path} work={work} />
+      ) : (
+        <p className="my-3 text-xs text-ink-soft">{t.openFirst}</p>
+      )}
+      <h4 className="mt-5 font-serif text-base font-semibold">{t.external}</h4>
+      <p className="mt-1 text-xs leading-5 text-ink-soft">{t.backupDetails}</p>
+      <Directory backup />
+      <Row title={t.backupInterval}>
+        <select
+          aria-label={t.backupInterval}
+          className={control}
+          disabled={!prefs.backup_dir}
+          value={prefs.backup_minutes}
+          onChange={(e) => void update({ backup_minutes: Number(e.currentTarget.value) })}
+        >
+          {[0, 15, 30, 60, 180, 360].map((n) => (
+            <option key={n} value={n}>
+              {n ? n + " " + t.minutes : t.off}
+            </option>
+          ))}
+        </select>
+      </Row>
+    </PreferencePage>
+  );
+}
+export function PrivacyPage() {
+  return (
+    <PreferencePage page="privacy">
+      <Toggle field="shell" title={t.shell} hint={t.shellHint} />
+      <Row title={t.webSearchHeading} hint={t.webScope}>
+        <button
+          className={actionClass}
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent(openSettingsDialogEvent, { detail: { section: "web_search" } }),
+            )
+          }
+        >
+          {t.goWeb}
+        </button>
+      </Row>
+      <Row title={t.boundary} hint={t.scope}>
+        {null}
+      </Row>
+      <Row title={t.permissions} hint={t.permissionHint}>
+        {null}
+      </Row>
+      <Row title={t.protect} hint={t.protectHint}>
+        {null}
+      </Row>
+    </PreferencePage>
+  );
+}

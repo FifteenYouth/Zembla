@@ -261,3 +261,11 @@ pub fn insert_work_snapshot(
         members: members_json.to_owned(),
     })
 }
+
+/// 统计实际去重后的压缩数据，不包含 SQLite 索引和日志。
+pub fn usage(db: &WorkDb) -> Result<(u32, String)> {
+    db.with_conn(|conn| Ok(conn.query_row(
+        "SELECT (SELECT count(*) FROM snapshots), CAST(COALESCE(SUM(length(bytes)),0) AS TEXT) FROM blobs",
+        [], |row| Ok((row.get(0)?,row.get(1)?)),
+    )?))
+}

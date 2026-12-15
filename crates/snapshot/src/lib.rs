@@ -119,6 +119,44 @@ pub fn create_snapshot_at(
     base_hash: Option<&str>,
     created_at_utc: &str,
 ) -> Result<Option<SnapshotRecord>> {
+    create_with_interval(
+        db,
+        file_id,
+        bytes,
+        source,
+        label,
+        base_hash,
+        (created_at_utc, AUTO_SNAPSHOT_INTERVAL_SECS),
+    )
+}
+
+pub fn create_auto_snapshot(
+    db: &WorkDb,
+    file_id: &str,
+    bytes: &[u8],
+    base: &str,
+    minutes: u32,
+) -> Result<Option<SnapshotRecord>> {
+    create_with_interval(
+        db,
+        file_id,
+        bytes,
+        SnapshotSource::Auto,
+        None,
+        Some(base),
+        (&current_utc()?, i64::from(minutes.clamp(1, 60)) * 60),
+    )
+}
+
+fn create_with_interval(
+    db: &WorkDb,
+    file_id: &str,
+    bytes: &[u8],
+    source: SnapshotSource,
+    label: Option<&str>,
+    base_hash: Option<&str>,
+    (created_at_utc, interval): (&str, i64),
+) -> Result<Option<SnapshotRecord>> {
     let content_hash = blake3::hash(bytes).to_hex().to_string();
     if let Some(prev) = latest_snapshot(db, file_id)? {
         // 连续两次保存内容相同：不产生新快照，也不产生新 blob。
@@ -130,7 +168,7 @@ pub fn create_snapshot_at(
                 parse_utc_epoch_secs(&prev.created_at),
                 parse_utc_epoch_secs(created_at_utc),
             )
-            && now_secs.saturating_sub(prev_secs) < AUTO_SNAPSHOT_INTERVAL_SECS
+            && now_secs.saturating_sub(prev_secs) < interval
         {
             return Ok(None);
         }
@@ -447,6 +485,28 @@ mod tests {
         assert_eq!(list_snapshots(&db, &file_id).unwrap().len(), 3);
         assert_eq!(count_blobs(&db).unwrap(), 2);
         assert_eq!(load_snapshot_bytes(&db, &third.id).unwrap(), bytes);
+    }
+
+    #[test]
+    fn shorter_interval_only_affects_automatic_snapshots() {
+        let (db, id) = setup_db_with_file();
+        let save = |bytes: &[u8], time: &str| {
+            create_with_interval(
+                &db,
+                &id,
+                bytes,
+                SnapshotSource::Auto,
+                None,
+                None,
+                (time, 60),
+            )
+            .unwrap()
+        };
+        assert!(save(b"1", "2026-11-18T10:00:00Z").is_some());
+        assert!(save(b"2", "2026-11-18T10:00:59Z").is_none());
+        assert!(save(b"2", "2026-11-18T10:01:00Z").is_some());
+        assert!(save(b"2", "2026-11-18T10:02:00Z").is_none());
+        assert_eq!(zembla_storage::snapshots::usage(&db).unwrap().0, 2);
     }
 
     #[test]

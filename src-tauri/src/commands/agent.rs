@@ -25,6 +25,10 @@ pub enum AgentProvider {
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct AgentSettings {
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub preferred: bool,
     #[serde(default = "legacy_id")]
     pub id: String,
     #[serde(default)]
@@ -64,6 +68,8 @@ impl Default for AgentAdvanced {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
+            disabled: false,
+            preferred: false,
             id: legacy_id(),
             name: "DeepSeek".into(),
             provider: AgentProvider::DeepSeek,
@@ -163,11 +169,11 @@ fn configured(
 ) -> Result<AgentSettings, AppError> {
     parse_providers(store.harness_config()?)?
         .into_iter()
-        .find(|provider| provider.id == id.unwrap_or(LEGACY_ID))
+        .find(|provider| !provider.disabled && provider.id == id.unwrap_or(LEGACY_ID))
         .ok_or_else(|| AppError::new(ErrorCode::NotFound, "此会话绑定的服务商已不可用。"))
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
     tauri::async_runtime::spawn_blocking(task)
@@ -247,15 +253,19 @@ pub async fn agent_save_settings(
         for model in &input.extra_models {
             input.config(model)?;
         }
-        let status = status(input)?;
+        let mut status = status(input)?;
         store.update_harness_config(|previous| {
             let mut providers = parse_providers(previous)?;
             if let Some(existing) = providers
                 .iter_mut()
                 .find(|profile| profile.id == status.settings.id)
             {
+                status.settings.disabled = existing.disabled;
+                status.settings.preferred = existing.preferred;
                 *existing = status.settings.clone();
             } else {
+                status.settings.disabled = false;
+                status.settings.preferred = false;
                 providers.push(status.settings.clone());
             }
             serde_json::to_value(providers)
@@ -830,7 +840,7 @@ pub struct AgentAnnotationItem {
 type WorkManager = zembla_storage::work_manager::WorkManager;
 type WorkSession = zembla_storage::work_session::WorkSession;
 
-fn active<'a>(
+pub(super) fn active<'a>(
     manager: &'a WorkManager,
     work_id: &str,
 ) -> Result<(&'a WorkSession, WorkRoot), AppError> {
@@ -849,7 +859,7 @@ fn path(value: String) -> Result<WorkPath, AppError> {
     WorkPath::new(value).map_err(|err| AppError::from(zembla_storage::Error::from(err)))
 }
 
-fn busy() -> AppError {
+pub(super) fn busy() -> AppError {
     AppError::new(ErrorCode::Internal, "作品状态暂时不可用，请稍后重试。")
 }
 
@@ -1105,6 +1115,11 @@ pub async fn agent_run_command(
     run_id: Option<String>,
 ) -> Result<AgentCommandOutcome, AppError> {
     let manager = services.manager.clone();
+    let store = services
+        .settings
+        .get()
+        .cloned()
+        .ok_or_else(|| AppError::new(ErrorCode::Auth, "请先在设置中确认命令行权限。"))?;
     let commands = services.agent_commands.clone();
     conversation_area(area)?;
     let cwd = cwd.map(path).transpose()?;
@@ -1120,6 +1135,12 @@ pub async fn agent_run_command(
             )
         };
 
+        if !store.desktop::<super::system::DesktopPreferences>()?.shell {
+            return Err(AppError::new(
+                ErrorCode::Auth,
+                "命令行已关闭。请先在设置的「隐私与权限」中开启。",
+            ));
+        }
         struct CommandGuard {
             map: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
             id: Option<String>,
@@ -2628,4 +2649,94 @@ mod provider_tests {
         assert_eq!(reloaded[1].name, "写作团队");
         assert_eq!(reloaded[0].model, "writing");
     }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAction {
+    Disable,
+    Enable,
+    Prefer,
+    Remove,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_manage_provider(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    profile_id: String,
+    expected_endpoint: String,
+    action: ProviderAction,
+) -> Result<(), AppError> {
+    let store = settings(&app, &services)?;
+    blocking(move || {
+        store.update_harness_config(|previous| {
+            let mut providers = parse_providers(previous)?;
+            let i = providers
+                .iter()
+                .position(|item| item.id == profile_id)
+                .ok_or_else(|| AppError::new(ErrorCode::NotFound, "找不到该服务商。"))?;
+            let item = &providers[i];
+            check_endpoint(&item.config(&item.model)?, &expected_endpoint)?;
+            match action {
+                ProviderAction::Disable => {
+                    providers[i].disabled = true;
+                    providers[i].preferred = false;
+                }
+                ProviderAction::Enable => providers[i].disabled = false,
+                ProviderAction::Prefer => {
+                    if item.disabled {
+                        return Err(AppError::new(ErrorCode::Parse, "请先启用此服务商。"));
+                    }
+                    for provider in &mut providers {
+                        provider.preferred = provider.id == profile_id;
+                    }
+                }
+                ProviderAction::Remove => {
+                    zembla_llm_proxy::clear_key(
+                        item.provider.into(),
+                        &item.base_url,
+                        credential_profile(&item.id)?,
+                    )?;
+                    providers.remove(i);
+                }
+            }
+            serde_json::to_value(providers)
+                .map_err(|_| AppError::new(ErrorCode::Internal, "无法保存模型设置。"))
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_clear_key(
+    profile_id: String,
+    provider: AgentProvider,
+    base_url: String,
+) -> Result<(), AppError> {
+    blocking(move || {
+        Ok(zembla_llm_proxy::clear_key(
+            provider.into(),
+            &base_url,
+            credential_profile(&profile_id)?,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_clear_web_search_key(
+    provider: AgentWebSearchProvider,
+    endpoint: String,
+) -> Result<(), AppError> {
+    blocking(move || {
+        Ok(zembla_llm_proxy::clear_search_key(
+            provider.into(),
+            &endpoint,
+        )?)
+    })
+    .await
 }

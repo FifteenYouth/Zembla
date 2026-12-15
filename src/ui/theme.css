@@ -416,7 +416,7 @@
   .zembla-prose .ProseMirror {
     outline: none;
     min-height: 280px;
-    font-family: var(--font-body-serif);
+    font-family: var(--editor-font,var(--font-body-serif));
     font-size: var(--editor-font-size, 17px);
     line-height: var(--editor-line-height, 1.9);
     color: var(--color-ink);
@@ -462,8 +462,11 @@
     margin: 1.4em 0 0.6em;
   }
 
+  [data-focus-paragraph="true"] .ProseMirror:focus-within:has([data-active-paragraph]) p:not([data-active-paragraph]) {
+    opacity: .52;
+  }
   .zembla-prose .ProseMirror p {
-    margin: 0 0 0.6em;
+    margin: 0 0 var(--editor-gap,0.6em);
   }
 
   /* 段首缩进仅作显示效果，不写入文件；只作用于正文直接段落，不缩进列表与引用 */

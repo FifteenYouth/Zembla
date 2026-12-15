@@ -22,12 +22,12 @@ d:\Codes\Zembla\
 │   │   ├── agent/               # Harness（37 项工具含共享指南助手委派、20 步循环、树状 Agent/Skill 装配、/指令、压缩与过程侧栏）
 │   │   ├── skills/              # Tutorial（指南）Skill 树工作区（Sidebar / Editor / BranchIcon / Store）
 │   │   ├── preference/          # Preference 作品概况与总纲编辑、助手与指南总览（另保留旧 Hierarchy 兼容模块）
-│   │   ├── settings/            # 设置弹窗（模型配置、联网考据开关/提供方与六套全局配色）
+│   │   ├── settings/            # 设置弹窗（通用、编辑器、保存与备份、模型配置、联网考据、隐私与权限、配色）
 │   │   ├── tree/                # 兼容旧层级的组件（ActivityRailView 被 FolderNavigation 复用）
 │   ├── ipc/                     # tauri-specta 生成绑定 bindings.ts（禁手改）与 client.ts
 │   ├── ui/theme.css             # 六套浅/深全局配色令牌与编辑器 CSS
 │   └── i18n/zh-CN.ts            # 统一简体中文文案词典
-├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 82 命令注册、WorkServices、CSP/Capabilities）
+├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 91 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Skill 元数据/解析、frontmatter、大纲、双链、字数，无 I/O）
 │   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / skills & materials 后端）
@@ -41,12 +41,12 @@ d:\Codes\Zembla\
 
 ---
 
-## 2. 分层架构、入口与 82 个 IPC 命令
+## 2. 分层架构、入口与 91 个 IPC 命令
 
 ```text
 React / Zustand ──► src/ipc/client.ts (Zod) ──► src/ipc/bindings.ts
                                                       │
-src-tauri/src/lib.rs (build_bindings: 82 命令) ◄──────┘
+src-tauri/src/lib.rs (build_bindings: 91 命令) ◄──────┘
         ├──► crates/llm-proxy          (无内部存储依赖)
         ├──► crates/snapshot ──┐
         └──► crates/storage ◄──┘──► crates/core (纯逻辑，零 I/O)
@@ -54,7 +54,7 @@ src-tauri/src/lib.rs (build_bindings: 82 命令) ◄──────┘
 
 - **双进程启动与关窗拦截**：[main.rs](src-tauri/src/main.rs) → [lib.rs](src-tauri/src/lib.rs) 设置 Windows `AppUserModelID` 与任务栏大小图标、注入 `WorkServices`（[state.rs](src-tauri/src/state.rs) 持有 `manager`、`settings`、`watcher`、`agent_changes`、`agent_commands`、`allow_close`），Debug 启动自动导出 [bindings.ts](src/ipc/bindings.ts)。关闭主窗口时若 `allow_close == false`，先拦截并发出 `app:close-requested`（[events.rs](src-tauri/src/events.rs)），等待前端保存未落盘正文（最多 5 秒）后再调 `app_confirm_close` 退出。
 - **权限隔离**：[main.json](src-tauri/capabilities/main.json) 不赋予前端 `tauri-plugin-fs` 权限；[tauri.conf.json](src-tauri/tauri.conf.json) 的 CSP 禁用前端直连外网。
-- **82 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L290)，分属 `system.rs`（3）、`agent.rs`（41）、`skills.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
+- **91 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L299)，分属 `system.rs`（9）、`agent.rs`（44）、`skills.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
 - **原生事件**（[events.rs](src-tauri/src/events.rs)）：活跃发出 `fs:changed`、`fs:renamed`、`app:close-requested`；`work:validated` 与 `index:progress` 为预留常量。
 
 ---
@@ -63,7 +63,7 @@ src-tauri/src/lib.rs (build_bindings: 82 命令) ◄──────┘
 
 - **欢迎页与作品会话**：[Welcome.tsx](src/features/welcome/Welcome.tsx) 经 [work.rs](src-tauri/src/commands/work.rs) 与 [work_access.rs](crates/storage/src/work_access.rs) 处理创建、打开、无损导入已有文件夹与整部作品移入 Windows 回收站。打开时由 [WorkSession](crates/storage/src/work_session.rs) 与 [WorkManager](crates/storage/src/work_manager.rs) 获取 `.zembla/lock` 排他锁、执行 SQL 迁移（[db.rs](crates/storage/src/db.rs)）、`recover_pending_ops()`（[op_log.rs](crates/storage/src/op_log.rs)）、`scan_work()`（[index.rs](crates/storage/src/index.rs)）并启动 [WorkWatcher](crates/storage/src/watcher.rs)。
 - **工作区、Before、Tutorial 与 Preference**：[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx) 复用 `ActivityRailView`（[ActivityRail.tsx](src/features/tree/ActivityRail.tsx)）渲染可折叠可调宽导航栏，提供 After/Vague/Before/Forge/Tutorial/Preference 六大入口（Before 下含设定分类与资料档案共 7 项 `WorkspaceArea`）。After/Vague 使用 [writing-file-tree.tsx](src/features/workspace/writing-file-tree.tsx) 与 [work_folders.rs](crates/storage/src/work_folders.rs)；Before 由 [entry-library.tsx](src/features/workspace/entry-library.tsx)、[entry-dialog.tsx](src/features/workspace/entry-dialog.tsx) 与 [material-shelf.tsx](src/features/workspace/material-shelf.tsx)、[material-library.tsx](src/features/workspace/material-library.tsx) 支撑；**Preference**（[PreferenceSidebar.tsx](src/features/preference/PreferenceSidebar.tsx)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)）展示与编辑全书元数据及根 Skill `指南/SKILL.md`（同步 `zembla.json` 书名）与只读 Agent/Skill 树总览；**Tutorial**（[SkillTreeSidebar.tsx](src/features/skills/SkillTreeSidebar.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills/store.ts](src/features/skills/store.ts)）管理五大分支及其任意深度子 Skill。切区由 [useWorkspaceFolder.ts](src/features/workspace/useWorkspaceFolder.ts) 保护未保存稿件；Forge 工作台主区仍为占位面板。
-- **双模编辑器与往返**：[EditorPane.tsx](src/features/editor/EditorPane.tsx) 挂载 [EditEditor.tsx](src/features/editor/EditEditor.tsx)（Milkdown）或 [SourceEditor.tsx](src/features/editor/SourceEditor.tsx)（CodeMirror 6）以及可折叠批注栏 [AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)。[editor/store.ts](src/features/editor/store.ts) 维护 1.5s 自动保存、300ms 字数统计防抖（前后端共享口径：[wordcount.ts](src/features/editor/wordcount.ts) / [wordcount.rs](crates/core/src/wordcount.rs)）、IME 保护、并发保存合并、行号滚动定位与实时选区上下文；[markdown.ts](src/features/editor/markdown.ts)、[markdown-source.ts](src/features/editor/markdown-source.ts)、[frontmatter.ts](src/features/editor/frontmatter.ts) 与 [outline.ts](src/features/outline/outline.ts) 保障往返字节无损。
+- **双模编辑器与往返**：[EditorPane.tsx](src/features/editor/EditorPane.tsx) 挂载 [EditEditor.tsx](src/features/editor/EditEditor.tsx)（Milkdown）或 [SourceEditor.tsx](src/features/editor/SourceEditor.tsx)（CodeMirror 6）以及可折叠批注栏 [AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)。[editor/store.ts](src/features/editor/store.ts) 维护 默认 1.5s 自动保存、300ms 字数统计防抖（前后端共享口径：[wordcount.ts](src/features/editor/wordcount.ts) / [wordcount.rs](crates/core/src/wordcount.rs)）、IME 保护、并发保存合并、行号滚动定位与实时选区上下文；[markdown.ts](src/features/editor/markdown.ts)、[markdown-source.ts](src/features/editor/markdown-source.ts)、[frontmatter.ts](src/features/editor/frontmatter.ts) 与 [outline.ts](src/features/outline/outline.ts) 保障往返字节无损。
 - **安全写盘、数据库与快照**：[WorkRoot](crates/storage/src/work_fs.rs) 与 [atomic_write](crates/storage/src/atomic.rs)（同目录临时文件 + `MoveFileExW` 重试）负责所有写盘，[encoding.rs](crates/storage/src/encoding.rs) 与 [file_io.rs](crates/storage/src/file_io.rs) 保留原始 BOM/CRLF 与编码安全。[0001_init.sql](crates/storage/migrations/0001_init.sql)、[0002_file_ops_log.sql](crates/storage/migrations/0002_file_ops_log.sql) 与 [0003_harness_session_settings.sql](crates/storage/migrations/0003_harness_session_settings.sql) 共建 10 张表（`proposals` 预留，其余 9 张活跃）。[crates/snapshot](crates/snapshot/src/lib.rs) 以 `blake3` + `zstd` 去重存储（`auto` 间隔 300s，`agent`/`manual`/`restore`/`external` 无节流），并通过 [agent_edit.rs](crates/snapshot/src/agent_edit.rs) 为全部 Agent 写入、双链级联重命名、快照恢复与回收提供写前快照。
 
 ---

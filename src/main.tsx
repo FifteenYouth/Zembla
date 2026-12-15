@@ -2,7 +2,9 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./app/App";
 import "./ui/theme.css";
-import { useThemeStore } from "./features/settings/store";
+import { openWork, recentWorks } from "./ipc/client";
+import { useEditorStore } from "./features/editor/store";
+import { usePreferences, useThemeStore } from "./features/settings/store";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -10,13 +12,30 @@ if (!root) {
 }
 
 const app = ReactDOM.createRoot(root);
-void useThemeStore
-  .getState()
-  .initialize()
-  .then(() =>
-    app.render(
-      <React.StrictMode>
-        <App />
-      </React.StrictMode>,
-    ),
+async function bootstrap() {
+  await Promise.all([
+    useThemeStore.getState().initialize(),
+    usePreferences.getState().initialize(),
+  ]);
+  const { prefs } = usePreferences.getState();
+  useEditorStore.setState({
+    editorMode: prefs.source ? "source" : "edit",
+    paragraphIndent: prefs.indent,
+  });
+  let initialWork = null;
+  let failed = false;
+  if (prefs.reopen) {
+    try {
+      const last = (await recentWorks())[0];
+      if (last) initialWork = await openWork(last.path);
+    } catch {
+      failed = true;
+    }
+  }
+  app.render(
+    <React.StrictMode>
+      <App initialWork={initialWork} startupFailed={failed} />
+    </React.StrictMode>,
   );
+}
+void bootstrap();

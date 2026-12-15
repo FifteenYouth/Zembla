@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
   previewWorkTrash: vi.fn(),
   trashWorkEntry: vi.fn(),
   getTheme: vi.fn(),
+  saveDesktopPreferences:vi.fn(),
+  manageProvider:vi.fn(),
+  snapshotUsage:vi.fn(),
+  restoreSnapshot:vi.fn(),
+  backupWork:vi.fn(),
   setTheme: vi.fn(),
   getAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
@@ -92,6 +97,11 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   previewWorkTrash: mocks.previewWorkTrash,
   trashWorkEntry: mocks.trashWorkEntry,
   getTheme: mocks.getTheme,
+  saveDesktopPreferences:mocks.saveDesktopPreferences,
+  manageProvider:mocks.manageProvider,
+  snapshotUsage:mocks.snapshotUsage,
+  restoreSnapshot:mocks.restoreSnapshot,
+  backupWork:mocks.backupWork,
   setTheme: mocks.setTheme,
   getAgentSettings: mocks.getAgentSettings,
   saveAgentSettings: mocks.saveAgentSettings,
@@ -145,7 +155,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
 }));
 
 import { App } from "./App";
-import { useThemeStore } from "../features/settings/store";
+import { useThemeStore,usePreferences,defaults } from "../features/settings/store";
 import {
   registerEditorContentGetter,
   registerEditorLineRevealer,
@@ -335,6 +345,8 @@ let root: Root;
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  usePreferences.setState({prefs:defaults,saving:false,error:"",loadFailed:false});
+  mocks.saveDesktopPreferences.mockResolvedValue(undefined);
   mocks.getTheme.mockResolvedValue("apricot");
   await useThemeStore.getState().initialize();
   useEditorStore.getState().clearEditor();
@@ -487,6 +499,161 @@ async function openFileMenu(trigger: HTMLButtonElement) {
 }
 
 describe("一级目录导航", () => {
+  it("默认关闭命令行，即使完全模式也不执行模型返回的命令", async () => {
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("run_command", { command: "pwd" }))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "结束" }));
+    await click("写作助手");
+    await click("新对话");
+    await click("权限模式 · 严格模式");
+    await click("完全模式");
+    await sendAgentMessage("查看工作目录");
+    expect(mocks.agentComplete).toHaveBeenCalled();
+    expect(mocks.agentGetShellInfo).not.toHaveBeenCalled();
+    expect(mocks.agentRunCommand).not.toHaveBeenCalled();
+  });
+
+  it("编辑器偏好即时生效，重置只影响当前分类", async () => {
+    await click("通用");
+    await click("记住上次编辑位置");
+    await click("编辑器");
+    await click("首行缩进两字");
+    expect(useEditorStore.getState().paragraphIndent).toBe(false);
+    expect(mocks.saveDesktopPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remember: true, indent: false }),
+    );
+    await click("恢复本页默认值");
+    expect(usePreferences.getState().prefs).toMatchObject({ remember: true, indent: true });
+    expect(mocks.saveFile).not.toHaveBeenCalled();
+  });
+
+  it("自定义搜索地址变化或关闭设置时清空未提交密钥", async () => {
+    await click("联网考据");
+    const dialog = container.querySelector("dialog[data-settings]")!;
+    const provider = dialog.querySelector<HTMLSelectElement>("section:not([hidden]) select")!;
+    await actAndFlush(() => {
+      provider.value = "custom";
+      provider.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const key = dialog.querySelector<HTMLInputElement>(
+      'section:not([hidden]) input[type="password"]',
+    )!;
+    const endpoint = dialog.querySelector<HTMLInputElement>(
+      'section:not([hidden]) input[type="url"]',
+    )!;
+    key.value = "test-only";
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        endpoint,
+        "https://example.org/search",
+      );
+      endpoint.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(key.value).toBe("");
+    key.value = "test-only";
+    const pending = container.querySelector<HTMLDialogElement>(
+      'dialog[aria-label="还有未保存的配置"]',
+    )!;
+    pending.showModal = () => {
+      pending.open = true;
+    };
+    await actAndFlush(() => {
+      dialog.dispatchEvent(new Event("close"));
+    });
+    expect(key.value).toBe("");
+    expect(pending.open).toBe(true);
+    expect(mocks.saveWebSearchKey).not.toHaveBeenCalled();
+  });
+
+  it("设置保存失败回退到上次成功值，失败不会打开命令行", async () => {
+    mocks.saveDesktopPreferences.mockRejectedValueOnce(new Error("无法保存偏好"));
+    await click("隐私与权限");
+    await click("允许助手执行命令行");
+    expect(usePreferences.getState().prefs.shell).toBe(false);
+    expect(container.textContent).toContain("无法保存偏好");
+  });
+
+  it("备份使用选定的独立目录，创建检查点前先保存编辑内容", async () => {
+    mocks.snapshotUsage.mockResolvedValue([3, "1000"]);
+    mocks.agentCreateWorkCheckpoint.mockResolvedValue({ file_count: 5 });
+    mocks.backupWork.mockResolvedValue("E:/备份/副本");
+    mocks.select.mockResolvedValue("E:/备份");
+    await click("After");
+    await click("正文/第一卷");
+    await click(firstDraft);
+    registerEditorContentGetter(() => "更新");
+    await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    await click("保存与备份");
+    await click("创建全书检查点");
+    expect(mocks.saveFile).toHaveBeenCalledWith(firstDraft, "更新", "hash-v1", "auto");
+    expect(mocks.agentCreateWorkCheckpoint).toHaveBeenCalledWith("1", "manuscript", "手动检查点");
+    await click("选择文件夹");
+    await click("立即备份");
+    expect(mocks.backupWork).toHaveBeenCalledWith("1", "E:/备份");
+    expect(container.textContent).toContain("E:/备份/副本");
+  });
+
+  it("预览快照不写文件，确认恢复会传入打开文稿时的基准哈希", async () => {
+    const show = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    try {
+      mocks.snapshotUsage.mockResolvedValue([1, "35"]);
+      const row = {
+        id: "snap",
+        source: "manual",
+        created_at: "2026-12-14T12:00:00Z",
+        size_bytes: 35,
+        blob_hash: "hash-v0",
+        label: "初稿",
+      };
+      mocks.agentListSnapshots.mockResolvedValue({ path: firstDraft, snapshots: [row] });
+      mocks.agentReadSnapshot.mockResolvedValue({ ...row, path: firstDraft, text: "从前" });
+      mocks.restoreSnapshot.mockResolvedValue(undefined);
+      await click("After");
+      await click("正文/第一卷");
+      await click(firstDraft);
+      await click("保存与备份");
+      await click("查看当前文稿历史");
+      const version = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("初稿"),
+      );
+      await actAndFlush(() => version?.click());
+      expect(container.querySelector("dialog pre")?.textContent).toBe("从前");
+      await click("恢复此版本");
+      expect(mocks.restoreSnapshot).not.toHaveBeenCalled();
+      const confirm = container.querySelector<HTMLButtonElement>(
+        'dialog[aria-label="恢复此版本"] button:last-child',
+      );
+      await actAndFlush(() => confirm?.click());
+      expect(mocks.restoreSnapshot).toHaveBeenCalledWith("1", false, firstDraft, "snap", "hash-v1");
+    } finally {
+      if (show) Object.defineProperty(HTMLDialogElement.prototype, "showModal", show);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+  });
+
+  it("停用服务商后允许重新启用", async () => {
+    mocks.manageProvider.mockResolvedValue(undefined);
+    await click("停用");
+    expect(mocks.manageProvider).toHaveBeenCalledWith(
+      deepSeek.settings.id,
+      deepSeek.endpoint,
+      "disable",
+    );
+    await click("启用");
+    expect(mocks.manageProvider).toHaveBeenLastCalledWith(
+      deepSeek.settings.id,
+      deepSeek.endpoint,
+      "enable",
+    );
+  });
+
   it("助手支持快捷键发送，忽略中文组合输入，写入会话失败时保留草稿", async () => {
     mockAgentConversation();
     mocks.agentUpdateSession.mockRejectedValue(new Error("模拟会话保存失败"));
@@ -1720,6 +1887,7 @@ describe("一级目录导航", () => {
 
   it("工具过程展示 bash 命令行卡片、普通工具目标且高亮失败工具与命令", async () => {
     mockAgentConversation();
+    await actAndFlush(()=>usePreferences.setState({prefs:{...defaults,shell:true}}));
     mocks.agentGetShellInfo.mockResolvedValue({
       kind: "git_bash",
       executable: "C:\\Program Files\\Git\\bin\\bash.exe",
@@ -2036,6 +2204,7 @@ describe("一级目录导航", () => {
 
   it("工作过程按时间流展示思考折叠块、步骤说明、可点读取路径及保留 pwsh 标注的可折叠命令行", async () => {
     mockAgentConversation();
+    await actAndFlush(()=>usePreferences.setState({prefs:{...defaults,shell:true}}));
     mocks.agentGetShellInfo.mockResolvedValue({
       kind: "pwsh",
       executable: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",

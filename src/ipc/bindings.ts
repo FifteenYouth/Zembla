@@ -12,9 +12,18 @@ export const commands = {
 	 *  与 Rust 侧一致。
 	 */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
+	settingsGetPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("settings_get_preferences", undefined, options),
+	settingsSavePreferences: (input: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_save_preferences", { input }, options),
+	settingsPosition: (workId: string, root: string, input: ReadingPosition | null, options?: InvokeOptions) => __TAURI_INVOKE<ReadingPosition | null>("settings_position", { workId, root, input }, options),
+	workBackup: (workId: string, expectedDir: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("work_backup", { workId, expectedDir }, options),
+	snapshotUsage: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<[number, string]>("snapshot_usage", { workId }, options),
+	snapshotRestore: (workId: string, outline: boolean, file: string, snapshotId: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("snapshot_restore", { workId, outline, file, snapshotId, baseHash }, options),
 	settingsGetTheme: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("settings_get_theme", undefined, options),
 	settingsSetTheme: (theme: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_theme", { theme }, options),
 	agentGetSettings: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize[]>("agent_get_settings", undefined, options),
+	agentManageProvider: (profileId: string, expectedEndpoint: string, action: ProviderAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_manage_provider", { profileId, expectedEndpoint, action }, options),
+	agentClearKey: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_clear_key", { profileId, provider, baseUrl }, options),
+	agentClearWebSearchKey: (provider: AgentWebSearchProvider, endpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_clear_web_search_key", { provider, endpoint }, options),
 	agentSaveSettings: (input: AgentSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize>("agent_save_settings", { input }, options),
 	agentSaveKey: (profileId: string, provider: AgentProvider, baseUrl: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentCredentialStatus>("agent_save_key", { profileId, provider, baseUrl, key }, options),
 	agentDiscoverModels: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_discover_models", { profileId, provider, baseUrl }, options),
@@ -566,6 +575,8 @@ export type AgentSettingsStatus_Serialize = {
 };
 
 export type AgentSettings_Deserialize = {
+	disabled?: boolean,
+	preferred?: boolean,
 	id?: string,
 	name?: string,
 	provider: AgentProvider,
@@ -576,6 +587,8 @@ export type AgentSettings_Deserialize = {
 };
 
 export type AgentSettings_Serialize = {
+	disabled: boolean,
+	preferred: boolean,
 	id: string,
 	name: string,
 	provider: AgentProvider,
@@ -871,6 +884,48 @@ export type CreateChildSkillDtoInput = {
 	body: string,
 };
 
+export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
+
+export type DesktopPreferences_Deserialize = {
+	reopen?: boolean,
+	remember?: boolean,
+	parent_dir?: string,
+	font?: string,
+	font_size?: number,
+	line_height?: number,
+	paragraph_gap?: number,
+	width?: number,
+	indent?: boolean,
+	source?: boolean,
+	focus?: boolean,
+	typewriter?: boolean,
+	save_delay?: number,
+	snapshot_minutes?: number,
+	backup_dir?: string,
+	backup_minutes?: number,
+	shell?: boolean,
+};
+
+export type DesktopPreferences_Serialize = {
+	reopen: boolean,
+	remember: boolean,
+	parent_dir: string,
+	font: string,
+	font_size: number,
+	line_height: number,
+	paragraph_gap: number,
+	width: number,
+	indent: boolean,
+	source: boolean,
+	focus: boolean,
+	typewriter: boolean,
+	save_delay: number,
+	snapshot_minutes: number,
+	backup_dir: string,
+	backup_minutes: number,
+	shell: boolean,
+};
+
 export type EntryCard = EntryCard_Serialize | EntryCard_Deserialize;
 
 export type EntryCard_Deserialize = {
@@ -1100,6 +1155,15 @@ export type PromotedChapterPlanInfo_Serialize = {
 	target_outline_path: string,
 	source_manuscript_path: string | null,
 	target_manuscript_path: string | null,
+};
+
+export type ProviderAction = "disable" | "enable" | "prefer" | "remove";
+
+export type ReadingPosition = {
+	file: string,
+	outline: boolean,
+	source: boolean,
+	offset: number,
 };
 
 export type RecentWorkInfo = {

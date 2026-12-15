@@ -1,7 +1,7 @@
 import { LoaderCircle, Settings, Shrink } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
-import { openSettingsDialogEvent } from "../settings/settings-dialog";
+import { openSettingsDialogEvent } from "../settings/settings-controls";
 import {
   formatCompactTokens,
   type ContextBreakdown,

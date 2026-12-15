@@ -10,7 +10,7 @@ pub mod error;
 pub mod web;
 
 pub use compatible::{Config, Provider, RequestOptions, StreamDelta, complete, list_models};
-pub use credentials::{has_key, save_key};
+pub use credentials::{clear_key, clear_search_key, has_key, save_key};
 pub use error::{Error, Result};
 pub use web::{
     WebFetchOutput, WebSearchConfig, WebSearchItem, WebSearchOutput, WebSearchProvider,

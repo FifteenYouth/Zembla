@@ -380,6 +380,7 @@ pub async fn file_open(
 #[tauri::command]
 #[specta::specta]
 pub async fn file_save(
+    app: tauri::AppHandle,
     services: tauri::State<'_, crate::state::WorkServices>,
     path: String,
     content: String,
@@ -390,6 +391,7 @@ pub async fn file_save(
     ensure_writable(read_only)?;
     let target = WorkPath::new(path).map_err(|e| AppError::from(zembla_storage::Error::from(e)))?;
     let content_len = content.len();
+    let store = super::work::settings(&app, &services)?;
 
     let (outcome, snapshot_created) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_, AppError> {
@@ -402,14 +404,28 @@ pub async fn file_save(
             };
             let snapshot_created =
                 if outcome.bytes_written || matches!(trigger, SaveTrigger::Manual) {
-                    create_snapshot(
-                        &db,
-                        &outcome.file_id,
-                        &outcome.written_bytes,
-                        snap_source,
-                        None,
-                        Some(&base_hash),
-                    )
+                    if matches!(trigger, SaveTrigger::Auto) {
+                        let minutes = store
+                            .desktop::<super::system::DesktopPreferences>()
+                            .unwrap_or_default()
+                            .snapshot_minutes;
+                        zembla_snapshot::create_auto_snapshot(
+                            &db,
+                            &outcome.file_id,
+                            &outcome.written_bytes,
+                            &base_hash,
+                            minutes,
+                        )
+                    } else {
+                        create_snapshot(
+                            &db,
+                            &outcome.file_id,
+                            &outcome.written_bytes,
+                            snap_source,
+                            None,
+                            Some(&base_hash),
+                        )
+                    }
                     .map_err(|e| {
                         AppError::new(ErrorCode::Db, "保存成功，但创建历史快照失败。")
                             .with_detail(e.to_string())

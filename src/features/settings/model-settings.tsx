@@ -1,7 +1,11 @@
+import { ConfirmButton } from "./confirm-button";
 import { CheckCircle2, Download, KeyRound, Plus, Server, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
+  clearAgentKey,
+  manageProvider,
+  type ProviderAction,
   defaultAgentAdvanced,
   discoverAgentModels,
   getAgentSettings,
@@ -153,7 +157,11 @@ export function ModelSettings({ groupId }: { groupId: string }) {
                       aria-hidden="true"
                       className="mt-0.5 block truncate text-[11px] text-ink-soft"
                     >
-                      {status.settings.model}
+                      {status.settings.disabled
+                        ? t.disabled
+                        : status.settings.preferred
+                          ? t.preferred
+                          : status.settings.model}
                     </span>
                   )}
                 </span>
@@ -175,6 +183,26 @@ export function ModelSettings({ groupId }: { groupId: string }) {
               groupId={`${groupId}-${id}`}
               profileId={id}
               initial={status}
+              onRemove={() => {
+                const rest = profiles.filter((item) => item.id !== id);
+                setProfiles(rest);
+                setSelected(rest[0]?.id ?? "");
+              }}
+              onPrefer={() =>
+                setProfiles((prev) =>
+                  prev.map((item) =>
+                    item.status
+                      ? {
+                          ...item,
+                          status: {
+                            ...item.status,
+                            settings: { ...item.status.settings, preferred: item.id === id },
+                          },
+                        }
+                      : item,
+                  ),
+                )
+              }
               onSave={(updated) =>
                 setProfiles((previous) =>
                   previous.map((profile) =>
@@ -195,7 +223,11 @@ function ProviderSettings({
   profileId,
   initial,
   onSave,
+  onRemove,
+  onPrefer,
 }: {
+  onRemove: () => void;
+  onPrefer: () => void;
   groupId: string;
   profileId: string;
   initial: AgentSettingsStatus | null;
@@ -220,7 +252,9 @@ function ProviderSettings({
   const [query, setQuery] = useState("");
   const [manualModel, setManualModel] = useState("");
   const [credential, setCredential] = useState<{ target: string; hasKey: boolean } | null>(null);
-  const [working, setWorking] = useState<"save" | "key" | "discover" | "test" | null>(null);
+  const [working, setWorking] = useState<"manage" | "save" | "key" | "discover" | "test" | null>(
+    null,
+  );
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [connection, setConnection] = useState<{ ok: boolean; text: string } | null>(null);
@@ -263,19 +297,6 @@ function ProviderSettings({
   const matches = catalog?.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase()));
 
   useEffect(() => {
-    const field = keyInput.current;
-    const dialog = field?.closest("dialog");
-    function clearField() {
-      if (field) field.value = "";
-    }
-    dialog?.addEventListener("close", clearField);
-    return () => {
-      clearField();
-      dialog?.removeEventListener("close", clearField);
-    };
-  }, []);
-
-  useEffect(() => {
     if (error === t.providerNameRequired) nameInput.current?.focus();
     if (error === t.invalidEndpoint) endpointInput.current?.focus();
   }, [error]);
@@ -307,6 +328,44 @@ function ProviderSettings({
     setConnection(null);
     setError("");
     setNotice("");
+  }
+
+  function manage(action: ProviderAction) {
+    if (!status) return;
+    void act("manage", t.failed, async () => {
+      await manageProvider(profileId, status.endpoint, action);
+      if (action === "remove") {
+        onRemove();
+      } else {
+        const next = {
+          ...status,
+          settings: {
+            ...status.settings,
+            disabled: action === "disable",
+            preferred: action === "prefer",
+          },
+        };
+        setStatus(next);
+        onSave(next);
+        if (action === "prefer") onPrefer();
+      }
+      window.dispatchEvent(new Event(agentSettingsChanged));
+    });
+  }
+  function clearKey() {
+    if (keyInput.current) keyInput.current.value = "";
+    void act("key", t.credentialFailed, async () => {
+      await clearAgentKey(profileId, draft.provider, baseUrl);
+      setCredential({ target, hasKey: false });
+      if (status && sameEndpoint) {
+        const next = { ...status, has_key: false };
+        setStatus(next);
+        onSave(next);
+      }
+      setConnection(null);
+      setNotice(t.cleared);
+      window.dispatchEvent(new Event(agentSettingsChanged));
+    });
   }
 
   function saveKey() {
@@ -428,6 +487,8 @@ function ProviderSettings({
 
   return (
     <div
+      data-unsaved={changed}
+      data-settings-busy={!!working}
       className="flex h-full min-h-0 flex-col"
       onChange={() => {
         setNotice("");
@@ -537,6 +598,14 @@ function ProviderSettings({
             <button type="button" disabled={!!working} onClick={saveKey} className={button}>
               {working === "key" ? t.saving : t.saveKey}
             </button>
+            {hasKey && (
+              <ConfirmButton
+                title={t.clearKey}
+                prompt={t.keyConfirm + " " + endpoint}
+                disabled={!!working}
+                onConfirm={clearKey}
+              />
+            )}
           </div>
           <p
             aria-label={t.credentialStatus}
@@ -549,6 +618,44 @@ function ProviderSettings({
                 ? t.credentialOptional
                 : t.credentialMissing}
           </p>
+        </div>
+        <div className="space-y-2 border-t border-line pt-3">
+          {status ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  className={button}
+                  type="button"
+                  disabled={
+                    !!working || changed || status.settings.disabled || initial?.settings.preferred
+                  }
+                  onClick={() => manage("prefer")}
+                >
+                  {initial?.settings.preferred ? t.preferred : t.prefer}
+                </button>
+                <button
+                  className={button}
+                  type="button"
+                  disabled={!!working || changed}
+                  onClick={() => manage(status.settings.disabled ? "enable" : "disable")}
+                >
+                  {status.settings.disabled ? t.enable : t.disable}
+                </button>
+                <ConfirmButton
+                  title={t.removeProvider}
+                  className={button + " ml-auto text-danger"}
+                  prompt={status.settings.name + " · " + t.removeConfirm}
+                  disabled={!!working || changed}
+                  onConfirm={() => manage("remove")}
+                />
+              </div>
+              <p className="text-xs leading-5 text-ink-soft">{t.providerHint}</p>
+            </>
+          ) : (
+            <button className={button} type="button" disabled={!!working} onClick={onRemove}>
+              {t.cancelProvider}
+            </button>
+          )}
         </div>
       </div>
 
@@ -811,7 +918,13 @@ function ProviderSettings({
                   ? t.keyBeforeTest
                   : t.connectionIdle
             }
-            disabled={!!working || changed || !status || (status.key_required && !status.has_key)}
+            disabled={
+              !!working ||
+              changed ||
+              !status ||
+              status.settings.disabled ||
+              (status.key_required && !status.has_key)
+            }
             className={button}
             onClick={testConnection}
           >

@@ -561,7 +561,7 @@ it("run_command 按本轮权限执行，并把检测到的 Shell 注入系统提
     version: "5.2.0",
     display_name: "Git Bash",
   });
-  const options = scenario("strict");
+  const options = { ...scenario("strict"), allowShell: true };
   options.onApproval.mockResolvedValueOnce(true);
   const controller = new AbortController();
   commands.agentComplete
@@ -864,6 +864,7 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
     permission: "full",
     preferences,
     activePath: null,
+    allowShell: true,
     history: [{ role: "user", content: "检查正文并跑命令" }],
     isCurrent: () => true,
     onApproval: vi.fn(),

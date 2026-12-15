@@ -13,7 +13,9 @@ import { history } from "@milkdown/kit/plugin/history";
 import { trailing } from "@milkdown/kit/plugin/trailing";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
-import { Plugin, PluginKey, type EditorState } from "@milkdown/kit/prose/state";
+import { registerCursor,resumeOffset } from "../settings/position";
+import { fonts,usePreferences } from "../settings/store";
+import { Selection,Plugin, PluginKey, type EditorState } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { getMarkdown } from "@milkdown/kit/utils";
@@ -246,6 +248,7 @@ export function EditEditor({
   const [matchCount, setMatchCount] = useState(0);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
 
+  const prefs=usePreferences(s=>s.prefs);
   const findBarOpen = useEditorStore((s) => s.findBarOpen);
   const findFocusSeq = useEditorStore((s) => s.findFocusSeq);
   const closeFindBar = useEditorStore((s) => s.closeFindBar);
@@ -289,9 +292,34 @@ export function EditEditor({
             ...prev,
             createImePlugin(setComposing),
             new Plugin({
+              props: {
+                decorations(state) {
+                  const { $head } = state.selection;
+                  if (!$head.depth || !$head.parent.isTextblock) return null;
+                  return DecorationSet.create(state.doc, [
+                    Decoration.node($head.before(), $head.after(), { "data-active-paragraph": "" }),
+                  ]);
+                },
+              },
               view: () => ({
                 update(view, previous) {
-                  if (!readyRef.current || view.state.doc.eq(previous.doc)) return;
+                  if (!readyRef.current) return;
+                  if (
+                    !view.composing &&
+                    !view.state.selection.eq(previous.selection) &&
+                    usePreferences.getState().prefs.typewriter &&
+                    view.hasFocus()
+                  ) {
+                    requestAnimationFrame(() => {
+                      const scroll = container.closest('[data-testid="edit-editor-milkdown"]');
+                      if (!scroll || view.isDestroyed || !view.hasFocus() || view.composing) return;
+                      const caret = view.coordsAtPos(view.state.selection.head);
+                      scroll.scrollTop +=
+                        (caret.top + caret.bottom - scroll.clientHeight) / 2 -
+                        scroll.getBoundingClientRect().top;
+                    });
+                  }
+                  if (view.state.doc.eq(previous.doc)) return;
                   bodyDirtyRef.current = true;
                   markDirtyFromEditor();
                 },
@@ -378,6 +406,17 @@ export function EditEditor({
         }
       };
 
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        registerCursor(() => view.state.selection.head);
+        const offset = resumeOffset(false);
+        if (offset !== null) {
+          const target = Selection.near(
+            view.state.doc.resolve(Math.min(view.state.doc.content.size, offset)),
+          );
+          view.dispatch(view.state.tr.setSelection(target).scrollIntoView());
+        }
+      });
       registerEditorLineRevealer(revealLineInEdit);
       const pendingLine = useEditorStore.getState().consumePendingRevealLine();
       if (pendingLine !== null) {
@@ -391,6 +430,7 @@ export function EditEditor({
       cancelled = true;
       readyRef.current = false;
       registerEditorContentGetter(null);
+      registerCursor(null);
       registerEditorLineRevealer(null);
       registerEditorSelectionGetter(null);
       const instance = editorRef.current;
@@ -480,9 +520,19 @@ export function EditEditor({
       <div
         data-testid="edit-editor-milkdown"
         className="min-h-0 flex-1 overflow-y-auto px-4 pb-20 @min-[440px]/document:px-8"
-        style={{ paddingTop: hasPropertiesHeader ? "24px" : "44px" }}
+        data-focus-paragraph={prefs.focus}
+        style={
+          {
+            paddingTop: prefs.typewriter ? "38vh" : hasPropertiesHeader ? "24px" : "44px",
+            paddingBottom: prefs.typewriter ? "48vh" : undefined,
+            "--editor-font": fonts[prefs.font],
+            "--editor-font-size": prefs.font_size + "px",
+            "--editor-line-height": prefs.line_height / 100,
+            "--editor-gap": prefs.paragraph_gap / 10 + "em",
+          } as React.CSSProperties
+        }
       >
-        <div className="relative mx-auto max-w-[68ch]">
+        <div className="relative mx-auto" style={{ maxWidth: prefs.width + "ch" }}>
           {!editorReady && transitionSnapshot !== null && (
             <pre
               aria-hidden="true"

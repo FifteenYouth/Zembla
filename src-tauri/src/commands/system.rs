@@ -53,6 +53,240 @@ pub async fn ping(name: String) -> Result<String, AppError> {
     Ok(format!("pong, {name}"))
 }
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
+#[serde(default)]
+pub struct DesktopPreferences {
+    pub reopen: bool,
+    pub remember: bool,
+    pub parent_dir: String,
+    pub font: String,
+    pub font_size: u32,
+    pub line_height: u32,
+    pub paragraph_gap: u32,
+    pub width: u32,
+    pub indent: bool,
+    pub source: bool,
+    pub focus: bool,
+    pub typewriter: bool,
+    pub save_delay: u32,
+    pub snapshot_minutes: u32,
+    pub backup_dir: String,
+    pub backup_minutes: u32,
+    pub shell: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            reopen: false,
+            remember: false,
+            parent_dir: String::new(),
+            font: "serif".into(),
+            font_size: 17,
+            line_height: 190,
+            paragraph_gap: 6,
+            width: 68,
+            indent: true,
+            source: false,
+            focus: false,
+            typewriter: false,
+            save_delay: 1500,
+            snapshot_minutes: 5,
+            backup_dir: String::new(),
+            backup_minutes: 0,
+            shell: false,
+        }
+    }
+}
+
+impl DesktopPreferences {
+    fn validate(&self) -> Result<(), AppError> {
+        if !matches!(self.font.as_str(), "serif" | "sans" | "kai" | "wenkai")
+            || !(14..=22).contains(&self.font_size)
+            || !(130..=260).contains(&self.line_height)
+            || self.paragraph_gap > 30
+            || !(40..=100).contains(&self.width)
+            || !(500..=10000).contains(&self.save_delay)
+            || !(1..=60).contains(&self.snapshot_minutes)
+            || !matches!(self.backup_minutes, 0 | 15 | 30 | 60 | 180 | 360)
+            || (self.backup_minutes > 0 && self.backup_dir.is_empty())
+            || [&self.parent_dir, &self.backup_dir]
+                .iter()
+                .any(|p| !p.is_empty() && !Path::new(p).is_absolute())
+        {
+            return Err(AppError::new(
+                ErrorCode::Parse,
+                "请检查写作设置的数值和文件夹。",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_get_preferences(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<DesktopPreferences, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        let prefs = store.desktop::<DesktopPreferences>()?;
+        prefs.validate()?;
+        Ok(prefs)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_save_preferences(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    input: DesktopPreferences,
+) -> Result<(), AppError> {
+    input.validate()?;
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        let previous = store.desktop::<DesktopPreferences>()?;
+        if !input.backup_dir.is_empty()
+            && (previous.backup_dir != input.backup_dir
+                || previous.backup_minutes != input.backup_minutes)
+        {
+            zembla_storage::backup::backup_directory(Path::new(&input.backup_dir))?;
+        }
+        Ok(store.set_desktop(&input)?)
+    })
+    .await
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub struct ReadingPosition {
+    file: String,
+    outline: bool,
+    source: bool,
+    offset: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_position(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    work_id: String,
+    root: String,
+    input: Option<ReadingPosition>,
+) -> Result<Option<ReadingPosition>, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        if !store.desktop::<DesktopPreferences>()?.remember {
+            return Ok(None);
+        }
+        if let Some(position) = input {
+            zembla_core::path::WorkPath::new(&position.file)
+                .map_err(zembla_storage::Error::from)?;
+            store.save_position(
+                &work_id,
+                &root,
+                serde_json::to_value(&position).map_err(zembla_storage::Error::from)?,
+            )?;
+            return Ok(None);
+        }
+        Ok(store
+            .recent_works()?
+            .into_iter()
+            .find(|w| w.id == work_id && w.path == root)
+            .and_then(|mut w| w.extra.remove("position"))
+            .and_then(|v| serde_json::from_value(v).ok()))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn work_backup(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    work_id: String,
+    expected_dir: String,
+) -> Result<String, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    let manager = services.manager.clone();
+    super::agent::blocking(move || {
+        let prefs = store.desktop::<DesktopPreferences>()?;
+        if prefs.backup_dir.is_empty() || prefs.backup_dir != expected_dir {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "请先确认独立备份目录。",
+            ));
+        }
+        let root = {
+            let manager = manager.lock().map_err(|_| super::agent::busy())?;
+            super::agent::active(&manager, &work_id)?.1
+        };
+        Ok(zembla_storage::backup::export_copy(
+            &root,
+            Path::new(&prefs.backup_dir),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn snapshot_usage(
+    services: State<'_, WorkServices>,
+    work_id: String,
+) -> Result<(u32, String), AppError> {
+    let manager = services.manager.clone();
+    super::agent::blocking(move || {
+        let manager = manager.lock().map_err(|_| super::agent::busy())?;
+        let (work, _) = super::agent::active(&manager, &work_id)?;
+        Ok(zembla_storage::snapshots::usage(work.db())?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn snapshot_restore(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    outline: bool,
+    file: String,
+    snapshot_id: String,
+    base_hash: String,
+) -> Result<(), AppError> {
+    use zembla_storage::agent::conversations::Area;
+    let manager = services.manager.clone();
+    super::agent::blocking(move || {
+        let manager = manager.lock().map_err(|_| super::agent::busy())?;
+        let (work, root) = super::agent::active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        let target = zembla_core::path::WorkPath::new(file).map_err(zembla_storage::Error::from)?;
+        let area = if outline {
+            Area::Outline
+        } else {
+            Area::Manuscript
+        };
+        zembla_snapshot::apply_agent_restore_in_area(
+            &root,
+            work.db(),
+            work.manifest(),
+            area,
+            &target,
+            &snapshot_id,
+            &base_hash,
+        )?;
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +295,19 @@ mod tests {
     async fn ping_returns_pong_with_name() {
         let got = ping("微火".to_string()).await.unwrap();
         assert_eq!(got, "pong, 微火");
+    }
+
+    #[test]
+    fn upgrade_uses_safe_defaults_and_rejects_invalid_intervals() {
+        let mut prefs: DesktopPreferences = serde_json::from_str(r#"{"font_size":19}"#).unwrap();
+        assert_eq!(prefs.font_size, 19);
+        assert!(!prefs.shell);
+        assert_eq!(prefs.snapshot_minutes, 5);
+        assert!(prefs.validate().is_ok());
+        prefs.backup_minutes = 15;
+        assert!(prefs.validate().is_err());
+        prefs.backup_minutes = 0;
+        prefs.save_delay = 0;
+        assert!(prefs.validate().is_err());
     }
 }

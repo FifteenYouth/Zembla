@@ -164,7 +164,7 @@ export function AgentSidebar({
       void getAgentSettings().then(
         (settings) => {
           if (current !== request) return;
-          setProviders(settings);
+          setProviders(settings.filter((item) => !item.settings.disabled));
           setConfigError("");
         },
         (err: unknown) => {
@@ -206,6 +206,7 @@ export function AgentSidebar({
     function handlePrefill(event: Event) {
       const detail = (event as CustomEvent<{ area?: WorkspaceArea; text?: string }>).detail;
       if (!detail?.text || (detail.area && detail.area !== area)) return;
+      setModelChoice(undefined);
       store.getState().start();
       setDrafts((previous) => ({ ...previous, "": detail.text ?? "" }));
       onPanelChange("chat");
@@ -246,6 +247,7 @@ export function AgentSidebar({
           profile.endpoint === preferences.endpoint,
       )
     : (providers.find((profile) => profile.settings.id === modelChoice?.providerId) ??
+      providers.find((profile) => profile.settings.preferred) ??
       providers.find((profile) => profile.has_key || !profile.key_required) ??
       providers[0]);
   const providerId = selected?.settings.id ?? "";
@@ -411,6 +413,7 @@ export function AgentSidebar({
               disabled={busy || readOnly}
               className={`${button} border-transparent bg-accent-soft text-accent`}
               onClick={() => {
+                setModelChoice(undefined);
                 store.getState().start();
                 onPanelChange("chat");
               }}

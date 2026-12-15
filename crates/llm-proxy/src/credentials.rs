@@ -106,3 +106,37 @@ pub fn save_web_search_key(account: &str, key: String) -> Result<()> {
         Err(Error::Keyring("当前平台无法保存 Windows 凭据。".into()))
     }
 }
+
+#[cfg(windows)]
+fn clear(entry: keyring::Entry) -> Result<()> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(Error::Keyring("无法清除 Windows 凭据。".into())),
+    }
+}
+
+pub fn clear_key(provider: Provider, base: &str, profile: Option<&str>) -> Result<()> {
+    let endpoint = Config::endpoint_for(provider, base)?;
+    #[cfg(windows)]
+    {
+        clear(entry(&endpoint, profile)?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (endpoint, profile);
+        Err(Error::Keyring("当前平台不支持 Windows 凭据。".into()))
+    }
+}
+
+pub fn clear_search_key(provider: crate::WebSearchProvider, endpoint: &str) -> Result<()> {
+    let account = crate::web::web_search_credential_account(provider, endpoint)?;
+    #[cfg(windows)]
+    {
+        clear(web_search_entry(&account)?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account;
+        Err(Error::Keyring("当前平台不支持 Windows 凭据。".into()))
+    }
+}

@@ -1,3 +1,4 @@
+import { usePreferences } from "../settings/store";
 import { createStore } from "zustand/vanilla";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -283,6 +284,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               history,
               activePath,
               skillTree,
+              allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,

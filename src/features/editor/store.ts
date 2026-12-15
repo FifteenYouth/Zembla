@@ -1,3 +1,5 @@
+import {rememberPosition} from "../settings/position";
+import { usePreferences } from "../settings/store";
 import { create } from "zustand";
 import {
   AppErrorException,
@@ -23,7 +25,6 @@ import { count as countWords, type WordCount } from "./wordcount";
 
 export type EditorMode = "edit" | "source";
 
-const AUTOSAVE_DELAY_MS = 1500;
 const WORDCOUNT_DEBOUNCE_MS = 300;
 const CLOSE_SAVE_TIMEOUT_MS = 5000;
 
@@ -304,8 +305,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     get().setEditorMode(nextMode);
   },
 
-  toggleParagraphIndent: () =>
-    set((state) => ({ paragraphIndent: !state.paragraphIndent })),
+  toggleParagraphIndent: () => {
+    const indent=!get().paragraphIndent;
+    set({paragraphIndent:indent});
+    void usePreferences.getState().update({indent});
+  },
 
   clearTransitionSnapshot: () => set({ transitionSnapshot: null }),
 
@@ -433,6 +437,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     if (current.activePath) {
+      void rememberPosition();
       const saved = await get().flushBeforeSwitchOrClose();
       if (!saved || get().dirty || get().composing) return;
     }
@@ -462,6 +467,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const token = ++latestOpenToken;
     set({
       activePath: path,
+      lastSavedAt: null,
       loading: true,
       error: "",
       conflictMessage: null,
@@ -655,7 +661,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (!get().composing && get().dirty) {
           void get().saveCurrent("auto");
         }
-      }, AUTOSAVE_DELAY_MS);
+      }, usePreferences.getState().prefs.save_delay);
     }
   },
 
@@ -692,7 +698,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (!get().composing && get().dirty) {
           void get().saveCurrent("auto");
         }
-      }, AUTOSAVE_DELAY_MS);
+      }, usePreferences.getState().prefs.save_delay);
     }
   },
 
