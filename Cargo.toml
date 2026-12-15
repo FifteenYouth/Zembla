@@ -66,6 +66,10 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 # 测试
 tempfile = "3.27.0"
 
+[profile.dev]
+# 保留 panic 行号与调用栈，显著缩小本地 crate 产物并加速链接（如需断点查看局部变量可临时改为 2）
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 debug = false
 

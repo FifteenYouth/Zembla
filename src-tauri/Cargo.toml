@@ -11,7 +11,8 @@ repository.workspace = true
 
 [lib]
 name = "zembla_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 纯 Windows 桌面应用，移除移动端 staticlib/cdylib 避免重复链接与 ~795 MB 静态库堆积
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
