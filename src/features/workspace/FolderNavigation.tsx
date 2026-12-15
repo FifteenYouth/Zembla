@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent } from "react";
 import {
   Archive,
+  BookMarked,
   BookOpen,
   ChevronDown,
   ChevronLeft,
@@ -13,6 +14,8 @@ import {
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkFileEntry, WorkFolderId } from "../../ipc/client";
+import { PreferenceSidebar } from "../preference/PreferenceSidebar";
+import { SkillTreeSidebar } from "../skills/SkillTreeSidebar";
 import { ActivityRailView } from "../tree/ActivityRail";
 import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "../tree/store";
 import type { WorkspaceArea } from "./useWorkspaceFolder";
@@ -44,6 +47,7 @@ const railItems = [
   { id: "outline", ...t.areas.outline, icon: <VagueIcon /> },
   { id: "entry", ...t.areas.entry, icon: <Archive size={20} strokeWidth={1.5} /> },
   { id: "board", ...t.areas.board, icon: <LayoutGrid size={20} strokeWidth={1.5} /> },
+  { id: "guide", ...t.areas.guide, icon: <BookMarked size={20} strokeWidth={1.5} /> },
   {
     id: "preference",
     ...t.areas.preference,
@@ -56,7 +60,8 @@ const areaFolders: Record<WorkspaceArea, readonly WorkFolderId[]> = {
   outline: ["outline"],
   entry: ["entry", "material"],
   material: ["entry", "material"],
-  board: ["guide", "board"],
+  board: ["board"],
+  guide: ["guide"],
   preference: [],
 };
 
@@ -70,8 +75,11 @@ const sectionIcons = {
 };
 
 interface FolderNavigationProps {
+  workId: string;
   selected: WorkspaceArea;
   onSelect: (folder: WorkspaceArea) => Promise<boolean>;
+  onJumpToSkill: (skillId?: string) => void;
+  onJumpToPreference: () => void;
   activePath: string | null;
   visible: boolean;
   onCollapse: () => void;
@@ -91,8 +99,11 @@ interface FolderNavigationProps {
 }
 
 export function FolderNavigation({
+  workId,
   selected,
   onSelect,
+  onJumpToSkill,
+  onJumpToPreference,
   activePath,
   visible,
   onCollapse,
@@ -176,8 +187,16 @@ export function FolderNavigation({
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-5">
-            {selected !== "preference" &&
-              (error ? (
+            {selected === "preference" ? (
+              <PreferenceSidebar onJumpToSkill={(skillId) => onJumpToSkill(skillId)} />
+            ) : selected === "guide" ? (
+              <SkillTreeSidebar
+                workId={workId}
+                readOnly={readOnly}
+                onJumpToPreference={onJumpToPreference}
+              />
+            ) : (
+              error ? (
                 <div className="px-2 py-2 text-[12px] text-danger">
                   <p role="alert">{error}</p>
                   <button
@@ -273,7 +292,8 @@ export function FolderNavigation({
                     </section>
                   );
                 })
-              ))}
+              )
+            )}
           </div>
           <div className="shrink-0 border-t border-line px-[19px] py-3 text-[11px] leading-relaxed text-ink-faint">
             <strong title={workTitle} className="block truncate text-[12px] font-medium text-ink-soft">{workTitle}</strong>

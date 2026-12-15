@@ -57,6 +57,12 @@ const mocks = vi.hoisted(() => ({
   agentWebFetch: vi.fn(),
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
+  skillTreeGet: vi.fn(),
+  skillSaveRoot: vi.fn(),
+  skillSaveNode: vi.fn(),
+  skillCreateChild: vi.fn(),
+  skillDeleteNode: vi.fn(),
+  skillInitDefaults: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -128,6 +134,12 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentWebFetch: mocks.agentWebFetch,
   agentListMaterials: mocks.agentListMaterials,
   agentExtractMaterial: mocks.agentExtractMaterial,
+  skillTreeGet: mocks.skillTreeGet,
+  skillSaveRoot: mocks.skillSaveRoot,
+  skillSaveNode: mocks.skillSaveNode,
+  skillCreateChild: mocks.skillCreateChild,
+  skillDeleteNode: mocks.skillDeleteNode,
+  skillInitDefaults: mocks.skillInitDefaults,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -162,6 +174,162 @@ function manuscript(files = [firstDraft, secondDraft], directories = manuscriptF
   return { id: "manuscript", directory: "正文", files, directories };
 }
 
+function makeSampleSkillTree(): client.SkillTree {
+  return {
+    work_id: "1",
+    guides_dir: "指南",
+    root: {
+      id: "指南",
+      parent_id: null,
+      dir_path: "指南",
+      file_path: "指南/SKILL.md",
+      depth: 0,
+      branch: null,
+      is_root: true,
+      is_builtin_branch: false,
+      on_disk: false,
+      name: "本书综述",
+      description: "全书总纲",
+      command: "",
+      trigger: "always",
+      enabled: true,
+      scope_paths: [],
+      body: "# 雨城全书综述\n\n克制写实。",
+      book_meta: {
+        title: "雨城",
+        genre: "都市悬疑",
+        style: "克制冷峻",
+        length: "long",
+        summary: "雨夜旧书店引发的往事。",
+        audience: "悬疑小说读者",
+      },
+      children: [
+        {
+          id: "指南/正文",
+          parent_id: "指南",
+          dir_path: "指南/正文",
+          file_path: "指南/正文/SKILL.md",
+          depth: 1,
+          branch: "manuscript",
+          is_builtin_branch: true,
+          is_root: false,
+          on_disk: true,
+          name: "After Guidance",
+          description: "正文基准规范",
+          command: "",
+          trigger: "always",
+          enabled: true,
+          scope_paths: [],
+          body: "动作描写优先。",
+          book_meta: null,
+          children: [
+            {
+              id: "指南/正文/服装描写",
+              parent_id: "指南/正文",
+              dir_path: "指南/正文/服装描写",
+              file_path: "指南/正文/服装描写/SKILL.md",
+              depth: 2,
+              branch: "manuscript",
+              is_builtin_branch: false,
+              is_root: false,
+              on_disk: true,
+              name: "服装描写",
+              description: "服饰时代质感",
+              command: "服装描写",
+              trigger: "manual",
+              enabled: true,
+              scope_paths: ["正文/第一卷"],
+              body: "优先写出布料质感与雨水痕迹。",
+              book_meta: null,
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "指南/大纲",
+          parent_id: "指南",
+          dir_path: "指南/大纲",
+          file_path: "指南/大纲/SKILL.md",
+          depth: 1,
+          branch: "outline",
+          is_builtin_branch: true,
+          is_root: false,
+          on_disk: false,
+          name: "Vague Guidance",
+          description: "剧情编排",
+          command: "",
+          trigger: "always",
+          enabled: true,
+          scope_paths: [],
+          body: "明确冲突与钩子。",
+          book_meta: null,
+          children: [],
+        },
+        {
+          id: "指南/设定",
+          parent_id: "指南",
+          dir_path: "指南/设定",
+          file_path: "指南/设定/SKILL.md",
+          depth: 1,
+          branch: "entry",
+          is_builtin_branch: true,
+          is_root: false,
+          on_disk: false,
+          name: "Before Guidance · 设定",
+          description: "设定整理",
+          command: "",
+          trigger: "always",
+          enabled: true,
+          scope_paths: [],
+          body: "设定前后一致。",
+          book_meta: null,
+          children: [],
+        },
+        {
+          id: "指南/资料",
+          parent_id: "指南",
+          dir_path: "指南/资料",
+          file_path: "指南/资料/SKILL.md",
+          depth: 1,
+          branch: "material",
+          is_builtin_branch: true,
+          is_root: false,
+          on_disk: false,
+          name: "Before Guidance · 资料",
+          description: "资料限定",
+          command: "",
+          trigger: "always",
+          enabled: true,
+          scope_paths: ["资料/取材"],
+          body: "必须标注来源路径。",
+          book_meta: null,
+          children: [],
+        },
+        {
+          id: "指南/工作台",
+          parent_id: "指南",
+          dir_path: "指南/工作台",
+          file_path: "指南/工作台/SKILL.md",
+          depth: 1,
+          branch: "board",
+          is_builtin_branch: true,
+          is_root: false,
+          on_disk: false,
+          name: "Forge Guidance",
+          description: "工作台分析",
+          command: "",
+          trigger: "always",
+          enabled: true,
+          scope_paths: [],
+          body: "结论给出可定位线索。",
+          book_meta: null,
+          children: [],
+        },
+      ],
+    },
+  };
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -189,6 +357,8 @@ beforeEach(async () => {
   mocks.agentListSessions.mockResolvedValue([]);
   mocks.agentListAnnotations.mockResolvedValue([]);
   mocks.agentListMaterials.mockResolvedValue([]);
+  mocks.skillTreeGet.mockResolvedValue(makeSampleSkillTree());
+  mocks.skillInitDefaults.mockResolvedValue(makeSampleSkillTree());
   mocks.agentGetShellInfo.mockResolvedValue(null);
   mocks.agentDiscardChange.mockResolvedValue(undefined);
   mocks.select.mockResolvedValue("D:\\雨城");
@@ -821,7 +991,8 @@ describe("一级目录导航", () => {
       ["Before", "entry", "创作助手"],
       ["全部资料", "material", "资料助手"],
       ["Forge", "board", "工作台助手"],
-      ["Preference", "preference", "偏好助手"],
+      ["Tutorial", "guide", "指南助手"],
+      ["Preference", "preference", "总领助手"],
       ["After", "manuscript", "写作助手"],
     ] as const) {
       await click(tab);
@@ -841,7 +1012,7 @@ describe("一级目录导航", () => {
         navigation?.querySelectorAll("button[aria-pressed]") ?? [],
         (item) => item.textContent,
       ),
-    ).toEqual(["After", "Vague", "Before", "Forge", "Preference"]);
+    ).toEqual(["After", "Vague", "Before", "Forge", "Tutorial", "Preference"]);
     const outlineIcon = navigation?.querySelector('button[title="Vague · 大纲"] svg');
     const manuscriptIcon = navigation?.querySelector('button[title="After · 正文"] svg');
     expect(outlineIcon?.getAttribute("width")).toBe("20");
@@ -1166,7 +1337,8 @@ describe("一级目录导航", () => {
       ["Before", "设定"],
       ["全部资料", "资料与灵感"],
       ["Forge", "工作台"],
-      ["Preference", "偏好"],
+      ["Tutorial", "After Guidance"],
+      ["Preference", "作品概况与总纲"],
     ] as const) {
       await click(tab);
       expect(container.querySelector("main h1")?.textContent).toBe(label);
@@ -1950,5 +2122,190 @@ describe("一级目录导航", () => {
     expect(shellDetails?.textContent).toContain("git diff --stat");
     expect(shellDetails?.textContent).toContain("2 files changed");
     expect(shellDetails?.querySelector('button[aria-label="复制"]')).not.toBeNull();
+  });
+
+  it("在 Preference 展示并保存作品概况，并可通过助手与指南总览跳转 Tutorial", async () => {
+    const updatedTree = makeSampleSkillTree();
+    updatedTree.root.on_disk = true;
+    updatedTree.root.book_meta = {
+      ...updatedTree.root.book_meta!,
+      title: "新雨城",
+    };
+    mocks.skillSaveRoot.mockResolvedValue({ root: updatedTree.root, work_title: "新雨城" });
+    mocks.skillTreeGet
+      .mockResolvedValueOnce(makeSampleSkillTree())
+      .mockResolvedValueOnce(updatedTree);
+
+    await click("Preference");
+    expect(container.querySelector("main h1")?.textContent).toBe("作品概况与总纲");
+    expect(container.textContent).toContain("总领助手");
+    expect(container.textContent).toContain("指南助手");
+    expect(container.textContent).toContain("全书写作总纲");
+    expect(container.textContent).toContain("仅可修改内容");
+    expect(container.textContent).not.toContain("根 Skill");
+    expect(container.textContent).not.toContain("已落盘");
+    expect(container.textContent).not.toContain("元数据");
+    expect(container.textContent).not.toContain("Agent & Skill");
+    expect(container.textContent).not.toContain("SKILL.md");
+    expect(container.textContent).not.toContain("子树");
+    expect(container.querySelector('main input[type="checkbox"]')).toBeNull();
+    expect(container.textContent).not.toContain("/指令 名称");
+
+    const titleInput = container.querySelector<HTMLInputElement>("main form input[required]");
+    expect(titleInput?.value).toBe("雨城");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        titleInput,
+        "新雨城",
+      );
+      titleInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("保存作品综述");
+
+    expect(mocks.skillSaveRoot).toHaveBeenCalledTimes(1);
+    const savedCall = mocks.skillSaveRoot.mock.calls[0] as
+      | [string, client.SaveRootSkillInput]
+      | undefined;
+    expect(savedCall?.[0]).toBe("1");
+    expect(savedCall?.[1].name).toBe("本书综述");
+    expect(savedCall?.[1].command).toBe("");
+    expect(savedCall?.[1].trigger).toBe("always");
+    expect(savedCall?.[1].enabled).toBe(true);
+    expect(savedCall?.[1].book_meta.title).toBe("新雨城");
+    expect(savedCall?.[1].book_meta.length).toBe("long");
+    expect(container.textContent).toContain("新雨城");
+
+    await click("服装描写");
+    expect(container.querySelector("main h1")?.textContent).toBe("服装描写");
+    expect(container.textContent).toContain("仅在「After Guidance」的写作助手中生效");
+    expect(container.textContent).not.toContain("第 2 层");
+    expect(container.textContent).not.toContain("磁盘路径");
+    expect(container.textContent).not.toContain("scope_paths");
+    expect(container.textContent).not.toContain("子 Skill");
+    expect(container.textContent).not.toContain("系统提示词");
+  });
+
+  it("在 Tutorial 管理多层指南并支持代理输入框 /指令 补全执行", async () => {
+    const treeBefore = makeSampleSkillTree();
+    const createdChild: client.SkillNode = {
+      id: "指南/正文/服装描写/雨衣",
+      parent_id: "指南/正文/服装描写",
+      dir_path: "指南/正文/服装描写/雨衣",
+      file_path: "指南/正文/服装描写/雨衣/SKILL.md",
+      depth: 3,
+      branch: "manuscript",
+      is_builtin_branch: false,
+      is_root: false,
+      on_disk: true,
+      name: "雨衣细节",
+      description: "油布雨衣质感",
+      command: "雨衣",
+      trigger: "manual",
+      enabled: true,
+      scope_paths: [],
+      body: "# 雨衣细节\n\n",
+      book_meta: null,
+      children: [],
+    };
+    const treeAfterCreate = makeSampleSkillTree();
+    treeAfterCreate.root.children[0]!.children[0]!.children.push(createdChild);
+    mocks.skillTreeGet
+      .mockResolvedValueOnce(treeAfterCreate)
+      .mockResolvedValueOnce(treeBefore);
+    mocks.skillCreateChild.mockResolvedValue(createdChild);
+    mocks.skillDeleteNode.mockResolvedValue(null);
+
+    await click("Tutorial");
+    expect(container.querySelector("main h1")?.textContent).toBe("After Guidance");
+    expect(container.textContent).toContain("仅可修改内容");
+    expect(container.textContent).not.toContain("作用域隔离");
+    expect(container.textContent).not.toContain("分区总纲为固定层级");
+    expect(container.textContent).not.toContain("已保存文件");
+    expect(container.textContent).not.toContain("默认模板");
+    expect(container.textContent).toContain("Before Guidance · 设定");
+    expect(container.textContent).toContain("Before Guidance · 资料");
+    expect(container.querySelector('main button')?.textContent).not.toBe("移入回收站");
+    expect(
+      Array.from(container.querySelectorAll("main button")).some(
+        (btn) => btn.textContent?.trim() === "移入回收站",
+      ),
+    ).toBe(false);
+    expect(
+      Array.from(container.querySelectorAll("main button")).some(
+        (btn) => btn.textContent?.trim() === "保存总纲",
+      ),
+    ).toBe(true);
+    expect(container.querySelector('main input[type="checkbox"]')).toBeNull();
+
+    await click("服装描写");
+    await click("新建细则");
+
+    const dialog = container.querySelector('[role="dialog"]');
+    const nameInput = dialog?.querySelector<HTMLInputElement>("input");
+    expect(nameInput).not.toBeNull();
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        nameInput,
+        "雨衣细节",
+      );
+      nameInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("创建并打开");
+
+    expect(mocks.skillCreateChild).toHaveBeenCalledWith(
+      "1",
+      expect.objectContaining({
+        parent_dir: "指南/正文/服装描写",
+        name: "雨衣细节",
+      }),
+    );
+    expect(container.querySelector("main h1")?.textContent).toBe("雨衣细节");
+
+    await click("移入回收站");
+    const confirmBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((btn) => btn.textContent === "移入回收站");
+    await actAndFlush(() => confirmBtn?.click());
+    expect(mocks.skillDeleteNode).toHaveBeenCalledWith("1", "指南/正文/服装描写/雨衣");
+
+    // 切到 After 正文区，验证输入框 `/` 菜单只列出当前分支装配后的指令
+    await click("After");
+    mockAgentConversation();
+    mocks.agentComplete.mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "已按服装描写规范润色。" }),
+    );
+    await click("写作助手");
+    await click("新对话");
+
+    const input = container.querySelector<HTMLTextAreaElement>("aside#writing-assistant textarea");
+    expect(input).not.toBeNull();
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "/",
+      );
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const listbox = container.querySelector('[role="listbox"][aria-label="快捷 /指令"]');
+    expect(listbox).not.toBeNull();
+    expect(listbox?.textContent).toContain("/服装描写");
+    expect(listbox?.textContent).toContain("After Guidance / 服装描写");
+    expect(listbox?.textContent).toContain("/compact");
+    expect(listbox?.textContent).not.toContain("/本书综述");
+    expect(listbox?.textContent).not.toContain("· After Guidance");
+    expect(listbox?.textContent).not.toContain("Before Guidance");
+
+    const optionBtn = Array.from(listbox?.querySelectorAll("button") ?? []).find((btn) =>
+      btn.textContent?.includes("/服装描写"),
+    );
+    await actAndFlush(() =>
+      optionBtn?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })),
+    );
+    expect(container.textContent).toContain("将按 /服装描写（服装描写）执行");
+
+    await sendAgentMessage("/服装描写 把外套描写改成旧油布质感");
+    const callPayload = String(mocks.agentComplete.mock.calls[0]?.[0] ?? "");
+    expect(callPayload).toContain("优先写出布料质感与雨水痕迹");
   });
 });

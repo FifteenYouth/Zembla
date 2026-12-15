@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod file;
+pub mod skills;
 pub mod system;
 pub mod tree;
 pub mod work;

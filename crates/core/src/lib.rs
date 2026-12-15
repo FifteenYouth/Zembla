@@ -15,6 +15,7 @@ pub mod links;
 pub mod naming;
 pub mod outline;
 pub mod path;
+pub mod skill;
 pub mod tree;
 pub mod wordcount;
 pub mod work;

@@ -7,6 +7,7 @@ import {
   agentLoadSession,
   agentUpdateSession,
   getAgentSettings,
+  skillTreeGet,
   type AgentChange,
   type AgentEffort,
   type AgentMessage,
@@ -264,6 +265,11 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
           messageSaved = true;
           setSession(saved, true);
           const history = buildCompactedHistoryPayload(saved.messages);
+          const skillTree =
+            typeof skillTreeGet === "function"
+              ? await skillTreeGet(workId).catch(() => null)
+              : null;
+          if (!isCurrent()) return;
           let modelContext: unknown[] | undefined;
           let finalReasoning: string | undefined;
           const controller = new AbortController();
@@ -276,6 +282,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               preferences: saved.preferences,
               history,
               activePath,
+              skillTree,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,

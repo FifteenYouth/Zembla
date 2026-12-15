@@ -26,7 +26,11 @@ import {
 } from "../ipc/client";
 import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
 import type { AgentPermission, NavigateResult } from "../features/agent/harness";
+import { findSkillNodeById } from "../features/agent/skills-context";
 import type { WorkInfo } from "../ipc/bindings";
+import { WorkPreferenceView } from "../features/preference/WorkPreferenceView";
+import { SkillEditorPane } from "../features/skills/SkillEditorPane";
+import { skillsChangedEvent, useSkillTreeStore } from "../features/skills/store";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import { EntryDialog, type EntryTarget } from "../features/workspace/entry-dialog";
 import { EntryLibrary } from "../features/workspace/entry-library";
@@ -123,6 +127,24 @@ export function App() {
     setWorkReadOnly(work?.read_only ?? false);
     if (!work) clearEditor();
   }, [work, clearEditor, setWorkReadOnly]);
+
+  const loadSkillTree = useSkillTreeStore((s) => s.load);
+  const selectSkillNode = useSkillTreeStore((s) => s.select);
+  const resetSkillTree = useSkillTreeStore((s) => s.reset);
+  const workId = work?.id ?? null;
+
+  useEffect(() => {
+    if (!workId) {
+      resetSkillTree();
+      return;
+    }
+    void loadSkillTree(workId);
+  }, [workId, loadSkillTree, resetSkillTree]);
+
+  useEffect(() => {
+    if (!workId || folderRevision === 0) return;
+    void loadSkillTree(workId, { silent: true });
+  }, [workId, folderRevision, loadSkillTree]);
 
   useEffect(() => {
     if (!work) return;
@@ -292,8 +314,26 @@ export function App() {
     const resolvedPath =
       matchedFolder?.files.find((file) => file.toLowerCase() === lower) ?? targetPath;
     const rawId = matchedFolder?.id;
-    const targetArea: WorkspaceArea | undefined =
-      rawId === "guide" ? "board" : rawId;
+    const targetArea: WorkspaceArea | undefined = rawId;
+
+    if (targetArea === "guide") {
+      if (selectedFolder !== "guide") {
+        const switched = await onSelectFolder("guide");
+        if (!switched) {
+          return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
+        }
+      }
+      const tree = useSkillTreeStore.getState().tree;
+      const matchedNode = tree ? findSkillNodeById(tree.root, resolvedPath) : null;
+      if (matchedNode?.is_root) {
+        await onSelectFolder("preference");
+        return { opened: true, area: "preference" };
+      }
+      if (matchedNode) {
+        selectSkillNode(matchedNode.id);
+      }
+      return { opened: true, area: "guide" };
+    }
 
     if (targetArea === "entry" || targetArea === "material") {
       setEntryTarget({
@@ -343,6 +383,22 @@ export function App() {
 
   async function showMaterialShelf(shelf: string | null) {
     if (selectedFolder === "material" || await onSelectFolder("material")) setMaterialShelf(shelf);
+  }
+
+  async function jumpToSkill(skillId?: string) {
+    if (selectedFolder !== "guide") {
+      const switched = await onSelectFolder("guide");
+      if (!switched) return;
+    }
+    if (skillId) {
+      selectSkillNode(skillId);
+    }
+  }
+
+  async function jumpToPreference() {
+    if (selectedFolder !== "preference") {
+      await onSelectFolder("preference");
+    }
   }
 
   async function onCreateDraft(folder: WorkFolderId, title: string, parent: string | null) {
@@ -420,6 +476,17 @@ export function App() {
       }
       setApplyingAgentChange(true);
       const path = await agentApplyChange(work.id, selectedFolder, proposal.id, approval);
+      const guidesDir = (useSkillTreeStore.getState().tree?.guides_dir ?? "指南").toLowerCase();
+      const guidesPrefix = `${guidesDir}/`;
+      const isGuideChange =
+        proposal.path.toLowerCase().startsWith(guidesPrefix) ||
+        path.toLowerCase().startsWith(guidesPrefix);
+      if (isGuideChange) {
+        await loadSkillTree(work.id, { silent: true });
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent(skillsChangedEvent));
+        }
+      }
       if (current?.toLowerCase() === proposal.path.toLowerCase()) {
         if (proposal.kind === "trash") clearEditor();
         if (proposal.kind === "edit") await handleExternalFileChanged(current, "modified");
@@ -454,8 +521,11 @@ export function App() {
       {work ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <FolderNavigation
+            workId={work.id}
             selected={selectedFolder}
             onSelect={onSelectFolder}
+            onJumpToSkill={(skillId) => void jumpToSkill(skillId)}
+            onJumpToPreference={() => void jumpToPreference()}
             activePath={selectedPath}
             visible={sidebarVisible}
             onCollapse={() => setSidebarVisible(false)}
@@ -642,15 +712,28 @@ export function App() {
                   );
                 }}
               />
+            ) : selectedFolder === "preference" ? (
+              <WorkPreferenceView
+                workId={work.id}
+                readOnly={work.read_only || closing}
+                onTitleUpdated={(nextTitle) =>
+                  setWork((current) => (current ? { ...current, title: nextTitle } : current))
+                }
+                onOpenTutorial={(skillId) => void jumpToSkill(skillId)}
+              />
+            ) : selectedFolder === "guide" ? (
+              <SkillEditorPane
+                workId={work.id}
+                readOnly={work.read_only || closing}
+                onOpenPreference={() => void jumpToPreference()}
+              />
             ) : !canEditFiles ? (
               <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
                 <div className="w-full max-w-[68ch]">
                   <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
                     {tf.areas[selectedFolder].cn}
                   </h1>
-                  <p className="mt-2 text-[13px] text-ink-soft">
-                    {selectedFolder === "preference" ? tf.preferencePending : tf.panelPending}
-                  </p>
+                  <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
                 </div>
               </div>
             ) : selectedPath ? (

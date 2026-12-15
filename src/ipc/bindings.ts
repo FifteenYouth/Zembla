@@ -55,6 +55,12 @@ export const commands = {
 	agentWebFetch: (workId: string, url: string, maxChars: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentWebFetchResult_Serialize>("agent_web_fetch", { workId, url, maxChars }, options),
 	agentListMaterials: (workId: string, shelf: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentMaterialItem_Serialize[]>("agent_list_materials", { workId, shelf }, options),
 	agentExtractMaterial: (workId: string, path: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentExtractedMaterial_Serialize>("agent_extract_material", { workId, path, startLine, endLine }, options),
+	skillTreeGet: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_tree_get", { workId }, options),
+	skillSaveRoot: (workId: string, input: SaveRootSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SaveRootSkillResult_Serialize>("skill_save_root", { workId, input }, options),
+	skillSaveNode: (workId: string, input: SaveSkillNodeDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SkillNodeDto_Serialize>("skill_save_node", { workId, input }, options),
+	skillCreateChild: (workId: string, input: CreateChildSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SkillNodeDto_Serialize>("skill_create_child", { workId, input }, options),
+	skillDeleteNode: (workId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("skill_delete_node", { workId, dirPath }, options),
+	skillInitDefaults: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_init_defaults", { workId }, options),
 	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
 	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
 	/**  打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。 */
@@ -841,7 +847,29 @@ export type AppError_Serialize = {
 	detail: string | null,
 };
 
+export type BookLengthDto = "short" | "novella" | "long";
+
+export type BookMetaDto = {
+	title: string,
+	genre: string,
+	style: string,
+	length: BookLengthDto,
+	summary: string,
+	audience: string,
+};
+
 export type ConflictResolutionChoice = "keep_editor" | "use_disk" | "keep_both";
+
+export type CreateChildSkillDtoInput = {
+	parent_dir: string,
+	name: string,
+	description: string,
+	command: string,
+	trigger: SkillTriggerDto,
+	enabled: boolean,
+	scope_paths: string[],
+	body: string,
+};
 
 export type EntryCard = EntryCard_Serialize | EntryCard_Deserialize;
 
@@ -1156,7 +1184,103 @@ export type ResourceTreeNodeInfo_Serialize = {
 	children: ResourceTreeNodeInfo_Serialize[],
 };
 
+export type SaveRootSkillDtoInput = {
+	name: string,
+	description: string,
+	command: string,
+	trigger: SkillTriggerDto,
+	enabled: boolean,
+	scope_paths: string[],
+	body: string,
+	book_meta: BookMetaDto,
+};
+
+export type SaveRootSkillResult = SaveRootSkillResult_Serialize | SaveRootSkillResult_Deserialize;
+
+export type SaveRootSkillResult_Deserialize = {
+	root: SkillNodeDto_Deserialize,
+	work_title: string,
+};
+
+export type SaveRootSkillResult_Serialize = {
+	root: SkillNodeDto_Serialize,
+	work_title: string,
+};
+
+export type SaveSkillNodeDtoInput = {
+	file_path: string,
+	name: string,
+	description: string,
+	command: string,
+	trigger: SkillTriggerDto,
+	enabled: boolean,
+	scope_paths: string[],
+	body: string,
+};
+
 export type SaveTrigger = "auto" | "manual";
+
+export type SkillBranchDto = "manuscript" | "outline" | "entry" | "material" | "board";
+
+export type SkillNodeDto = SkillNodeDto_Serialize | SkillNodeDto_Deserialize;
+
+export type SkillNodeDto_Deserialize = {
+	id: string,
+	parent_id?: string | null,
+	dir_path: string,
+	file_path: string,
+	depth: number,
+	branch?: SkillBranchDto | null,
+	is_root: boolean,
+	is_builtin_branch: boolean,
+	on_disk: boolean,
+	name: string,
+	description: string,
+	command: string,
+	trigger: SkillTriggerDto,
+	enabled: boolean,
+	scope_paths: string[],
+	body: string,
+	book_meta?: BookMetaDto | null,
+	children: SkillNodeDto_Deserialize[],
+};
+
+export type SkillNodeDto_Serialize = {
+	id: string,
+	parent_id: string | null,
+	dir_path: string,
+	file_path: string,
+	depth: number,
+	branch: SkillBranchDto | null,
+	is_root: boolean,
+	is_builtin_branch: boolean,
+	on_disk: boolean,
+	name: string,
+	description: string,
+	command: string,
+	trigger: SkillTriggerDto,
+	enabled: boolean,
+	scope_paths: string[],
+	body: string,
+	book_meta: BookMetaDto | null,
+	children: SkillNodeDto_Serialize[],
+};
+
+export type SkillTreeDto = SkillTreeDto_Serialize | SkillTreeDto_Deserialize;
+
+export type SkillTreeDto_Deserialize = {
+	work_id: string,
+	guides_dir: string,
+	root: SkillNodeDto_Deserialize,
+};
+
+export type SkillTreeDto_Serialize = {
+	work_id: string,
+	guides_dir: string,
+	root: SkillNodeDto_Serialize,
+};
+
+export type SkillTriggerDto = "always" | "manual";
 
 export type TreeMutationResult = TreeMutationResult_Serialize | TreeMutationResult_Deserialize;
 

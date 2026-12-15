@@ -21,6 +21,7 @@ pub mod lock;
 pub mod op_log;
 pub mod path_inspection;
 pub mod recent;
+pub mod skills;
 pub mod snapshots;
 pub mod tree;
 pub mod watcher;

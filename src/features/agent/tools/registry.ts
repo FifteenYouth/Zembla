@@ -19,7 +19,23 @@ const frontmatterValueSchema = z.union([
   z.array(z.string().min(1).max(1024)).max(50),
 ]);
 
-const writableAreas = ["manuscript", "outline", "entry", "material", "board"] as const;
+const writableAreas = ["manuscript", "outline", "entry", "material", "guide"] as const;
+const guideDelegateAreas = [
+  "preference",
+  "manuscript",
+  "outline",
+  "entry",
+  "material",
+  "board",
+] as const;
+const nonPreferenceAreas = [
+  "manuscript",
+  "outline",
+  "entry",
+  "material",
+  "board",
+  "guide",
+] as const;
 
 export const toolArgs = {
   list_files: z.object({ directory: z.string().max(1024).nullish() }).strict(),
@@ -257,6 +273,15 @@ export const toolArgs = {
       max_steps: z.number().int().min(1).max(10).optional(),
     })
     .strict(),
+  delegate_guide: z
+    .object({
+      instruction: z.string().trim().min(2).max(1200),
+      target_branch: z
+        .enum(["root", "manuscript", "outline", "entry", "material", "board"])
+        .optional(),
+      max_steps: z.number().int().min(1).max(10).optional(),
+    })
+    .strict(),
   run_command: z
     .object({
       command: z.string().min(1).max(4096),
@@ -279,7 +304,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   list_files: {
     name: "list_files",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "List up to 200 Markdown paths in the active work. Optionally use a work-relative directory prefix. Prefer list_directory when metadata or pattern filtering helps.",
   },
@@ -293,21 +318,21 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   read_file: {
     name: "read_file",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Read a Markdown document by full work-relative path. Supports optional 1-based start_line and end_line for large files (up to 2 MiB). Always returns full-file base_hash and frontmatter entry_refs.",
   },
   search_text: {
     name: "search_text",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Search managed Markdown files in the active work by keyword or regular expression. Returns file path, 1-based line, column, and truncated snippet.",
   },
   get_editor_context: {
     name: "get_editor_context",
     risk: "ui_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Inspect the currently open editor: active_path, edit/source mode, dirty unsaved state, read_only flag, selected text, line range, and surrounding context.",
   },
@@ -321,14 +346,14 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   search_entries: {
     name: "search_entries",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Search story setting/entry cards (Before) by optional query and category subfolder, matching titles, aliases, summaries, paths, or body text.",
   },
   find_backlinks: {
     name: "find_backlinks",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Find all [[wikilink]] backlinks across the work that reference a target entry/document name or relative path, with 1-based line numbers and snippets.",
   },
@@ -351,14 +376,14 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "read_only",
     areas: "all",
     description:
-      "List writing guides (Forge) in the active work with their path, name, description, and word count.",
+      "List visible Skill guides (root overview and current branch subtree) in the active work with path, name, description, and word count.",
   },
   read_guide: {
     name: "read_guide",
     risk: "read_only",
     areas: "all",
     description:
-      "Read a writing guide (Forge) by guide name, folder name, or work-relative path.",
+      "Read a Skill guide visible to the current branch by guide name, folder name, or work-relative path.",
   },
   ask_user: {
     name: "ask_user",
@@ -426,21 +451,21 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   list_snapshots: {
     name: "list_snapshots",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "List historical snapshots for a managed file (newest first), including snapshot_id, timestamp, source, label, and size.",
   },
   read_snapshot: {
     name: "read_snapshot",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Read text from a historical snapshot_id with optional 1-based start_line and end_line pagination.",
   },
   diff_snapshots: {
     name: "diff_snapshots",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Show unified diff between two snapshots (from_snapshot_id vs to_snapshot_id), or between from_snapshot_id and current disk content when to_snapshot_id is omitted.",
   },
@@ -461,14 +486,14 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   add_annotation: {
     name: "add_annotation",
     risk: "workspace_write",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Add a review annotation anchored to an exact quote in a managed Markdown file without modifying the Markdown text.",
   },
   resolve_annotation: {
     name: "resolve_annotation",
     risk: "workspace_write",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description: "Mark an existing annotation_id as resolved (default true) or reopen it.",
   },
   update_plan: {
@@ -488,28 +513,28 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   web_search: {
     name: "web_search",
     risk: "network",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Search the public web for external historical, technical, or factual references using the user's configured search provider. Never put private manuscript prose in queries.",
   },
   web_fetch: {
     name: "web_fetch",
     risk: "network",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Fetch clean readable text from a public HTTPS webpage URL for factual reference (localhost and private IPs are blocked).",
   },
   list_materials: {
     name: "list_materials",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "List all reference files under the work's materials/inbox folders (including .pdf, .docx, .txt, .html, .rtf, and .md) with format and size.",
   },
   extract_material: {
     name: "extract_material",
     risk: "read_only",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Extract paginated plain text from a non-Markdown reference file in the materials folder (.pdf, .docx, .txt, .csv, .json, .html, .xml, .rtf).",
   },
@@ -520,10 +545,17 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     description:
       "Delegate a multi-file read-only cross-checking or continuity research task to a bounded subagent with its own context window, returning concise cited findings.",
   },
+  delegate_guide: {
+    name: "delegate_guide",
+    risk: "workspace_write",
+    areas: guideDelegateAreas,
+    description:
+      "Delegate reading, creating, or editing Skill guides (指南/SKILL.md, branch guidance, or custom child Skills) to the Guide subagent (指南助手). Use whenever the author asks to record a new writing rule, adjust a guide/Skill, or update the book overview during any stage of writing.",
+  },
   run_command: {
     name: "run_command",
     risk: "shell",
-    areas: "all",
+    areas: nonPreferenceAreas,
     description:
       "Execute a shell command inside the active work directory using the detected Windows shell. Prefer dedicated file tools for reading, searching, or editing managed Markdown.",
   },

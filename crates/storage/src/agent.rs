@@ -617,8 +617,8 @@ pub fn writable_kind_for_area(area: conversations::Area) -> Option<FileKind> {
         conversations::Area::Outline => Some(FileKind::Outline),
         conversations::Area::Entry => Some(FileKind::Entry),
         conversations::Area::Material => Some(FileKind::Material),
-        conversations::Area::Board => Some(FileKind::Guide),
-        conversations::Area::Preference => None,
+        conversations::Area::Guide => Some(FileKind::Guide),
+        conversations::Area::Board | conversations::Area::Preference => None,
     }
 }
 
@@ -792,6 +792,24 @@ fn ensure_parent_ready(root: &WorkRoot, home: &WorkPath, parent: &WorkPath) -> R
     }
 }
 
+fn ensure_guide_parent_ready(root: &WorkRoot, parent: &WorkPath) -> Result<()> {
+    let mut prefix = String::new();
+    for segment in parent.as_str().split('/').filter(|s| !s.is_empty()) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(segment);
+        let wp = WorkPath::new(&prefix)?;
+        match root.inspect_entry(&wp) {
+            Ok(entry) if entry.is_dir => continue,
+            Ok(_) => return Err(Error::InvalidPath("目标上级路径不是目录。".into())),
+            Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => break,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 pub fn verify_create_in_area(
     root: &WorkRoot,
     manifest: &Manifest,
@@ -807,7 +825,11 @@ pub fn verify_create_in_area(
         .ok_or_else(|| Error::InvalidPath("新文件必须位于当前分区目录中。".into()))?;
     let parent_wp = WorkPath::new(parent)?;
     let home = area_directory(&manifest.groups, kind)?;
-    ensure_parent_ready(root, &home, &parent_wp)?;
+    if kind == FileKind::Guide {
+        ensure_guide_parent_ready(root, &parent_wp)?;
+    } else {
+        ensure_parent_ready(root, &home, &parent_wp)?;
+    }
     match root.inspect_entry(path) {
         Ok(_) => Err(Error::AlreadyExists),
         Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => Ok(()),
@@ -832,6 +854,17 @@ pub fn create_document_in_area(
         Err(Error::Io(ref err)) if err.kind() == ErrorKind::NotFound
     ) {
         root.create_dir_all(&home)?;
+    }
+    if kind == FileKind::Guide
+        && let Some((parent, _)) = path.as_str().rsplit_once('/')
+    {
+        let parent_wp = WorkPath::new(parent)?;
+        if matches!(
+            root.inspect_entry(&parent_wp),
+            Err(Error::Io(ref err)) if err.kind() == ErrorKind::NotFound
+        ) {
+            root.create_dir_all(&parent_wp)?;
+        }
     }
     let created = root.create_file(path, content.as_bytes())?;
     ensure_file_indexed(root, db, manifest, &created).map_err(|source| Error::DraftCreated {
@@ -1398,19 +1431,29 @@ mod tests {
             area_destination(&manifest, conversations::Area::Preference, None, "设置.md",).is_err()
         );
 
-        // 3. 大纲/指南（Board）各自只能在对应分区写
+        // 3. 指南（Guide）只能在指南分区写，Board（工作台）不可修改指南文件
         let guide_dir = WorkPath::new("指南/文风").unwrap();
+        assert!(
+            create_directory_in_area(
+                &root,
+                &db,
+                &manifest,
+                conversations::Area::Board,
+                &guide_dir,
+            )
+            .is_err()
+        );
         create_directory_in_area(
             &root,
             &db,
             &manifest,
-            conversations::Area::Board,
+            conversations::Area::Guide,
             &guide_dir,
         )
         .unwrap();
         let guide_file = area_destination(
             &manifest,
-            conversations::Area::Board,
+            conversations::Area::Guide,
             Some(&guide_dir),
             "SKILL.md",
         )
@@ -1419,7 +1462,7 @@ mod tests {
             &root,
             &db,
             &manifest,
-            conversations::Area::Board,
+            conversations::Area::Guide,
             &guide_file,
             "# 文风",
         )
@@ -1467,5 +1510,68 @@ mod tests {
         assert!(root.exists_exact_case(&lin_xiao).unwrap());
         let ch1_after = String::from_utf8(root.read(&ch1).unwrap()).unwrap();
         assert_eq!(ch1_after, "雨停后，[[林晓]]推开门。\n");
+    }
+
+    #[test]
+    fn allows_nested_skill_creation_in_guide_area_and_blocks_file_ancestors() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(temp.path(), "指南嵌套", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let manifest = crate::work::read_manifest(&dir).unwrap();
+
+        let nested_skill = WorkPath::new("指南/正文/服装描写/SKILL.md").unwrap();
+        verify_create_in_area(
+            &root,
+            &manifest,
+            conversations::Area::Guide,
+            &nested_skill,
+            "---\nname: 服装描写\n---\n\n注意面料质感。\n",
+        )
+        .unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Guide,
+            &nested_skill,
+            "---\nname: 服装描写\n---\n\n注意面料质感。\n",
+        )
+        .unwrap();
+        assert!(root.exists_exact_case(&nested_skill).unwrap());
+
+        let file_blocking = WorkPath::new("指南/占位.md").unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Guide,
+            &file_blocking,
+            "占位文件",
+        )
+        .unwrap();
+        let blocked_child = WorkPath::new("指南/占位.md/SKILL.md").unwrap();
+        assert!(
+            verify_create_in_area(
+                &root,
+                &manifest,
+                conversations::Area::Guide,
+                &blocked_child,
+                "非法子项",
+            )
+            .is_err()
+        );
+
+        let outside = WorkPath::new("正文/越权/SKILL.md").unwrap();
+        assert!(
+            verify_create_in_area(
+                &root,
+                &manifest,
+                conversations::Area::Guide,
+                &outside,
+                "越权",
+            )
+            .is_err()
+        );
     }
 }

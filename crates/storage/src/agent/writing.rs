@@ -814,14 +814,80 @@ fn guide_name_and_description(text: &str, path: &WorkPath) -> (String, Option<St
     (name, description)
 }
 
-/// 列出作品内 Forge 指南目录下的所有指南文档。
-pub fn list_guides(root: &WorkRoot, db: &WorkDb, manifest: &Manifest) -> Result<Vec<GuideSummary>> {
+fn guide_visible_for_area(
+    path: &WorkPath,
+    manifest: &Manifest,
+    area: Option<crate::agent::conversations::Area>,
+) -> bool {
+    use crate::agent::conversations::Area;
+    use zembla_core::skill::SkillBranch;
+
+    let Some(area) = area else {
+        return true;
+    };
+    if area == Area::Guide {
+        return true;
+    }
+
+    let guides_norm = manifest
+        .groups
+        .guides
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    let guides_key = comparison_key(if guides_norm.is_empty() {
+        "指南"
+    } else {
+        &guides_norm
+    });
+    let path_key = comparison_key(path.as_str());
+    if path_key == format!("{guides_key}/skill.md") {
+        return true;
+    }
+
+    let branch = match area {
+        Area::Manuscript => SkillBranch::Manuscript,
+        Area::Outline => SkillBranch::Outline,
+        Area::Entry => SkillBranch::Entry,
+        Area::Material => SkillBranch::Material,
+        Area::Board => SkillBranch::Board,
+        Area::Preference => return false,
+        Area::Guide => return true,
+    };
+
+    let branch_prefix = format!("{guides_key}/{}/", comparison_key(branch.folder_name()));
+    if path_key.starts_with(&branch_prefix) {
+        return true;
+    }
+
+    // 正文分支兼容旧版顶层指南（如 `指南/克制文风/SKILL.md`），但不含另外四个分支目录。
+    if branch == SkillBranch::Manuscript
+        && let Some(rest) = path_key.strip_prefix(&format!("{guides_key}/"))
+        && let Some((first_seg, _)) = rest.split_once('/')
+    {
+        return SkillBranch::from_folder_name(first_seg).is_none();
+    }
+
+    false
+}
+
+/// 列出作品内指定助手可访问的指南文档（根综述与对应分支子树）。
+pub fn list_guides(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    area: Option<crate::agent::conversations::Area>,
+) -> Result<Vec<GuideSummary>> {
     let mut active = list_active_files(db)?;
     active.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
 
     let mut out = Vec::new();
     for file in active {
-        if file.kind != FileKind::Guide || !readable(&file.path, manifest) {
+        if file.kind != FileKind::Guide
+            || !readable(&file.path, manifest)
+            || !guide_visible_for_area(&file.path, manifest, area)
+        {
             continue;
         }
         let text = read_text_for_stats(root, &file.path).unwrap_or_default();
@@ -837,12 +903,13 @@ pub fn list_guides(root: &WorkRoot, db: &WorkDb, manifest: &Manifest) -> Result<
     Ok(out)
 }
 
-/// 按指南名称、目录名或作品相对路径读取单篇指南正文。
+/// 按指南名称、目录名或作品相对路径读取单篇指南正文（遵循区域子树权限隔离）。
 pub fn read_guide(
     root: &WorkRoot,
     db: &WorkDb,
     manifest: &Manifest,
     name_or_path: &str,
+    area: Option<crate::agent::conversations::Area>,
 ) -> Result<GuideDocument> {
     let trimmed = name_or_path.trim();
     if trimmed.is_empty() {
@@ -851,9 +918,13 @@ pub fn read_guide(
 
     let mut active = list_active_files(db)?;
     active.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
-    let guides: Vec<IndexedFile> = active
+    let all_guides: Vec<IndexedFile> = active
         .into_iter()
         .filter(|file| file.kind == FileKind::Guide && readable(&file.path, manifest))
+        .collect();
+    let visible_guides: Vec<&IndexedFile> = all_guides
+        .iter()
+        .filter(|file| guide_visible_for_area(&file.path, manifest, area))
         .collect();
 
     let query_norm = trimmed.replace('\\', "/");
@@ -862,7 +933,7 @@ pub fn read_guide(
     let mut by_name = Vec::new();
     let mut names: HashMap<String, String> = HashMap::new();
 
-    for file in &guides {
+    for file in &visible_guides {
         let text = read_text_for_stats(root, &file.path).unwrap_or_default();
         let (guide_name, _) = guide_name_and_description(&text, &file.path);
         names.insert(file.path.to_string(), guide_name.clone());
@@ -895,6 +966,24 @@ pub fn read_guide(
             "找到多篇匹配该名称的指南，请改用完整路径：{joined}"
         )));
     } else {
+        let blocked = all_guides.iter().any(|file| {
+            if guide_visible_for_area(&file.path, manifest, area) {
+                return false;
+            }
+            let text = read_text_for_stats(root, &file.path).unwrap_or_default();
+            let (guide_name, _) = guide_name_and_description(&text, &file.path);
+            let stem = file_stem_fallback(&file.path);
+            let parent_dir = file.path.as_str().rsplit('/').nth(1).unwrap_or("");
+            comparison_key(file.path.as_str()) == query_key
+                || comparison_key(&guide_name) == query_key
+                || comparison_key(&stem) == query_key
+                || (!parent_dir.is_empty() && comparison_key(parent_dir) == query_key)
+        });
+        if blocked {
+            return Err(Error::InvalidPath(
+                "当前工作区助手只能读取全书综述或所属分支内的指南，无权跨分支读取。".into(),
+            ));
+        }
         return Err(Error::InvalidPath("未找到对应的指南文档。".into()));
     };
 
@@ -1023,12 +1112,55 @@ mod tests {
                 .any(|dir| dir.directory == "正文" && dir.file_count == 2)
         );
 
-        let guides = list_guides(&root, &db, &manifest).unwrap();
+        let guides = list_guides(&root, &db, &manifest, None).unwrap();
         assert_eq!(guides.len(), 1);
         assert_eq!(guides[0].name, "克制文风");
 
-        let guide_doc = read_guide(&root, &db, &manifest, "克制文风").unwrap();
+        let guide_doc = read_guide(&root, &db, &manifest, "克制文风", None).unwrap();
         assert_eq!(guide_doc.path, "指南/克制文风/SKILL.md");
         assert!(guide_doc.slice.text.contains("多写动作"));
+    }
+
+    #[test]
+    fn enforces_guide_subtree_isolation_by_area() {
+        use crate::agent::conversations::Area;
+        let (_tmp, root, db, manifest) = setup_writing_work();
+
+        for (rel, body) in [
+            ("指南/SKILL.md", "---\nname: 本书综述\n---\n全书基调"),
+            (
+                "指南/正文/服装/SKILL.md",
+                "---\nname: 服装描写\n---\n服装细节",
+            ),
+            (
+                "指南/大纲/节奏/SKILL.md",
+                "---\nname: 大纲节奏\n---\n节奏规范",
+            ),
+        ] {
+            let wp = WorkPath::new(rel).unwrap();
+            let (parent, _) = wp.as_str().rsplit_once('/').unwrap();
+            root.create_dir_all(&WorkPath::new(parent).unwrap())
+                .unwrap();
+            root.write(&wp, body.as_bytes()).unwrap();
+        }
+        scan_work(&root, &db, &manifest).unwrap();
+
+        let pref_guides = list_guides(&root, &db, &manifest, Some(Area::Preference)).unwrap();
+        assert_eq!(pref_guides.len(), 1);
+        assert_eq!(pref_guides[0].path, "指南/SKILL.md");
+
+        let outline_guides = list_guides(&root, &db, &manifest, Some(Area::Outline)).unwrap();
+        assert_eq!(outline_guides.len(), 2);
+        assert!(outline_guides.iter().any(|g| g.path == "指南/SKILL.md"));
+        assert!(
+            outline_guides
+                .iter()
+                .any(|g| g.path == "指南/大纲/节奏/SKILL.md")
+        );
+        assert!(!outline_guides.iter().any(|g| g.path.contains("服装")));
+
+        assert!(read_guide(&root, &db, &manifest, "服装描写", Some(Area::Outline)).is_err());
+        assert!(read_guide(&root, &db, &manifest, "服装描写", Some(Area::Manuscript)).is_ok());
+        assert!(read_guide(&root, &db, &manifest, "本书综述", Some(Area::Outline)).is_ok());
     }
 }

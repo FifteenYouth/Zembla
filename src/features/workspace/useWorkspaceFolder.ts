@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { useEditorStore } from "../editor/store";
 import { listWorkFolders, type WorkFolderId } from "../../ipc/client";
 
-export type WorkspaceArea = Exclude<WorkFolderId, "guide"> | "preference";
+export type WorkspaceArea = WorkFolderId | "preference";
 
 export function isWritingFolder(folder: WorkspaceArea): folder is "outline" | "manuscript" {
   return folder === "outline" || folder === "manuscript";
@@ -40,7 +40,7 @@ export function useWorkspaceFolder() {
         if (!isWorkOpen() || useEditorStore.getState().activePath !== to || switchingFile.current)
           return;
         const folder = folders.find((item) => item.files.includes(to))?.id;
-        const destination = folder === "guide" ? "board" : folder;
+        const destination: WorkspaceArea | undefined = folder;
         if (destination && isWritingFolder(destination)) {
           setSelectedFolder(destination);
           return;

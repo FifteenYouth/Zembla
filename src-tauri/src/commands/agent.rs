@@ -1545,19 +1545,27 @@ pub async fn agent_apply_change(
         let proposal = pending
             .get(&change_id)
             .filter(|proposal| {
-                proposal.area == area && proposal.db.ptr_eq(&Arc::downgrade(work.db()))
+                (proposal.area == area || proposal.area == conversations::Area::Guide)
+                    && proposal.db.ptr_eq(&Arc::downgrade(work.db()))
             })
             .ok_or_else(|| AppError::new(ErrorCode::NotFound, "文稿提议已失效，请重新生成。"))?;
+        let target_area = proposal.area;
         let file = &proposal.path;
         let manifest = work.manifest();
         let db = work.db();
         let saved = match (&proposal.change, approval) {
             (PendingAction::Create { content }, AgentApproval::Write) => {
-                agent::create_document_in_area(&root, db, manifest, area, file, content)?
+                agent::create_document_in_area(&root, db, manifest, target_area, file, content)?
             }
             (PendingAction::Edit { base_hash, content }, AgentApproval::Write) => {
                 zembla_snapshot::apply_agent_edit_in_area(
-                    &root, db, manifest, area, file, base_hash, content,
+                    &root,
+                    db,
+                    manifest,
+                    target_area,
+                    file,
+                    base_hash,
+                    content,
                 )
                 .map_err(snapshot_error)?
                 .path
@@ -1572,14 +1580,14 @@ pub async fn agent_apply_change(
                 &root,
                 db,
                 manifest,
-                area,
+                target_area,
                 file,
                 destination,
                 base_hash,
             )
             .map_err(snapshot_error)?,
             (PendingAction::CreateDir, AgentApproval::Write) => {
-                agent::create_directory_in_area(&root, db, manifest, area, file)?
+                agent::create_directory_in_area(&root, db, manifest, target_area, file)?
             }
             (
                 PendingAction::Restore {
@@ -1592,7 +1600,7 @@ pub async fn agent_apply_change(
                     &root,
                     db,
                     manifest,
-                    area,
+                    target_area,
                     file,
                     snapshot_id,
                     base_hash,
@@ -1870,12 +1878,12 @@ pub async fn agent_list_guides(
     area: String,
 ) -> Result<Vec<AgentGuideSummary>, AppError> {
     let manager = services.manager.clone();
-    conversation_area(area)?;
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
         Ok(
-            agent::writing::list_guides(&root, work.db(), work.manifest())?
+            agent::writing::list_guides(&root, work.db(), work.manifest(), Some(area))?
                 .into_iter()
                 .map(|guide| AgentGuideSummary {
                     path: guide.path,
@@ -1898,11 +1906,17 @@ pub async fn agent_read_guide(
     name_or_path: String,
 ) -> Result<AgentGuideDocument, AppError> {
     let manager = services.manager.clone();
-    conversation_area(area)?;
+    let area = conversation_area(area)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
-        let guide = agent::writing::read_guide(&root, work.db(), work.manifest(), &name_or_path)?;
+        let guide = agent::writing::read_guide(
+            &root,
+            work.db(),
+            work.manifest(),
+            &name_or_path,
+            Some(area),
+        )?;
         Ok(AgentGuideDocument {
             path: guide.path,
             name: guide.name,

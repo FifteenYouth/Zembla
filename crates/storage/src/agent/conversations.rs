@@ -9,6 +9,7 @@ pub enum Area {
     Outline,
     Entry,
     Material,
+    Guide,
     Board,
     Preference,
 }
@@ -20,6 +21,7 @@ impl Area {
             Self::Outline => "harness_outline",
             Self::Entry => "harness_entry",
             Self::Material => "harness_material",
+            Self::Guide => "harness_guide",
             Self::Board => "harness_board",
             Self::Preference => "harness_preference",
         }

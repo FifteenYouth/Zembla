@@ -19,7 +19,12 @@ import {
   agentReadSnapshot,
   agentSearchEntries,
   agentSearchText,
+  skillTreeGet,
+  type AgentChangeRequest,
+  type AgentFrontmatterEntry,
   type AgentSession,
+  type SkillNode,
+  type SkillTree,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { toolArgs, toolRegistry, type ToolName } from "./tools/registry";
@@ -45,7 +50,63 @@ const READ_ONLY_RESEARCH_TOOLS = [
   "extract_material",
 ] as const satisfies readonly ToolName[];
 
+const GUIDE_SUBAGENT_TOOLS = [
+  "list_guides",
+  "read_guide",
+  "read_file",
+  "propose_patch",
+  "propose_edit",
+  "propose_frontmatter_edit",
+  "propose_create_file",
+  "propose_create_directory",
+  "propose_rename_or_move",
+] as const satisfies readonly ToolName[];
+
 type ResearchToolName = (typeof READ_ONLY_RESEARCH_TOOLS)[number];
+type GuideToolName = (typeof GUIDE_SUBAGENT_TOOLS)[number];
+
+export type GuideSubagentBranch =
+  | "root"
+  | "manuscript"
+  | "outline"
+  | "entry"
+  | "material"
+  | "board";
+
+export type GuideDocumentMap = Map<string, { hash: string; read_only: boolean; text: string }>;
+
+export interface GuideSubagentChange {
+  path: string;
+  target_path?: string | undefined;
+  status: "applied" | "pending_user_approval";
+}
+
+export interface GuideSubagentResult {
+  instruction: string;
+  steps_used: number;
+  changes: GuideSubagentChange[];
+  summary: string;
+}
+
+export function toFrontmatterEntries(
+  set: Record<string, string | number | boolean | string[]> | undefined,
+): AgentFrontmatterEntry[] {
+  if (!set) return [];
+  return Object.entries(set).map(([key, val]) => {
+    if (typeof val === "string") {
+      return { key, value: { type: "string", value: val } };
+    }
+    if (typeof val === "boolean") {
+      return { key, value: { type: "bool", value: val } };
+    }
+    if (typeof val === "number") {
+      return Number.isInteger(val) && val >= -2147483648 && val <= 2147483647
+        ? { key, value: { type: "int", value: val } }
+        : { key, value: { type: "float", value: val } };
+    }
+    return { key, value: { type: "strings", value: val } };
+  });
+}
 
 const toolCallSchema = z.object({
   id: z.string().min(1).max(128),
@@ -79,8 +140,8 @@ const subagentPrompt = [
   "收到足够证据后立即汇总结果并输出简明中文报告（不超过 2500 字）。",
 ].join("\n");
 
-function buildResearchToolSchemas() {
-  return READ_ONLY_RESEARCH_TOOLS.map((name) => ({
+function buildToolSchemas(names: readonly ToolName[]) {
+  return names.map((name) => ({
     type: "function" as const,
     function: {
       name,
@@ -88,6 +149,58 @@ function buildResearchToolSchemas() {
       parameters: z.toJSONSchema(toolArgs[name]),
     },
   }));
+}
+
+const guideSubagentPrompt = [
+  "你是微火的「指南助手（Tutorial 子 Agent）」，在创作任意阶段受上级领域助手或总领助手委派，专门读取、创建与修订「指南/」目录下的 Skill 规范树。",
+  "结构与锁定规则：",
+  "1. 根节点（如 `指南/SKILL.md`，本书综述）与五个一级分区总纲（正文 / 大纲 / 设定 / 资料 / 工作台下的 `SKILL.md`）是固定层级，强制常驻且无 `/指令`，禁止删除、重命名、禁用或添加 `command`；修改它们时仅可编辑 Markdown 正文（根节点还可更新 title/genre/style/length/summary/audience 元数据）。",
+  "2. 自定义子 Skill（第 2 层及以下）位于对应分支目录下（例如 `指南/正文/服装描写/SKILL.md`），需含规范 YAML frontmatter（name、description、command、trigger: always|manual、enabled: true，可选 scope_paths）。",
+  "操作规则：",
+  "- 只能读取或提议修改「指南/」目录下的文件，绝不改动正文、大纲、设定或资料内容。",
+  "- 若目标 `SKILL.md` 尚未落盘（`on_disk: false`），直接用 `propose_create_file` 创建完整文件（系统会自动补全所需嵌套目录），不要先空建目录。",
+  "- 若目标 `SKILL.md` 已落盘（`on_disk: true`），必须先用 `read_file` 或 `read_guide` 读取最新内容与 `base_hash`，再使用 `propose_patch`（优先）或 `propose_edit` / `propose_frontmatter_edit` 提交修改。",
+  "- 完成读取、创建或提议修改后，立即用简明中文向调用方汇报涉及的指南路径与实际状态（`applied` 或 `pending_user_approval`）。",
+].join("\n");
+
+function flattenGuideTree(node: SkillNode, lines: string[], focusBranch?: GuideSubagentBranch) {
+  const lockFlag = node.is_root || node.is_builtin_branch ? " [锁定属性/强制常驻]" : "";
+  const diskFlag = node.on_disk ? "已落盘" : "模板未落盘";
+  const cmdFlag = node.command ? ` /${node.command}` : "";
+  lines.push(
+    `${"  ".repeat(node.depth)}- ${node.name}${cmdFlag} (${node.file_path}, depth=${node.depth}, ${diskFlag}, trigger=${node.trigger}, enabled=${node.enabled}${lockFlag})`,
+  );
+  const showBody =
+    (focusBranch === "root" && node.is_root) ||
+    (focusBranch && focusBranch !== "root" && node.is_builtin_branch && node.branch === focusBranch);
+  if (showBody && node.body.trim()) {
+    lines.push(`${"  ".repeat(node.depth + 1)}当前正文：\n${node.body.trim()}`);
+  }
+  for (const child of node.children) {
+    flattenGuideTree(child, lines, focusBranch);
+  }
+}
+
+function formatGuideTreeContext(
+  tree: SkillTree | null,
+  callerArea: WorkspaceArea,
+  targetBranch?: GuideSubagentBranch,
+): string {
+  if (!tree) return "";
+  const inferredFocus: GuideSubagentBranch | undefined =
+    targetBranch ??
+    (callerArea === "preference"
+      ? "root"
+      : callerArea === "manuscript" ||
+          callerArea === "outline" ||
+          callerArea === "entry" ||
+          callerArea === "material" ||
+          callerArea === "board"
+        ? callerArea
+        : undefined);
+  const lines = [`指南根目录：\`${tree.guides_dir}\``, "当前 Skill 树结构："];
+  flattenGuideTree(tree.root, lines, inferredFocus);
+  return lines.join("\n");
 }
 
 export async function runResearchSubagent({
@@ -110,7 +223,7 @@ export async function runResearchSubagent({
   onProgress?: (step: number, maxSteps: number, toolName: ToolName, target: string) => void;
 }): Promise<ResearchSubagentResult> {
   const stepsCap = Math.min(Math.max(1, maxSteps), 10);
-  const tools = buildResearchToolSchemas();
+  const tools = buildToolSchemas(READ_ONLY_RESEARCH_TOOLS);
   const filesRead = new Set<string>();
   const userGoal = [
     `调研目标：${goal.trim()}`,
@@ -327,5 +440,249 @@ export async function runResearchSubagent({
     steps_used: stepsUsed,
     files_read: Array.from(filesRead),
     findings: "调研步数已达上限，请缩小范围或查看已读取文件继续深入。",
+  };
+}
+
+export async function runGuideSubagent({
+  workId,
+  callerArea,
+  preferences,
+  instruction,
+  targetBranch,
+  maxSteps = 6,
+  signal,
+  isCurrent,
+  proposeGuideChange,
+  onProgress,
+}: {
+  workId: string;
+  callerArea: WorkspaceArea;
+  preferences: AgentSession["preferences"];
+  instruction: string;
+  targetBranch?: GuideSubagentBranch | undefined;
+  maxSteps?: number | undefined;
+  signal?: AbortSignal | undefined;
+  isCurrent: () => boolean;
+  proposeGuideChange: (
+    tool: ToolName,
+    request: AgentChangeRequest,
+    documents: GuideDocumentMap,
+  ) => Promise<Record<string, unknown> | undefined>;
+  onProgress?: (step: number, maxSteps: number, toolName: ToolName, target: string) => void;
+}): Promise<GuideSubagentResult> {
+  const stepsCap = Math.min(Math.max(1, maxSteps), 10);
+  const tools = buildToolSchemas(GUIDE_SUBAGENT_TOOLS);
+  const documents: GuideDocumentMap = new Map();
+  const changes: GuideSubagentChange[] = [];
+  const tree =
+    typeof skillTreeGet === "function" ? await skillTreeGet(workId).catch(() => null) : null;
+  if (signal?.aborted || !isCurrent()) {
+    throw new Error(zhCN.agent.stopped);
+  }
+
+  const userPrompt = [
+    `调用来源工作区：${callerArea}`,
+    targetBranch ? `目标分支：${targetBranch}` : "",
+    `委派任务：${instruction.trim()}`,
+    formatGuideTreeContext(tree, callerArea, targetBranch),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const messages: SubagentMessage[] = [
+    { role: "system", content: guideSubagentPrompt },
+    { role: "user", content: userPrompt },
+  ];
+
+  async function runGuideTool(name: GuideToolName, rawArgs: string): Promise<unknown> {
+    const args: unknown = JSON.parse(rawArgs);
+    switch (name) {
+      case "list_guides": {
+        toolArgs.list_guides.parse(args);
+        return await agentListGuides(workId, "guide");
+      }
+      case "read_guide": {
+        const parsed = toolArgs.read_guide.parse(args);
+        const doc = await agentReadGuide(workId, "guide", parsed.name_or_path);
+        documents.set(doc.path, {
+          hash: doc.hash,
+          read_only: doc.read_only,
+          text: doc.text,
+        });
+        return doc;
+      }
+      case "read_file": {
+        const parsed = toolArgs.read_file.parse(args);
+        const doc = await agentReadFile(
+          workId,
+          "guide",
+          parsed.path,
+          parsed.start_line ?? null,
+          parsed.end_line ?? null,
+        );
+        documents.set(parsed.path, {
+          hash: doc.hash,
+          read_only: doc.read_only,
+          text: doc.text,
+        });
+        return {
+          path: parsed.path,
+          text: doc.text,
+          base_hash: doc.hash,
+          read_only: doc.read_only,
+          ...(doc.total_lines !== undefined ? { total_lines: doc.total_lines } : {}),
+          ...(doc.start_line !== undefined ? { start_line: doc.start_line } : {}),
+          ...(doc.end_line !== undefined ? { end_line: doc.end_line } : {}),
+          ...(doc.truncated !== undefined ? { truncated: doc.truncated } : {}),
+        };
+      }
+      case "propose_patch": {
+        const { path, base_hash, edits } = toolArgs.propose_patch.parse(args);
+        const doc = documents.get(path);
+        if (doc?.hash !== base_hash || doc.read_only) {
+          return { error: "Read the latest editable guide document first." };
+        }
+        return await proposeGuideChange(name, { kind: "patch", path, base_hash, edits }, documents);
+      }
+      case "propose_edit": {
+        const { path, base_hash, content } = toolArgs.propose_edit.parse(args);
+        const doc = documents.get(path);
+        if (doc?.hash !== base_hash || doc.read_only) {
+          return { error: "Read the latest editable guide document first." };
+        }
+        return await proposeGuideChange(name, { kind: "edit", path, base_hash, content }, documents);
+      }
+      case "propose_frontmatter_edit": {
+        const { path, base_hash, set, remove } = toolArgs.propose_frontmatter_edit.parse(args);
+        const entries = toFrontmatterEntries(set);
+        const removeList = remove ?? [];
+        if (entries.length === 0 && removeList.length === 0) {
+          return { error: "Provide at least one field in set or remove." };
+        }
+        const doc = documents.get(path);
+        if (doc?.hash !== base_hash || doc.read_only) {
+          return { error: "Read the latest editable guide document first." };
+        }
+        return await proposeGuideChange(
+          name,
+          { kind: "frontmatter_edit", path, base_hash, set: entries, remove: removeList },
+          documents,
+        );
+      }
+      case "propose_create_file": {
+        const { name: file, directory, content } = toolArgs.propose_create_file.parse(args);
+        return await proposeGuideChange(
+          name,
+          { kind: "create", name: file, directory: directory ?? null, content },
+          documents,
+        );
+      }
+      case "propose_create_directory": {
+        const { path } = toolArgs.propose_create_directory.parse(args);
+        return await proposeGuideChange(name, { kind: "create_directory", path }, documents);
+      }
+      case "propose_rename_or_move": {
+        const { path, destination, base_hash } = toolArgs.propose_rename_or_move.parse(args);
+        const doc = documents.get(path);
+        if (doc?.hash !== base_hash || doc.read_only) {
+          return { error: "Read the latest editable guide document first." };
+        }
+        return await proposeGuideChange(
+          name,
+          { kind: "rename_or_move", path, destination, base_hash },
+          documents,
+        );
+      }
+    }
+  }
+
+  let stepsUsed = 0;
+  for (let step = 0; step < stepsCap; step++) {
+    if (signal?.aborted || !isCurrent()) {
+      throw new Error(zhCN.agent.stopped);
+    }
+    stepsUsed = step + 1;
+    const raw = await agentComplete(
+      JSON.stringify({ messages, tools }),
+      preferences,
+      () => {},
+    );
+    if (signal?.aborted || !isCurrent()) {
+      throw new Error(zhCN.agent.stopped);
+    }
+    const parsed = assistantSchema.parse(JSON.parse(raw));
+    if (!parsed.tool_calls?.length) {
+      const content = parsed.content?.trim() || zhCN.agent.emptyReply;
+      return {
+        instruction,
+        steps_used: stepsUsed,
+        changes,
+        summary: content.length > 8192 ? `${content.slice(0, 8192)}\n…` : content,
+      };
+    }
+    messages.push({
+      role: "assistant",
+      content: parsed.content ?? null,
+      ...(parsed.reasoning_content !== undefined
+        ? { reasoning_content: parsed.reasoning_content }
+        : {}),
+      tool_calls: parsed.tool_calls,
+    });
+    for (const call of parsed.tool_calls) {
+      if (signal?.aborted || !isCurrent()) {
+        throw new Error(zhCN.agent.stopped);
+      }
+      const allowedName = GUIDE_SUBAGENT_TOOLS.find((t) => t === call.function.name);
+      let result: unknown;
+      if (!allowedName) {
+        result = { error: `Guide subagent cannot call "${call.function.name}".` };
+      } else {
+        onProgress?.(stepsUsed, stepsCap, allowedName, call.function.name);
+        try {
+          result = await runGuideTool(allowedName, call.function.arguments);
+          if (
+            typeof result === "object" &&
+            result !== null &&
+            "path" in result &&
+            "status" in result &&
+            typeof result.path === "string" &&
+            (result.status === "applied" || result.status === "pending_user_approval")
+          ) {
+            const targetPath =
+              "target_path" in result && typeof result.target_path === "string"
+                ? result.target_path
+                : undefined;
+            changes.push({
+              path: result.path,
+              ...(targetPath ? { target_path: targetPath } : {}),
+              status: result.status,
+            });
+          }
+        } catch (err) {
+          if (
+            (err instanceof Error && err.name === "OperationStopped") ||
+            signal?.aborted ||
+            !isCurrent()
+          ) {
+            throw err;
+          }
+          result = {
+            error: err instanceof Error ? err.message : zhCN.agent.toolFailed,
+          };
+        }
+      }
+      messages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: serializeToolResult(result),
+      });
+    }
+  }
+
+  return {
+    instruction,
+    steps_used: stepsUsed,
+    changes,
+    summary: "指南助手步数已达上限，请缩小范围或分步继续调整指南。",
   };
 }

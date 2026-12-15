@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
-import type { AgentMessage } from "../../ipc/client";
+import type { AgentMessage, SkillTree } from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { runHarness } from "./harness";
@@ -38,6 +38,7 @@ const commands = vi.hoisted(() => ({
   agentWebFetch: vi.fn(),
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
+  skillTreeGet: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => commands);
 
@@ -932,14 +933,25 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
 });
 
 it("P2 工具与快照检查点批注计划导航联动验证", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(36);
+  expect(toolsForArea("manuscript")).toHaveLength(37);
   const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
+  expect(prefNames.size).toBe(13);
   expect(prefNames.has("propose_restore_snapshot")).toBe(false);
   expect(prefNames.has("propose_edit")).toBe(false);
-  expect(prefNames.has("list_snapshots")).toBe(true);
+  expect(prefNames.has("add_annotation")).toBe(false);
+  expect(prefNames.has("run_command")).toBe(false);
+  expect(prefNames.has("list_annotations")).toBe(true);
+  expect(prefNames.has("create_work_checkpoint")).toBe(true);
   expect(prefNames.has("update_plan")).toBe(true);
   expect(prefNames.has("navigate_to")).toBe(true);
-  expect(prefNames.has("add_annotation")).toBe(true);
+  expect(prefNames.has("delegate_research")).toBe(true);
+  expect(prefNames.has("delegate_guide")).toBe(true);
+  expect(toolsForArea("guide").some((item) => item.function.name === "delegate_guide")).toBe(false);
+  for (const areaKey of ["outline", "entry", "material", "board"] as const) {
+    expect(toolsForArea(areaKey).some((item) => item.function.name === "delegate_guide")).toBe(
+      true,
+    );
+  }
 
   const onPlan = vi.fn();
   const onNavigate = vi.fn().mockResolvedValue({ opened: true, area: "manuscript" });
@@ -1122,7 +1134,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
 });
 
 it("P3 扩展至 36 项工具并验证联网考据、多格式资料读取、只读调研子任务与遥测回调", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(36);
+  expect(toolsForArea("manuscript")).toHaveLength(37);
   const metricsCalls: unknown[] = [];
 
   commands.agentWebSearch.mockResolvedValue({
@@ -1369,4 +1381,309 @@ test("runHarness 分发流式思考增量、步骤间思考与最终回复思考
   expect(onStepThinking).toHaveBeenCalledExactlyOnceWith("思考片段一");
   expect(onFinalReasoning).toHaveBeenCalledExactlyOnceWith("最终思考结论");
   expect(onNotice.mock.calls[0]?.[0]).toBe("先读一下第一章。");
+});
+
+it("按 Agent 树作用域注入根综述与分支 Skill 并在触发 /指令 时追加规范要求", async () => {
+  const sampleTree: SkillTree = {
+    work_id: "w1",
+    guides_dir: "指南",
+    root: {
+      id: "指南",
+      parent_id: null,
+      dir_path: "指南",
+      file_path: "指南/SKILL.md",
+      depth: 0,
+      branch: null,
+      is_root: true,
+      is_builtin_branch: false,
+      on_disk: true,
+      name: "本书综述",
+      description: "全书总纲",
+      command: "本书综述",
+      trigger: "always",
+      enabled: true,
+      scope_paths: [],
+      body: "全书保持雨夜冷峻基调。",
+      book_meta: {
+        title: "雨城",
+        genre: "都市悬疑",
+        style: "克制冷峻",
+        length: "long",
+        summary: "十年旧案回溯",
+        audience: "成年悬疑读者",
+      },
+      children: [
+        {
+          id: "指南/正文",
+          parent_id: "指南",
+          dir_path: "指南/正文",
+          file_path: "指南/正文/SKILL.md",
+          depth: 1,
+          branch: "manuscript",
+          is_root: false,
+          is_builtin_branch: true,
+          on_disk: true,
+          name: "正文写作",
+          description: "正文基准",
+          command: "正文规范",
+          trigger: "always",
+          enabled: true,
+          scope_paths: [],
+          body: "动作描写克制。",
+          book_meta: null,
+          children: [
+            {
+              id: "指南/正文/场景规范",
+              parent_id: "指南/正文",
+              dir_path: "指南/正文/场景规范",
+              file_path: "指南/正文/场景规范/SKILL.md",
+              depth: 2,
+              branch: "manuscript",
+              is_root: false,
+              is_builtin_branch: false,
+              on_disk: true,
+              name: "场景描写规范",
+              description: "环境感官与气氛层次",
+              command: "场景规范",
+              trigger: "manual",
+              enabled: true,
+              scope_paths: ["正文/01-初入雨城"],
+              body: "先写光线与水汽，再写人物动作落点。",
+              book_meta: null,
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "指南/资料",
+          parent_id: "指南",
+          dir_path: "指南/资料",
+          file_path: "指南/资料/SKILL.md",
+          depth: 1,
+          branch: "material",
+          is_root: false,
+          is_builtin_branch: true,
+          on_disk: true,
+          name: "资料考据",
+          description: "只查民国旧报",
+          command: "资料规范",
+          trigger: "always",
+          enabled: true,
+          scope_paths: ["资料/民国旧报"],
+          body: "严禁越出指定资料目录。",
+          book_meta: null,
+          children: [],
+        },
+      ],
+    },
+  };
+
+  commands.agentComplete.mockResolvedValueOnce(
+    JSON.stringify({ role: "assistant", content: "已按场景描写规范润色选区。" }),
+  );
+
+  const reply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "/场景规范 把选中这段雨水描写润色一下" }],
+    activePath: path,
+    skillTree: sampleTree,
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(reply).toBe("已按场景描写规范润色选区。");
+  const payload = JSON.parse(String(commands.agentComplete.mock.calls[0]?.[0])) as {
+    messages: { role: string; content: string }[];
+  };
+  const systemText = payload.messages[0]?.content ?? "";
+  expect(systemText).toContain("《雨城》");
+  expect(systemText).toContain("全书保持雨夜冷峻基调");
+  expect(systemText).toContain("动作描写克制");
+  expect(systemText).toContain("先写光线与水汽，再写人物动作落点");
+  expect(systemText).toContain("get_editor_context");
+  expect(systemText).not.toContain("严禁越出指定资料目录");
+  expect(toolsForArea("guide").some((item) => item.function.name === "propose_edit")).toBe(true);
+});
+
+it("全区助手均可通过 delegate_guide 委派指南助手读取与修改指南，并遵守权限模式", async () => {
+  const guidePath = "指南/正文/SKILL.md";
+  const guideHash = "9".repeat(64);
+  const guideBefore = "---\nname: After Guidance\ntrigger: always\nenabled: true\n---\n\n旧规范。\n";
+  const guideAfter = "---\nname: After Guidance\ntrigger: always\nenabled: true\n---\n\n旧规范。\n- 对白保持简短。\n";
+  const sampleTree: SkillTree = {
+    work_id: "w1",
+    guides_dir: "指南",
+    root: {
+      id: "指南",
+      parent_id: null,
+      dir_path: "指南",
+      file_path: "指南/SKILL.md",
+      depth: 0,
+      branch: null,
+      is_root: true,
+      is_builtin_branch: false,
+      on_disk: true,
+      name: "本书综述",
+      description: "",
+      command: "",
+      trigger: "always",
+      enabled: true,
+      scope_paths: [],
+      body: "总纲内容。",
+      book_meta: null,
+      children: [],
+    },
+  };
+
+  commands.skillTreeGet.mockResolvedValue(sampleTree);
+  commands.agentReadGuide.mockResolvedValue({
+    path: guidePath,
+    name: "After Guidance",
+    text: guideBefore,
+    hash: guideHash,
+    read_only: false,
+    total_lines: 7,
+    start_line: 1,
+    end_line: 7,
+    truncated: false,
+  });
+  commands.agentProposeChange.mockResolvedValueOnce({
+    id: "g1",
+    kind: "edit",
+    path: guidePath,
+    before: guideBefore,
+    after: guideAfter,
+  });
+  commands.agentApplyChange.mockResolvedValue(guidePath);
+
+  const onApply = vi.fn(commands.agentApplyChange);
+  const onNotice = vi.fn();
+  commands.agentComplete
+    // 1. manuscript 父助手委派指南助手
+    .mockResolvedValueOnce(
+      tool(
+        "delegate_guide",
+        JSON.stringify({
+          instruction: "在正文总纲增加对白保持简短的要求",
+          target_branch: "manuscript",
+        }),
+      ),
+    )
+    // 2. 指南助手读取正文总纲
+    .mockResolvedValueOnce(
+      tool("read_guide", JSON.stringify({ name_or_path: guidePath })),
+    )
+    // 3. 指南助手提交 patch
+    .mockResolvedValueOnce(
+      tool(
+        "propose_patch",
+        JSON.stringify({
+          path: guidePath,
+          base_hash: guideHash,
+          edits: [{ old_text: "旧规范。", new_text: "旧规范。\n- 对白保持简短。" }],
+        }),
+      ),
+    )
+    // 4. 指南助手总结返回
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已更新正文总纲。" }))
+    // 5. manuscript 父助手回答用户
+    .mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "已请指南助手为你记录「对白保持简短」规范。" }),
+    );
+
+  const reply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "把“对白保持简短”记入正文指南" }],
+    activePath: path,
+    skillTree: sampleTree,
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+  });
+
+  expect(reply).toBe("已请指南助手为你记录「对白保持简短」规范。");
+  expect(commands.agentReadGuide).toHaveBeenCalledWith("w1", "guide", guidePath);
+  expect(commands.agentProposeChange).toHaveBeenCalledWith(
+    "w1",
+    "guide",
+    expect.objectContaining({ kind: "patch", path: guidePath }),
+  );
+  expect(onApply).toHaveBeenCalledTimes(1);
+  expect(onNotice).toHaveBeenCalledWith(
+    expect.stringContaining("已应用 1 项变更"),
+    expect.objectContaining({ tool: "delegate_guide", status: "ok" }),
+  );
+
+  // 严格模式下从 preference 总领助手委派指南助手创建子 Skill，应生成待确认提议而非直接落盘
+  const strictProposals: unknown[] = [];
+  const createdPath = "指南/正文/雨夜描写/SKILL.md";
+  commands.agentProposeChange.mockResolvedValueOnce({
+    id: "g2",
+    kind: "create",
+    path: createdPath,
+    before: null,
+    after: "---\nname: 雨夜描写\n---\n\n细节要求。\n",
+  });
+  const strictApproval = vi.fn().mockResolvedValue(true);
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool(
+        "delegate_guide",
+        JSON.stringify({ instruction: "在正文下新增雨夜描写子 Skill", target_branch: "manuscript" }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      tool(
+        "propose_create_file",
+        JSON.stringify({
+          directory: "指南/正文/雨夜描写",
+          name: "SKILL.md",
+          content: "---\nname: 雨夜描写\n---\n\n细节要求。\n",
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已提交新建雨夜描写 Skill 提议。" }))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "指南助手已生成新建提议，请确认后落盘。" }));
+
+  const strictReply = await runHarness({
+    workId: "w1",
+    area: "preference",
+    permission: "strict",
+    preferences,
+    history: [{ role: "user", content: "加一条雨夜描写规范" }],
+    activePath: null,
+    skillTree: sampleTree,
+    isCurrent: () => true,
+    onApproval: strictApproval,
+    onApply: vi.fn(),
+    onProposal: (p) => strictProposals.push(p),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(strictReply).toBe("指南助手已生成新建提议，请确认后落盘。");
+  expect(strictApproval).toHaveBeenCalledTimes(2);
+  expect(strictProposals).toHaveLength(1);
+  expect(commands.agentProposeChange).toHaveBeenLastCalledWith(
+    "w1",
+    "guide",
+    expect.objectContaining({
+      kind: "create",
+      directory: "指南/正文/雨夜描写",
+      name: "SKILL.md",
+    }),
+  );
 });

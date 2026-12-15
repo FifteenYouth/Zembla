@@ -38,14 +38,27 @@ import {
   type AgentSession,
   type AgentShellInfo,
   type AgentToolEvent,
+  type SkillTree,
 } from "../../ipc/client";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { formatAgentTreeSummary } from "./agent-tree";
 import { compactConversation } from "./compaction";
 import { computeContextBreakdown, type StepMetrics } from "./context";
 import { reviewOperation } from "./review";
-import { runResearchSubagent } from "./subagent";
+import {
+  buildSkillPromptBlock,
+  collectAreaSkills,
+  parseSlashCommand,
+} from "./skills-context";
+import {
+  runGuideSubagent,
+  runResearchSubagent,
+  toFrontmatterEntries,
+  type GuideDocumentMap,
+} from "./subagent";
+import { skillsChangedEvent } from "../skills/store";
 import { toolArgs, toolsForArea, type ToolName, type ToolRisk, toolRegistry } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 
@@ -140,27 +153,38 @@ export type ApprovalFallback = {
 };
 export type ApplyChange = (proposal: AgentChange, approval: AgentApproval) => Promise<void>;
 
-class OperationStopped extends Error {}
+class OperationStopped extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = "OperationStopped";
+  }
+}
 
 const manuscriptInstructions = [
   "你是微火 After 正文区的写作助手。以作者的写作意图、读者和文风为准，帮助拟稿、续写、润色与审稿。",
   "优先使用作者提供的片段；若作者要求处理选区，先调用 get_editor_context 获取当前打开文稿的选区与未保存状态。需要宏观进度或查设定/双链/指南时，优先使用 get_work_overview、search_entries、find_backlinks、check_links、count_words、list_guides/read_guide。剧情分支或关键前情存在歧义时，可使用 ask_user 发起结构化追问或问一个短问题。",
   "拟稿或续写时，直接给可读的正文，从现有场景、人物行动和情绪接下去。润色时做范围明确的修改，保留原稿的视角、时态、人物口吻、既定情节和作者有意留下的含蓄。较大的剧情改动先作为建议交给作者判断。",
   "点评时优先指出影响最大的具体问题，引用少量原句并给出可执行的改法。作者只要求点评、构思或在对话中试写时，用文字回答即可。",
-  "作者明确要求新建、修改、改名/移动、建目录或回收正文文件时，使用本轮开放的工具提交提议。修改已有长文优先使用 propose_patch 局部替换；只改 YAML 元数据时优先使用 propose_frontmatter_edit。读写改删受管 Markdown 必须优先使用专用文件工具，勿用命令行绕过原子写入或回收站保护。文件变更仅限正文区，其他区域的材料只作为上下文。根据工具结果说明对象、改动和实际执行状态。用行内代码标示作品相对路径。",
+  "作者明确要求新建、修改、改名/移动、建目录或回收正文文件时，使用本轮开放的工具提交提议。修改已有长文优先使用 propose_patch 局部替换；只改 YAML 元数据时优先使用 propose_frontmatter_edit。读写改删受管 Markdown 必须优先使用专用文件工具，勿用命令行绕过原子写入或回收站保护。文件变更仅限正文区，其他区域的材料只作为上下文。若作者要求补充、修改或重构写作指南/Skill 规范（指南/），可调用 delegate_guide 委派共享子 Agent「指南助手」处理。根据工具结果说明对象、改动和实际执行状态。用行内代码标示作品相对路径。",
 ].join("\n");
 
 const assistantRoles: Record<Exclude<WorkspaceArea, "manuscript">, string> = {
   outline:
-    "Help develop the outline, plot structure, and scene progression. You may propose new outline files, subdirectories, renames/moves, or edits scoped strictly to the outline folder.",
+    "Help develop the outline, plot structure, and scene progression. You may propose new outline files, subdirectories, renames/moves, or edits scoped strictly to the outline folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
   entry:
-    "Help develop characters, settings, and other story ideas. You may propose new entry cards, category subdirectories, renames/moves (auto-updating wikilinks), or edits scoped strictly to the entries folder.",
+    "Help develop characters, settings, and other story ideas. You may propose new entry cards, category subdirectories, renames/moves (auto-updating wikilinks), or edits scoped strictly to the entries folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
   material:
-    "Help organize notes and summarize reference material. You may propose new material notes, subdirectories, renames/moves, or edits scoped strictly to the materials folder.",
+    "Help organize notes and summarize reference material. You may propose new material notes, subdirectories, renames/moves, or edits scoped strictly to the materials folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
   board:
-    "Help analyze story timelines, character relationships, and writing guides. You may propose new writing guides, subdirectories, renames/moves, or edits scoped to the guides folder.",
-  preference:
-    "Help the user understand and plan changes to this work's preferences. This area is read-only for content files.",
+    "Help analyze story timelines, character relationships, and project structure in Forge. This workbench analysis view is read-only for content files, though you may call delegate_guide when the author asks to record or adjust Skill guides under 指南/.",
+  guide:
+    "Help the author design, write, refine, and organize Skill guides inside Tutorial (指南/). You may propose new Skill directories, SKILL.md files, or edits scoped strictly to the guides folder.",
+  preference: [
+    "You are the macro coordinator agent (总领助手) at the root of Zembla's agent tree.",
+    "This area is read-only for content files and intentionally provides macro read-only and orchestration tools rather than fine-grained prose editing or shell commands.",
+    "Focus on whole-book consistency, global pacing, progress summaries, checkpoints, and guiding which domain agent should handle detailed edits. You may call delegate_guide to have the Guide subagent (指南助手) inspect or update the root overview or any branch Skill guides under 指南/.",
+    formatAgentTreeSummary(),
+  ].join("\n"),
 };
 
 const systemInstructions = [
@@ -272,26 +296,6 @@ function formatShellInstruction(shell: AgentShellInfo | null): string {
   if (!shell) return "";
   const version = shell.version ? ` (${shell.version})` : "";
   return `Detected Windows shell for run_command: ${shell.display_name}${version}. Write commands compatible with ${shell.display_name}.`;
-}
-
-function toFrontmatterEntries(
-  set: Record<string, string | number | boolean | string[]> | undefined,
-): AgentFrontmatterEntry[] {
-  if (!set) return [];
-  return Object.entries(set).map(([key, val]) => {
-    if (typeof val === "string") {
-      return { key, value: { type: "string", value: val } };
-    }
-    if (typeof val === "boolean") {
-      return { key, value: { type: "bool", value: val } };
-    }
-    if (typeof val === "number") {
-      return Number.isInteger(val) && val >= -2147483648 && val <= 2147483647
-        ? { key, value: { type: "int", value: val } }
-        : { key, value: { type: "float", value: val } };
-    }
-    return { key, value: { type: "strings", value: val } };
-  });
 }
 
 function requestTargetAndKeys(area: WorkspaceArea, request: AgentChangeRequest) {
@@ -487,6 +491,20 @@ function summarizeToolSuccess(name: ToolName, result: unknown): string | undefin
       return typeof data.steps_used === "number" && Array.isArray(data.files_read)
         ? t.toolResearchDone(data.steps_used, data.files_read.length)
         : undefined;
+    case "delegate_guide": {
+      if (typeof data.steps_used !== "number" || !Array.isArray(data.changes)) return undefined;
+      let applied = 0;
+      let pending = 0;
+      for (const item of data.changes) {
+        const status =
+          typeof item === "object" && item !== null
+            ? (item as Record<string, unknown>).status
+            : undefined;
+        if (status === "applied") applied += 1;
+        else if (status === "pending_user_approval") pending += 1;
+      }
+      return t.toolGuideDone(data.steps_used, applied, pending);
+    }
     default:
       return undefined;
   }
@@ -599,6 +617,7 @@ export async function runHarness({
   preferences,
   history,
   activePath,
+  skillTree,
   contextWindowTokens,
   autoCompactThreshold,
   isCurrent,
@@ -625,6 +644,7 @@ export async function runHarness({
   preferences: AgentSession["preferences"];
   history: ChatMessage[];
   activePath: string | null;
+  skillTree?: SkillTree | null | undefined;
   contextWindowTokens?: number | null;
   autoCompactThreshold?: number | null;
   isCurrent: () => boolean;
@@ -653,10 +673,26 @@ export async function runHarness({
   const availableTools = toolsForArea(area);
   const toolSchemaBytes = encoder.encode(JSON.stringify(availableTools)).length;
   const shellInfo =
-    typeof agentGetShellInfo === "function"
+    area !== "preference" && typeof agentGetShellInfo === "function"
       ? await agentGetShellInfo().catch(() => null)
       : null;
   if (!active()) return null;
+
+  let skillPromptBlock = "";
+  if (skillTree) {
+    const scopedSkills = collectAreaSkills(skillTree, area);
+    const latestUser = [...history].reverse().find((item) => item.role === "user");
+    const parsedCmd = latestUser
+      ? parseSlashCommand(latestUser.content, scopedSkills.slashSkills)
+      : null;
+    const invokedSkill = parsedCmd?.kind === "skill" ? parsedCmd.skill : null;
+    skillPromptBlock = buildSkillPromptBlock(
+      skillTree,
+      area,
+      invokedSkill,
+      area === "manuscript" || area === "outline",
+    );
+  }
 
   const role = manuscript
     ? manuscriptInstructions
@@ -665,6 +701,7 @@ export async function runHarness({
   const systemMessageContent = [
     role,
     systemInstructions,
+    skillPromptBlock,
     shellLine,
     t.permissionOptions[permission].detail,
   ]
@@ -696,6 +733,7 @@ export async function runHarness({
     target: string,
     args: unknown,
     before?: string,
+    reviewArea: WorkspaceArea = area,
   ) {
     let allowed = false;
     if (permission === "strict") {
@@ -704,7 +742,7 @@ export async function runHarness({
       onTool?.(tool, true, target);
       const reason = await reviewOperation(preferences, {
         goal: last?.role === "user" ? last.content : "",
-        area,
+        area: reviewArea,
         activePath,
         tool,
         args,
@@ -774,8 +812,14 @@ export async function runHarness({
     onTool?.(tool, false, target);
   }
 
-  async function propose(tool: ToolName, request: AgentChangeRequest, meta: ToolCallMeta) {
-    const { target, keys, beforePath } = requestTargetAndKeys(area, request);
+  async function proposeForArea(
+    targetArea: WorkspaceArea,
+    tool: ToolName,
+    request: AgentChangeRequest,
+    meta: ToolCallMeta,
+    docsMap: Map<string, { hash: string; read_only: boolean; text: string }> = documents,
+  ) {
+    const { target, keys, beforePath } = requestTargetAndKeys(targetArea, request);
     meta.target = target;
     if (permission === "strict") {
       if (pendingProposalsCount >= MAX_PENDING_CHANGES_IN_TURN) {
@@ -790,10 +834,10 @@ export async function runHarness({
         };
       }
     }
-    const before = beforePath ? documents.get(beforePath)?.text : undefined;
-    await authorize(tool, target, request, before);
+    const before = beforePath ? docsMap.get(beforePath)?.text : undefined;
+    await authorize(tool, target, request, before, targetArea);
     if (!active()) return;
-    const proposal = await agentProposeChange(workId, area, request);
+    const proposal = await agentProposeChange(workId, targetArea, request);
     meta.target = proposal.target_path
       ? `${proposal.path} → ${proposal.target_path}`
       : proposal.path;
@@ -864,12 +908,15 @@ export async function runHarness({
           : { kind: "write" },
       );
       if (proposal.kind === "edit" && proposal.after !== null) {
-        const currentDoc = documents.get(proposal.path);
+        const currentDoc = docsMap.get(proposal.path);
         if (currentDoc) {
-          documents.set(proposal.path, { ...currentDoc, text: proposal.after });
+          docsMap.set(proposal.path, { ...currentDoc, text: proposal.after });
         }
       } else if (proposal.kind === "rename") {
-        documents.delete(proposal.path);
+        docsMap.delete(proposal.path);
+      }
+      if (targetArea === "guide" && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(skillsChangedEvent));
       }
     } catch (err) {
       await agentDiscardChange(proposal.id).catch(() => undefined);
@@ -881,6 +928,10 @@ export async function runHarness({
       ...(proposal.target_path ? { target_path: proposal.target_path } : {}),
       status: "applied",
     };
+  }
+
+  function propose(tool: ToolName, request: AgentChangeRequest, meta: ToolCallMeta) {
+    return proposeForArea(area, tool, request, meta, documents);
   }
 
   async function execute(name: ToolName, json: string, meta: ToolCallMeta) {
@@ -1058,8 +1109,8 @@ export async function runHarness({
       }
       case "list_guides": {
         toolArgs.list_guides.parse(args);
-        meta.target = t.areaRoots.board;
-        await authorize(name, t.areaRoots.board, {});
+        meta.target = t.areaRoots.guide;
+        await authorize(name, t.areaRoots.guide, {});
         if (!active()) return;
         return await agentListGuides(workId, area);
       }
@@ -1350,6 +1401,35 @@ export async function runHarness({
               name,
               false,
               t.subagentProgress(subStep, subMax, t.tools[subTool]),
+            );
+          },
+        });
+      }
+      case "delegate_guide": {
+        const parsed = toolArgs.delegate_guide.parse(args);
+        meta.target = parsed.instruction;
+        await authorize(name, parsed.instruction, {
+          instruction: parsed.instruction,
+          target_branch: parsed.target_branch,
+          max_steps: parsed.max_steps,
+        });
+        if (!active()) return;
+        return await runGuideSubagent({
+          workId,
+          callerArea: area,
+          preferences,
+          instruction: parsed.instruction,
+          targetBranch: parsed.target_branch,
+          maxSteps: parsed.max_steps,
+          signal,
+          isCurrent,
+          proposeGuideChange: (guideTool, request, guideDocs: GuideDocumentMap) =>
+            proposeForArea("guide", guideTool, request, {}, guideDocs),
+          onProgress: (subStep, subMax, subTool) => {
+            onTool?.(
+              name,
+              false,
+              t.guideSubagentProgress(subStep, subMax, t.tools[subTool]),
             );
           },
         });

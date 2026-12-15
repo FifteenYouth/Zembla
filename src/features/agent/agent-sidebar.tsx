@@ -21,6 +21,7 @@ import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   getAgentSettings,
+  skillTreeGet,
   type AgentApproval,
   type AgentChange,
   type AgentEffort,
@@ -28,6 +29,7 @@ import {
   type AgentSettingsStatus,
   type WorkFolder,
 } from "../../ipc/client";
+import { skillsChangedEvent } from "../skills/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { ComposerOptions } from "./composer-options";
 import {
@@ -47,6 +49,11 @@ import type {
 } from "./harness";
 import { MessageMarkdown } from "./message-markdown";
 import { PermissionSelect } from "./permission-select";
+import {
+  collectAreaSkills,
+  parseSlashCommand,
+  type ScopedSkillItem,
+} from "./skills-context";
 import { agentSettingsChanged, createAgentStore, providerModels } from "./store";
 import { StepNote, ThinkingBlock, ToolActivity } from "./tool-process";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
@@ -125,6 +132,9 @@ export function AgentSidebar({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [modelChoice, setModelChoice] = useState<{ providerId: string; model: string }>();
   const [effortChoice, setEffortChoice] = useState<AgentEffort>("default");
+  const [slashSkills, setSlashSkills] = useState<ScopedSkillItem[]>([]);
+  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLDivElement>(null);
@@ -171,6 +181,26 @@ export function AgentSidebar({
       window.removeEventListener(agentSettingsChanged, refresh);
     };
   }, [store, visible]);
+
+  useEffect(() => {
+    if (!visible || typeof skillTreeGet !== "function") return;
+    let active = true;
+    function refreshSkills() {
+      void skillTreeGet(workId)
+        .then((tree) => {
+          if (active) setSlashSkills(collectAreaSkills(tree, area).slashSkills);
+        })
+        .catch(() => {
+          if (active) setSlashSkills([]);
+        });
+    }
+    refreshSkills();
+    window.addEventListener(skillsChangedEvent, refreshSkills);
+    return () => {
+      active = false;
+      window.removeEventListener(skillsChangedEvent, refreshSkills);
+    };
+  }, [workId, area, visible]);
 
   useEffect(() => {
     function handlePrefill(event: Event) {
@@ -248,6 +278,54 @@ export function AgentSidebar({
     !userQuestion &&
     !!model &&
     !!message.trim();
+  const slashEntries = useMemo(
+    () => [
+      {
+        kind: "builtin" as const,
+        command: "compact",
+        name: t.slash.compactName,
+        description: t.slash.compactDesc,
+        breadcrumb: t.slash.builtinBadge,
+        badge: t.slash.builtinBadge,
+      },
+      ...slashSkills.map((item) => ({
+        kind: "skill" as const,
+        command: item.command,
+        name: item.name,
+        description: item.description,
+        breadcrumb: item.breadcrumb,
+        badge: item.trigger === "manual" ? t.slash.triggerManual : t.slash.triggerAlways,
+      })),
+    ],
+    [slashSkills],
+  );
+  const slashPrefixMatch = !readOnly && /^\/([^\s]*)$/.exec(message);
+  const slashQuery = slashPrefixMatch ? (slashPrefixMatch[1] ?? "").toLowerCase() : null;
+  const filteredSlashEntries = useMemo(() => {
+    if (slashQuery === null) return [];
+    if (!slashQuery) return slashEntries;
+    return slashEntries.filter(
+      (item) =>
+        item.command.toLowerCase().includes(slashQuery) ||
+        item.name.toLowerCase().includes(slashQuery),
+    );
+  }, [slashEntries, slashQuery]);
+  const slashMenuOpen =
+    slashQuery !== null && slashDismissedFor !== message && filteredSlashEntries.length > 0;
+  const safeSlashIdx =
+    filteredSlashEntries.length > 0 ? Math.min(slashSelectedIdx, filteredSlashEntries.length - 1) : 0;
+  const activeSlashSkill = useMemo(() => {
+    const parsed = parseSlashCommand(message, slashSkills);
+    return parsed?.kind === "skill" ? parsed.skill : null;
+  }, [message, slashSkills]);
+
+  function applySlashCompletion(command: string) {
+    const nextValue = command === "compact" ? "/compact" : `/${command} `;
+    setDrafts((previous) => ({ ...previous, [sessionId]: nextValue }));
+    setSlashDismissedFor(null);
+    setSlashSelectedIdx(0);
+    composer.current?.focus();
+  }
   const sessionTelemetry = telemetry[sessionId] ?? emptyTelemetry();
   const { compactionCount, activeMessages } = sliceAfterLatestCompaction(messages);
   const canCompact =
@@ -627,14 +705,97 @@ export function AgentSidebar({
                 {t.pendingHint}
               </p>
             )}
-            <div className="rounded-lg border border-line bg-bg transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/10">
+            <div className="relative rounded-lg border border-line bg-bg transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/10">
+              {slashMenuOpen && (
+                <div
+                  role="listbox"
+                  aria-label={t.slash.menuLabel}
+                  className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-56 overflow-y-auto rounded-lg border border-line bg-bg p-1 shadow-pop"
+                >
+                  <div className="px-2 py-1 text-[11px] font-medium text-ink-faint">
+                    {t.slash.menuLabel}
+                  </div>
+                  {filteredSlashEntries.map((item, idx) => {
+                    const selectedItem = idx === safeSlashIdx;
+                    return (
+                      <button
+                        key={`${item.kind}:${item.command}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selectedItem}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          applySlashCompletion(item.command);
+                        }}
+                        className={`flex w-full flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors ${
+                          selectedItem ? "bg-accent-soft text-accent" : "text-ink hover:bg-bg-subtle"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                          <span className="font-medium">
+                            <span className="font-mono">/{item.command}</span>
+                            <span className="ml-1.5 text-ink-soft">· {item.name}</span>
+                          </span>
+                          <span className="shrink-0 rounded-sm border border-line bg-bg px-1.5 py-0.5 text-[10.5px] text-ink-soft">
+                            {item.badge}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-ink-soft">
+                          <span className="truncate">{item.description || item.breadcrumb}</span>
+                          <span className="shrink-0 text-ink-faint">{item.breadcrumb}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {activeSlashSkill && (
+                <div className="flex items-center justify-between gap-2 border-b border-line/70 px-3 py-1.5 text-[11.5px] text-accent">
+                  <span className="truncate">
+                    {t.slash.activeBanner(activeSlashSkill.command, activeSlashSkill.name)}
+                  </span>
+                  {activeSlashSkill.scope_paths.length > 0 && (
+                    <span className="shrink-0 truncate text-ink-soft">
+                      {t.slash.scopeHint(activeSlashSkill.scope_paths)}
+                    </span>
+                  )}
+                </div>
+              )}
               <textarea
                 ref={composer}
                 aria-label={t.input}
                 aria-keyshortcuts="Control+Enter"
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat)
-                    return;
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (slashMenuOpen) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setSlashSelectedIdx((idx) => (idx + 1) % filteredSlashEntries.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setSlashSelectedIdx(
+                        (idx) => (idx - 1 + filteredSlashEntries.length) % filteredSlashEntries.length,
+                      );
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSlashDismissedFor(message);
+                      return;
+                    }
+                    if ((event.key === "Enter" && !event.ctrlKey) || event.key === "Tab") {
+                      const picked = filteredSlashEntries[safeSlashIdx];
+                      if (picked) {
+                        event.preventDefault();
+                        applySlashCompletion(picked.command);
+                        return;
+                      }
+                    }
+                  }
+                  if (event.repeat) return;
                   if (event.key === "Enter" && event.ctrlKey && sendEnabled) {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
@@ -648,6 +809,8 @@ export function AgentSidebar({
                 onChange={(event) => {
                   const value = event.currentTarget.value;
                   setDrafts((previous) => ({ ...previous, [sessionId]: value }));
+                  setSlashDismissedFor(null);
+                  setSlashSelectedIdx(0);
                 }}
                 title={area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
                 className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
@@ -916,6 +1079,7 @@ function reviewHint(
   if (tool === "web_fetch") return t.reviewWebFetch;
   if (tool === "list_materials" || tool === "extract_material") return t.reviewMaterialRead;
   if (tool === "delegate_research") return t.reviewResearch;
+  if (tool === "delegate_guide") return t.reviewGuideDelegate;
   if (tool === "run_command") return t.reviewShell;
   if (change?.kind === "trash") return t.trashDescription;
   if (change?.kind === "rename") return t.reviewRename;

@@ -8,7 +8,9 @@ import {
   type AgentStreamChunk,
   type AffectedLinkFileInfo,
   type AppError,
+  type BookMetaDto,
   type ConflictResolutionChoice,
+  type CreateChildSkillDtoInput,
   type ErrorCode,
   type FileConflictResolveResult_Serialize,
   type FileLineEnding,
@@ -22,6 +24,8 @@ import {
   type RemoveLevelPreviewInfo_Serialize,
   type ResourceGroupInfo_Serialize,
   type ResourceTreeNodeInfo_Serialize,
+  type SaveRootSkillDtoInput,
+  type SaveSkillNodeDtoInput,
   type SaveTrigger,
   type TreeMutationResult_Serialize,
   type TreeNodeStatus,
@@ -868,6 +872,96 @@ export const agentExtractMaterial = async (
       commands.agentExtractMaterial(workId, path, startLine ?? null, endLine ?? null),
     ),
   );
+
+const bookLengthSchema = z.enum(["short", "novella", "long"]);
+const skillTriggerSchema = z.enum(["always", "manual"]);
+const skillBranchSchema = z.enum(["manuscript", "outline", "entry", "material", "board"]);
+const bookMetaSchema = z.object({
+  title: z.string(),
+  genre: z.string(),
+  style: z.string(),
+  length: bookLengthSchema,
+  summary: z.string(),
+  audience: z.string(),
+});
+export type BookLength = z.infer<typeof bookLengthSchema>;
+export type SkillTrigger = z.infer<typeof skillTriggerSchema>;
+export type SkillBranch = z.infer<typeof skillBranchSchema>;
+export type BookMeta = z.infer<typeof bookMetaSchema>;
+
+export interface SkillNode {
+  id: string;
+  parent_id: string | null;
+  dir_path: string;
+  file_path: string;
+  depth: number;
+  branch: SkillBranch | null;
+  is_root: boolean;
+  is_builtin_branch: boolean;
+  on_disk: boolean;
+  name: string;
+  description: string;
+  command: string;
+  trigger: SkillTrigger;
+  enabled: boolean;
+  scope_paths: string[];
+  body: string;
+  book_meta: BookMeta | null;
+  children: SkillNode[];
+}
+
+const skillNodeSchema: z.ZodType<SkillNode> = z.lazy(() =>
+  z.object({
+    id: z.string(),
+    parent_id: z.string().nullable(),
+    dir_path: z.string(),
+    file_path: z.string(),
+    depth: z.number().int(),
+    branch: skillBranchSchema.nullable(),
+    is_root: z.boolean(),
+    is_builtin_branch: z.boolean(),
+    on_disk: z.boolean(),
+    name: z.string(),
+    description: z.string(),
+    command: z.string(),
+    trigger: skillTriggerSchema,
+    enabled: z.boolean(),
+    scope_paths: z.array(z.string()),
+    body: z.string(),
+    book_meta: bookMetaSchema.nullable(),
+    children: z.array(skillNodeSchema),
+  }),
+);
+const skillTreeSchema = z.object({
+  work_id: z.string(),
+  guides_dir: z.string(),
+  root: skillNodeSchema,
+});
+const saveRootSkillResultSchema = z.object({
+  root: skillNodeSchema,
+  work_title: z.string(),
+});
+
+export type SkillTree = z.infer<typeof skillTreeSchema>;
+export type SaveRootSkillResult = z.infer<typeof saveRootSkillResultSchema>;
+export type SaveRootSkillInput = Omit<SaveRootSkillDtoInput, "book_meta"> & {
+  book_meta: BookMetaDto;
+};
+export type SaveSkillNodeInput = SaveSkillNodeDtoInput;
+export type CreateChildSkillInput = CreateChildSkillDtoInput;
+
+export const skillTreeGet = async (workId: string) =>
+  skillTreeSchema.parse(await call(() => commands.skillTreeGet(workId)));
+export const skillSaveRoot = async (workId: string, input: SaveRootSkillInput) =>
+  saveRootSkillResultSchema.parse(await call(() => commands.skillSaveRoot(workId, input)));
+export const skillSaveNode = async (workId: string, input: SaveSkillNodeInput) =>
+  skillNodeSchema.parse(await call(() => commands.skillSaveNode(workId, input)));
+export const skillCreateChild = async (workId: string, input: CreateChildSkillInput) =>
+  skillNodeSchema.parse(await call(() => commands.skillCreateChild(workId, input)));
+export const skillDeleteNode = (workId: string, dirPath: string) =>
+  call(() => commands.skillDeleteNode(workId, dirPath));
+export const skillInitDefaults = async (workId: string) =>
+  skillTreeSchema.parse(await call(() => commands.skillInitDefaults(workId)));
 
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
 const workFoldersSchema = z.array(

@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  BookMarked,
   BookmarkCheck,
   Check,
   CheckCircle2,
@@ -43,6 +44,7 @@ type SummaryBucket =
   | "annotation"
   | "web"
   | "research"
+  | "guide"
   | "other";
 
 function toolVerb(tool: string): string {
@@ -97,6 +99,8 @@ function toolBucket(tool: string): SummaryBucket {
       return "web";
     case "delegate_research":
       return "research";
+    case "delegate_guide":
+      return "guide";
     default:
       return "other";
   }
@@ -172,6 +176,8 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
       return <Globe {...props} />;
     case "delegate_research":
       return <Compass {...props} />;
+    case "delegate_guide":
+      return <BookMarked {...props} />;
     case "navigate_to":
       return <Navigation {...props} />;
     case "update_plan":
@@ -454,6 +460,11 @@ function ToolEventRow({
       {event.tool === "delegate_research" && (
         <span className="rounded-sm bg-accent-soft px-1.5 py-0.25 text-[10.5px] font-medium text-accent">
           {t.subagentBadge}
+        </span>
+      )}
+      {event.tool === "delegate_guide" && (
+        <span className="rounded-sm bg-accent-soft px-1.5 py-0.25 text-[10.5px] font-medium text-accent">
+          {t.guideSubagentBadge}
         </span>
       )}
       <span className="font-medium text-ink-soft">{verb}</span>
