@@ -116,6 +116,7 @@ impl From<zembla_storage::Error> for AppError {
             zembla_storage::Error::WorkLocked { .. } => ErrorCode::WorkLocked,
             zembla_storage::Error::Conflict(_) => ErrorCode::Conflict,
             zembla_storage::Error::InvalidPath(_) => ErrorCode::InvalidPath,
+            zembla_storage::Error::Attachment(_) => ErrorCode::Parse,
         };
         let message = match &err {
             zembla_storage::Error::DirectorySyncAfterReplace { .. } => {

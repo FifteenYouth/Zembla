@@ -1,5 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { AppErrorException } from "./client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  attachmentImport: vi.fn(),
+  attachmentImageData: vi.fn(),
+}));
+
+vi.mock("./bindings", () => ({ commands: mocks }));
+
+import {
+  AppErrorException,
+  attachmentImageData,
+  attachmentImport,
+} from "./client";
 import type { AppError } from "./bindings";
 
 describe("AppErrorException", () => {
@@ -19,5 +31,69 @@ describe("AppErrorException", () => {
   it("把缺失的 detail 归一为 null", () => {
     const ex = new AppErrorException({ code: "IO", message: "读写失败" });
     expect(ex.detail).toBeNull();
+  });
+});
+
+describe("attachment IPC wrappers", () => {
+  beforeEach(() => {
+    mocks.attachmentImport.mockReset();
+    mocks.attachmentImageData.mockReset();
+  });
+
+  it("校验并返回附件导入结果", async () => {
+    mocks.attachmentImport.mockResolvedValue({
+      imported: [
+        {
+          path: "资料/附件/笔记.md",
+          name: "笔记.md",
+          kind: "document",
+          extension: "md",
+          size_bytes: 12,
+          hash: "a".repeat(64),
+        },
+      ],
+      rejected: [{ name: "归档.zip", message: "不支持的文件类型" }],
+    });
+    const result = await attachmentImport("work-1", ["C:/tmp/笔记.md", "C:/tmp/归档.zip"]);
+    expect(result.imported[0]?.path).toBe("资料/附件/笔记.md");
+    expect(result.rejected[0]?.message).toContain("不支持");
+    expect(mocks.attachmentImport).toHaveBeenCalledWith("work-1", [
+      "C:/tmp/笔记.md",
+      "C:/tmp/归档.zip",
+    ]);
+  });
+
+  it("拒绝不符合契约的附件返回载荷", async () => {
+    mocks.attachmentImport.mockResolvedValue({
+      imported: [{ path: "资料/附件/笔记.md", name: "笔记.md", kind: "unknown" }],
+      rejected: [],
+    });
+    await expect(attachmentImport("work-1", ["C:/tmp/笔记.md"])).rejects.toBeInstanceOf(
+      Error,
+    );
+  });
+
+  it("校验并返回图片 data URL", async () => {
+    mocks.attachmentImageData.mockResolvedValue({
+      data_url: "data:image/png;base64,AAAA",
+      mime: "image/png",
+      width: 8,
+      height: 8,
+    });
+    const result = await attachmentImageData("work-1", "资料/附件/图.png");
+    expect(result.mime).toBe("image/png");
+    expect(mocks.attachmentImageData).toHaveBeenCalledWith(
+      "work-1",
+      "资料/附件/图.png",
+    );
+    mocks.attachmentImageData.mockResolvedValue({
+      data_url: "not-a-data-url",
+      mime: "image/png",
+      width: 8,
+      height: 8,
+    });
+    await expect(
+      attachmentImageData("work-1", "资料/附件/图.png"),
+    ).rejects.toBeInstanceOf(Error);
   });
 });

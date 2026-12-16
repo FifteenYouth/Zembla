@@ -4,6 +4,7 @@
 //! （见 `AGENTS.md` 第 3 节）。
 
 pub mod agent;
+pub mod attachment;
 pub mod file;
 pub mod forge;
 pub mod skills;

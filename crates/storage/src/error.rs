@@ -77,6 +77,10 @@ pub enum Error {
     /// 上层传入的作品路径不合法。
     #[error("作品路径不合法：{0}")]
     InvalidPath(String),
+
+    /// 附件导入或图片读取校验失败。
+    #[error("{0}")]
+    Attachment(String),
 }
 
 /// `storage` 层结果类型。

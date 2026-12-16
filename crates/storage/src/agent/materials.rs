@@ -98,7 +98,7 @@ fn shelf_for_path(path: &str, roots: &[String]) -> Option<String> {
     None
 }
 
-fn validate_material_path(manifest: &Manifest, path: &WorkPath) -> Result<()> {
+pub(crate) fn validate_material_path(manifest: &Manifest, path: &WorkPath) -> Result<()> {
     let roots = material_roots(manifest);
     let path_key = comparison_key(path.as_str());
     let inside = roots.iter().any(|root| {

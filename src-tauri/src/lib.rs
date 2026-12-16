@@ -265,6 +265,8 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::agent::agent_web_fetch,
             commands::agent::agent_list_materials,
             commands::agent::agent_extract_material,
+            commands::attachment::attachment_import,
+            commands::attachment::attachment_image_data,
             commands::skills::skill_tree_get,
             commands::skills::skill_save_root,
             commands::skills::skill_save_node,

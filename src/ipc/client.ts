@@ -878,6 +878,37 @@ export const agentExtractMaterial = async (
     ),
   );
 
+const attachmentKindSchema = z.enum(["image", "document"]);
+const attachmentInfoSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  kind: attachmentKindSchema,
+  extension: z.string(),
+  size_bytes: z.number().int(),
+  hash: z.string(),
+});
+export type AttachmentInfo = z.infer<typeof attachmentInfoSchema>;
+const attachmentImportResultSchema = z.object({
+  imported: z.array(attachmentInfoSchema),
+  rejected: z.array(z.object({ name: z.string(), message: z.string() })),
+});
+export type AttachmentImportResult = z.infer<typeof attachmentImportResultSchema>;
+const attachmentImageDataSchema = z.object({
+  data_url: z.string().startsWith("data:image/"),
+  mime: z.string(),
+  width: z.number().int(),
+  height: z.number().int(),
+});
+export type AttachmentImageData = z.infer<typeof attachmentImageDataSchema>;
+export const attachmentImport = async (workId: string, paths: string[]) =>
+  attachmentImportResultSchema.parse(
+    await call(() => commands.attachmentImport(workId, paths)),
+  );
+export const attachmentImageData = async (workId: string, path: string) =>
+  attachmentImageDataSchema.parse(
+    await call(() => commands.attachmentImageData(workId, path)),
+  );
+
 const bookLengthSchema = z.enum(["short", "novella", "long"]);
 const skillTriggerSchema = z.enum(["always", "manual"]);
 const skillBranchSchema = z.enum(["manuscript", "outline", "entry", "board"]);

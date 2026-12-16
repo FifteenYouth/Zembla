@@ -72,6 +72,8 @@ export const commands = {
 	agentWebFetch: (workId: string, url: string, maxChars: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentWebFetchResult_Serialize>("agent_web_fetch", { workId, url, maxChars }, options),
 	agentListMaterials: (workId: string, shelf: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentMaterialItem_Serialize[]>("agent_list_materials", { workId, shelf }, options),
 	agentExtractMaterial: (workId: string, path: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentExtractedMaterial_Serialize>("agent_extract_material", { workId, path, startLine, endLine }, options),
+	attachmentImport: (workId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentImportResult>("attachment_import", { workId, paths }, options),
+	attachmentImageData: (workId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentImageData>("attachment_image_data", { workId, path }, options),
 	skillTreeGet: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_tree_get", { workId }, options),
 	skillSaveRoot: (workId: string, input: SaveRootSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SaveRootSkillResult_Serialize>("skill_save_root", { workId, input }, options),
 	skillSaveNode: (workId: string, input: SaveSkillNodeDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SkillNodeDto_Serialize>("skill_save_node", { workId, input }, options),
@@ -202,6 +204,32 @@ export type AgentAnnotationItem = {
 };
 
 export type AgentApproval = { kind: "write" } | { kind: "trash"; confirmed_path: string };
+
+export type AgentAttachmentImageData = {
+	data_url: string,
+	mime: string,
+	width: number,
+	height: number,
+};
+
+export type AgentAttachmentImportResult = {
+	imported: AgentAttachmentInfo[],
+	rejected: AgentAttachmentRejected[],
+};
+
+export type AgentAttachmentInfo = {
+	path: string,
+	name: string,
+	kind: string,
+	extension: string,
+	size_bytes: number,
+	hash: string,
+};
+
+export type AgentAttachmentRejected = {
+	name: string,
+	message: string,
+};
 
 export type AgentBacklinkMatch = {
 	source_path: string,
