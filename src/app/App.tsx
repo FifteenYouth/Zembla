@@ -681,7 +681,6 @@ export function App({
             activePath={selectedPath}
             visible={sidebarVisible}
             onCollapse={() => setSidebarVisible(false)}
-            workTitle={workTitle ?? work.title}
             folderState={folderState}
             readOnly={work.read_only || closing}
             canEditFiles={canEditFiles}

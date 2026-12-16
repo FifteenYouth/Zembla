@@ -1581,10 +1581,10 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="大纲/_大纲.md"]')).not.toBeNull();
   });
 
-  it("保留侧栏作品名并在双栏设置页切换模型配置和全局配色", async () => {
+  it("侧栏不显示作品名并在双栏设置页切换模型配置和全局配色", async () => {
     mocks.testAgentConnection.mockResolvedValue("OK");
     const sidebar = container.querySelector('aside[aria-label="After"]');
-    expect(sidebar?.querySelector("strong")?.textContent).toBe("雨城");
+    expect(sidebar?.querySelector("strong")).toBeNull();
     expect(sidebar?.textContent).not.toContain("本地作品 · 只在你的磁盘上");
 
     const dialog = container.querySelector("dialog");

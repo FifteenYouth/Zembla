@@ -85,7 +85,6 @@ interface FolderNavigationProps {
   activePath: string | null;
   visible: boolean;
   onCollapse: () => void;
-  workTitle: string;
   folderState: ReturnType<typeof useWorkFolders>;
   readOnly: boolean;
   canEditFiles: boolean;
@@ -110,7 +109,6 @@ export function FolderNavigation({
   activePath,
   visible,
   onCollapse,
-  workTitle,
   folderState,
   readOnly,
   canEditFiles,
@@ -307,9 +305,6 @@ export function FolderNavigation({
                 })
               )
             )}
-          </div>
-          <div className="shrink-0 border-t border-line px-[19px] py-3 text-[11px] leading-relaxed text-ink-faint">
-            <strong title={workTitle} className="block truncate text-[12px] font-medium text-ink-soft">{workTitle}</strong>
           </div>
         </div>
       </aside>
