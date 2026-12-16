@@ -39,6 +39,43 @@ pub struct AgentAttachmentImageData {
     pub height: u32,
 }
 
+impl From<attachment::AttachmentInfo> for AgentAttachmentInfo {
+    fn from(item: attachment::AttachmentInfo) -> Self {
+        Self {
+            path: item.path.to_string(),
+            name: item.name,
+            kind: match item.kind {
+                attachment::AttachmentKind::Image => "image".to_owned(),
+                attachment::AttachmentKind::Document => "document".to_owned(),
+            },
+            extension: item.extension,
+            size_bytes: u32::try_from(item.size_bytes).unwrap_or(u32::MAX),
+            hash: item.hash,
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn attachment_paste(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    name: String,
+    encoded: String,
+) -> Result<AgentAttachmentInfo, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        Ok(
+            attachment::paste_attachment(&root, work.db(), work.manifest(), &name, &encoded)?
+                .into(),
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn attachment_import(
@@ -55,21 +92,7 @@ pub async fn attachment_import(
         let outcome =
             attachment::import_attachments_into_work(&root, work.db(), work.manifest(), &sources)?;
         Ok(AgentAttachmentImportResult {
-            imported: outcome
-                .imported
-                .into_iter()
-                .map(|item| AgentAttachmentInfo {
-                    path: item.path.to_string(),
-                    name: item.name,
-                    kind: match item.kind {
-                        attachment::AttachmentKind::Image => "image".to_owned(),
-                        attachment::AttachmentKind::Document => "document".to_owned(),
-                    },
-                    extension: item.extension,
-                    size_bytes: u32::try_from(item.size_bytes).unwrap_or(u32::MAX),
-                    hash: item.hash,
-                })
-                .collect(),
+            imported: outcome.imported.into_iter().map(Into::into).collect(),
             rejected: outcome
                 .rejected
                 .into_iter()

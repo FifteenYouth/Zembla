@@ -205,20 +205,7 @@ fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<Attachme
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| Error::Attachment("无法识别源文件名，无法导入。".into()))?;
-    let (raw_stem, raw_ext) = match file_name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, ext),
-        _ => {
-            return Err(Error::Attachment(format!(
-                "不支持的文件类型「{file_name}」。支持：{SUPPORTED_LIST}。"
-            )));
-        }
-    };
-    let extension = raw_ext.to_ascii_lowercase();
-    let kind = kind_for_extension(&extension).ok_or_else(|| {
-        Error::Attachment(format!(
-            "不支持的文件类型「.{extension}」。支持：{SUPPORTED_LIST}。"
-        ))
-    })?;
+    attachment_type(&file_name)?;
     let mut file = std::fs::File::open(source)
         .map_err(|error| Error::Attachment(format!("无法读取「{file_name}」：{error}")))?;
     let metadata = file
@@ -244,7 +231,62 @@ fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<Attachme
             "「{file_name}」超过 20 MB 上限，无法导入。"
         )));
     }
-    validate_content(&extension, &bytes, &file_name)?;
+    save_attachment(root, dir, &file_name, &bytes)
+}
+
+pub fn paste_attachment(
+    root: &WorkRoot,
+    db: &crate::db::WorkDb,
+    manifest: &Manifest,
+    name: &str,
+    encoded: &str,
+) -> Result<AttachmentInfo> {
+    if name.len() > 1024 || name.contains(['/', '\\', '\0']) {
+        return Err(Error::Attachment("剪贴板文件名无效。".into()));
+    }
+    attachment_type(name)?;
+    if encoded.len() > (MAX_ATTACHMENT_BYTES as usize).div_ceil(3) * 4 {
+        return Err(Error::Attachment("附件超过 20 MiB 上限。".into()));
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| Error::Attachment("剪贴板文件数据无效。".into()))?;
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Err(Error::Attachment("附件超过 20 MiB 上限。".into()));
+    }
+    let dir = attachment_dir(manifest)?;
+    root.create_dir_all(&dir)?;
+    let info = save_attachment(root, &dir, name, &bytes)?;
+    crate::index::scan_work(root, db, manifest)?;
+    Ok(info)
+}
+
+fn attachment_type(file_name: &str) -> Result<(&str, String, AttachmentKind)> {
+    let (raw_stem, raw_ext) = match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, ext),
+        _ => {
+            return Err(Error::Attachment(format!(
+                "不支持的文件类型「{file_name}」。支持：{SUPPORTED_LIST}。"
+            )));
+        }
+    };
+    let extension = raw_ext.to_ascii_lowercase();
+    let kind = kind_for_extension(&extension).ok_or_else(|| {
+        Error::Attachment(format!(
+            "不支持的文件类型「.{extension}」。支持：{SUPPORTED_LIST}。"
+        ))
+    })?;
+    Ok((raw_stem, extension, kind))
+}
+
+fn save_attachment(
+    root: &WorkRoot,
+    dir: &WorkPath,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<AttachmentInfo> {
+    let (raw_stem, extension, kind) = attachment_type(file_name)?;
+    validate_content(&extension, bytes, file_name)?;
     let sanitized_raw = to_file_stem(raw_stem);
     let sanitized: String = sanitized_raw.chars().take(80).collect();
     let sanitized = sanitized.trim_end_matches(['.', ' ']).to_owned();
@@ -261,7 +303,7 @@ fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<Attachme
         };
         let target = WorkPath::new(format!("{}/{name}", dir.as_str()))
             .map_err(|error| Error::Attachment(format!("附件路径无效：{error}")))?;
-        match root.create_file(&target, &bytes) {
+        match root.create_file(&target, bytes) {
             Ok(path) => {
                 return Ok(AttachmentInfo {
                     path,
@@ -269,7 +311,7 @@ fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<Attachme
                     kind,
                     extension,
                     size_bytes: bytes.len() as u64,
-                    hash: blake3::hash(&bytes).to_hex().to_string(),
+                    hash: blake3::hash(bytes).to_hex().to_string(),
                 });
             }
             Err(Error::AlreadyExists) => continue,
@@ -834,6 +876,41 @@ mod tests {
         assert!(noise_data.width <= 1200 && noise_data.height <= 1200);
         let encoded = noise_data.data_url.split_once(',').unwrap().1;
         assert!(STANDARD.decode(encoded).unwrap().len() <= MAX_IMAGE_ENCODED_BYTES);
+    }
+
+    #[test]
+    fn pasted_files_are_validated_indexed_and_never_overwrite() {
+        let (_tmp, root, manifest) = setup_work();
+        let db = crate::db::WorkDb::open_in_memory().unwrap();
+        let paste = |name: &str, data: &str| paste_attachment(&root, &db, &manifest, name, data);
+        let original = paste("摘录.md", &STANDARD.encode("原文")).unwrap();
+        let next = paste("摘录.md", &STANDARD.encode("第二份")).unwrap();
+        assert_eq!(next.path.as_str(), "资料/附件/摘录 (2).md");
+        assert_eq!(root.read(&original.path).unwrap(), "原文".as_bytes());
+        assert!(
+            crate::index::list_active_files(&db)
+                .unwrap()
+                .iter()
+                .any(|file| file.path == next.path)
+        );
+        let mut image = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut image, ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            paste("截图.png", &STANDARD.encode(image.into_inner()))
+                .unwrap()
+                .kind,
+            AttachmentKind::Image
+        );
+        for (name, data) in [
+            ("../坏.md", "YQ=="),
+            ("坏.png", "YQ=="),
+            ("坏.md", "*"),
+            ("坏.exe", "YQ=="),
+        ] {
+            assert!(paste(name, data).is_err());
+        }
     }
 
     #[test]

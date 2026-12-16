@@ -291,7 +291,7 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                                     || attachment.path.len() > 1024
                                     || WorkPath::new(&attachment.path).is_err()
                                     || attachment.hash.len() > 128
-                                    || !matches!(attachment.kind.as_str(), "image" | "document")
+                                    || !matches!(attachment.kind.as_str(), "image" | "document" | "reference" | "selection")
                                     || attachment
                                         .excerpt
                                         .as_ref()

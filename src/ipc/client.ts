@@ -420,7 +420,7 @@ const agentSessionSummarySchema = z.object({
 const messageAttachmentSchema = z.object({
   path: z.string(),
   name: z.string(),
-  kind: z.enum(["image", "document"]),
+  kind: z.enum(["image", "document", "selection", "reference"]),
   extension: z.string(),
   size_bytes: z.number().int(),
   hash: z.string(),
@@ -917,6 +917,8 @@ export const attachmentImport = async (workId: string, paths: string[]) =>
   attachmentImportResultSchema.parse(
     await call(() => commands.attachmentImport(workId, paths)),
   );
+export const attachmentPaste = async (workId: string, name: string, encoded: string) =>
+  attachmentInfoSchema.parse(await call(() => commands.attachmentPaste(workId, name, encoded)));
 export const attachmentImageData = async (workId: string, path: string) =>
   attachmentImageDataSchema.parse(
     await call(() => commands.attachmentImageData(workId, path)),

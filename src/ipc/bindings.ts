@@ -73,6 +73,7 @@ export const commands = {
 	agentListMaterials: (workId: string, shelf: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentMaterialItem_Serialize[]>("agent_list_materials", { workId, shelf }, options),
 	agentExtractMaterial: (workId: string, path: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentExtractedMaterial_Serialize>("agent_extract_material", { workId, path, startLine, endLine }, options),
 	attachmentImport: (workId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentImportResult>("attachment_import", { workId, paths }, options),
+	attachmentPaste: (workId: string, name: string, encoded: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentInfo>("attachment_paste", { workId, name, encoded }, options),
 	attachmentImageData: (workId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentImageData>("attachment_image_data", { workId, path }, options),
 	skillTreeGet: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_tree_get", { workId }, options),
 	skillSaveRoot: (workId: string, input: SaveRootSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SaveRootSkillResult_Serialize>("skill_save_root", { workId, input }, options),
