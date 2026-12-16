@@ -159,8 +159,29 @@ fn validate_model(model: &str) -> Result<()> {
 
 pub fn list(db: &WorkDb, area: Area) -> Result<Vec<Summary>> {
     db.with_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT id, title, updated_at FROM conversations WHERE mode = ?1 AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC")?;
-        let rows = stmt.query_map([area.mode()], |row| Ok(Summary { id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)? }))?;
+        if area == Area::Entry {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, updated_at FROM conversations WHERE mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Summary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    updated_at: row.get(2)?,
+                })
+            })?;
+            return Ok(rows.collect::<std::result::Result<_, _>>()?);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, title, updated_at FROM conversations WHERE mode = ?1 AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([area.mode()], |row| {
+            Ok(Summary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                updated_at: row.get(2)?,
+            })
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     })
 }
@@ -170,10 +191,21 @@ pub fn load(db: &WorkDb, area: Area, id: &str) -> Result<Conversation> {
 }
 
 fn read(conn: &rusqlite::Connection, area: Area, id: &str) -> Result<Conversation> {
-    let row: Option<(Option<String>, String, String, String)> = conn.query_row(
-        "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = ?2 AND harness_settings IS NOT NULL",
-        [id, area.mode()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    ).optional()?;
+    let row: Option<(Option<String>, String, String, String)> = if area == Area::Entry {
+        conn.query_row(
+            "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+    } else {
+        conn.query_row(
+            "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = ?2 AND harness_settings IS NOT NULL",
+            [id, area.mode()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+    };
     let (title, updated_at, preferences, messages) =
         row.ok_or_else(|| Error::InvalidPath("当前区域没有这条助手会话。".into()))?;
     Ok(Conversation {
@@ -333,6 +365,34 @@ mod tests {
                 }
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn entry_area_lists_and_loads_legacy_material_conversations() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = WorkDb::open(&folder.path().join("project.db")).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let entry_id = create(&db, Area::Entry, preferences.clone())
+            .unwrap()
+            .summary
+            .id;
+        let legacy_material_id = create(&db, Area::Material, preferences).unwrap().summary.id;
+        let list_for_entry = list(&db, Area::Entry).unwrap();
+        assert_eq!(list_for_entry.len(), 2);
+        assert!(list_for_entry.iter().any(|s| s.id == entry_id));
+        assert!(list_for_entry.iter().any(|s| s.id == legacy_material_id));
+        assert_eq!(
+            load(&db, Area::Entry, &legacy_material_id)
+                .unwrap()
+                .summary
+                .id,
+            legacy_material_id
         );
     }
 

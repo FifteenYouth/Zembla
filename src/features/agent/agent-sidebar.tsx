@@ -31,6 +31,7 @@ import {
   type WorkFolder,
 } from "../../ipc/client";
 import { skillsChangedEvent } from "../skills/store";
+import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { ComposerOptions } from "./composer-options";
 import {
@@ -107,7 +108,8 @@ export function AgentSidebar({
   expanded?: boolean;
   onToggleExpanded?: (() => void) | undefined;
 }) {
-  const title = t.titles[area];
+  const title = useAgentName(area);
+  const guideName = useAgentName("guide");
   const [workspace] = useState(() => createAgentWorkspace(workId));
   const directory = workspace.area(area);
   const { active, history, initialized, error: historyError } = useStore(directory);
@@ -580,7 +582,11 @@ export function AgentSidebar({
               >
                 <h3 className="flex items-center gap-2 text-[13px] font-semibold">
                   <ShieldCheck size={15} className="text-accent" aria-hidden="true" />
-                  {change ? t.proposal[change.kind] : t.tools[approvalRequest.tool]}
+                  {approvalRequest.tool === "update_agent_memory"
+                    ? t.tools.update_agent_memory
+                    : change
+                      ? t.proposal[change.kind]
+                      : t.tools[approvalRequest.tool]}
                   {fallback && (
                     <span className="ml-auto shrink-0 text-[11px] text-accent">
                       {t.reviewNeeded}
@@ -601,7 +607,7 @@ export function AgentSidebar({
                   </div>
                 )}
                 <p className="mt-2 text-[12px] leading-5 text-ink-soft">
-                  {reviewHint(approvalRequest.tool, change)}
+                  {reviewHint(approvalRequest.tool, change, guideName)}
                 </p>
                 <div className="mt-3 flex justify-end gap-2">
                   <button
@@ -613,11 +619,15 @@ export function AgentSidebar({
                   </button>
                   <button
                     type="button"
-                    disabled={readOnly}
+                    disabled={readOnly && approvalRequest.tool !== "update_agent_memory"}
                     className={`h-8 rounded-sm px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50 ${change?.kind === "trash" ? "bg-danger" : "bg-accent"}`}
                     onClick={() => approvalRequest.decide(true)}
                   >
-                    {change ? proposalConfirmLabel(change.kind) : t.allowOnce}
+                    {approvalRequest.tool === "update_agent_memory"
+                      ? t.confirmMemoryWrite
+                      : change
+                        ? proposalConfirmLabel(change.kind)
+                        : t.allowOnce}
                   </button>
                 </div>
               </section>
@@ -1136,7 +1146,8 @@ function Message({
 
 function reviewHint(
   tool: ToolName,
-  change?: Pick<AgentChange, "kind" | "before" | "after">,
+  change: Pick<AgentChange, "kind" | "before" | "after"> | undefined,
+  guideName: string,
 ): string {
   if (tool === "list_files" || tool === "list_directory") return t.reviewList;
   if (tool === "read_file") return t.reviewRead;
@@ -1164,7 +1175,8 @@ function reviewHint(
   if (tool === "web_fetch") return t.reviewWebFetch;
   if (tool === "list_materials" || tool === "extract_material") return t.reviewMaterialRead;
   if (tool === "delegate_research") return t.reviewResearch;
-  if (tool === "delegate_guide") return t.reviewGuideDelegate;
+  if (tool === "delegate_guide") return t.reviewGuideDelegate(guideName);
+  if (tool === "update_agent_memory") return t.reviewMemoryWrite;
   if (tool === "run_command") return t.reviewShell;
   if (change?.kind === "trash") return t.trashDescription;
   if (change?.kind === "rename") return t.reviewRename;

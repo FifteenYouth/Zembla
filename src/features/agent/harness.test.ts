@@ -4,6 +4,7 @@ import { zhCN } from "../../i18n/zh-CN";
 import type { AgentMessage, SkillTree } from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
+import { emptyAgentSouls, useAgentProfiles } from "../settings/store";
 import { runHarness } from "./harness";
 import { toolsForArea } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
@@ -39,6 +40,10 @@ const commands = vi.hoisted(() => ({
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
   skillTreeGet: vi.fn(),
+  getAgentProfiles: vi.fn(),
+  saveAgentMemoryMode: vi.fn(),
+  saveAgentProfile: vi.fn(),
+  updateAgentMemory: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => commands);
 
@@ -66,6 +71,13 @@ function tool(name: string, args: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  useAgentProfiles.setState({
+    memoryMode: "passive",
+    userProfile: "",
+    souls: { ...emptyAgentSouls },
+    saving: false,
+    error: "",
+  });
   commands.agentGetShellInfo.mockResolvedValue(null);
   registerEditorSelectionGetter(null);
 });
@@ -934,9 +946,9 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
 });
 
 it("P2 工具与快照检查点批注计划导航联动验证", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(37);
+  expect(toolsForArea("manuscript")).toHaveLength(38);
   const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
-  expect(prefNames.size).toBe(13);
+  expect(prefNames.size).toBe(14);
   expect(prefNames.has("propose_restore_snapshot")).toBe(false);
   expect(prefNames.has("propose_edit")).toBe(false);
   expect(prefNames.has("add_annotation")).toBe(false);
@@ -948,7 +960,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
   expect(prefNames.has("delegate_research")).toBe(true);
   expect(prefNames.has("delegate_guide")).toBe(true);
   expect(toolsForArea("guide").some((item) => item.function.name === "delegate_guide")).toBe(false);
-  for (const areaKey of ["outline", "entry", "material", "board"] as const) {
+  for (const areaKey of ["outline", "entry", "board"] as const) {
     expect(toolsForArea(areaKey).some((item) => item.function.name === "delegate_guide")).toBe(
       true,
     );
@@ -1135,7 +1147,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
 });
 
 it("P3 扩展至 36 项工具并验证联网考据、多格式资料读取、只读调研子任务与遥测回调", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(37);
+  expect(toolsForArea("manuscript")).toHaveLength(38);
   const metricsCalls: unknown[] = [];
 
   commands.agentWebSearch.mockResolvedValue({
@@ -1498,16 +1510,16 @@ it("按 Agent 树作用域注入根综述与分支 Skill 并在触发 /指令 �
           ],
         },
         {
-          id: "指南/资料",
+          id: "指南/设定",
           parent_id: "指南",
-          dir_path: "指南/资料",
-          file_path: "指南/资料/SKILL.md",
+          dir_path: "指南/设定",
+          file_path: "指南/设定/SKILL.md",
           depth: 1,
-          branch: "material",
+          branch: "entry",
           is_root: false,
           is_builtin_branch: true,
           on_disk: true,
-          name: "资料考据",
+          name: "Before Guidance",
           description: "只查民国旧报",
           command: "资料规范",
           trigger: "always",
@@ -1546,6 +1558,7 @@ it("按 Agent 树作用域注入根综述与分支 Skill 并在触发 /指令 �
     messages: { role: string; content: string }[];
   };
   const systemText = payload.messages[0]?.content ?? "";
+  expect(systemText).toContain("Quill");
   expect(systemText).toContain("《雨城》");
   expect(systemText).toContain("全书保持雨夜冷峻基调");
   expect(systemText).toContain("动作描写克制");
@@ -1729,4 +1742,193 @@ it("全区助手均可通过 delegate_guide 委派指南助手读取与修改指
       name: "SKILL.md",
     }),
   );
+});
+
+it("注入跨作品 user.md 与 soul.md 个性档案，并按 消极/主动/自由 三种动态记忆模式控制审批", async () => {
+  useAgentProfiles.setState({
+    memoryMode: "passive",
+    userProfile: "- 少用空泛形容词\n",
+    souls: { ...emptyAgentSouls, manuscript: "# Quill 口吻\n- 严厉指出节奏问题\n" },
+    saving: false,
+    error: "",
+  });
+  commands.agentComplete.mockResolvedValueOnce(
+    JSON.stringify({ role: "assistant", content: "明白，先看第一章。" }),
+  );
+
+  await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "strict",
+    preferences,
+    history: [{ role: "user", content: "打个招呼" }],
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: vi.fn().mockResolvedValue(true),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  const passivePayload = String(commands.agentComplete.mock.calls[0]?.[0] ?? "");
+  expect(passivePayload).toContain("当前模式：消极");
+  expect(passivePayload).toContain("绝不要主动调用 `update_agent_memory`");
+  expect(passivePayload).toContain("少用空泛形容词");
+  expect(passivePayload).toContain("严厉指出节奏问题");
+  expect(passivePayload).toContain("以当前作品的写作指南为准");
+
+  // 主动模式即使在完全权限（full）下也必须弹窗确认，拒绝时不落盘
+  useAgentProfiles.setState({
+    memoryMode: "proactive",
+    userProfile: "",
+    souls: { ...emptyAgentSouls, manuscript: "# 性格\n- 冷静\n" },
+    saving: false,
+    error: "",
+  });
+  const denyApproval = vi.fn().mockResolvedValue(false);
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool(
+        "update_agent_memory",
+        JSON.stringify({
+          target: "soul",
+          operation: "append",
+          content: "修改时先列问题清单",
+          reason: "作者希望先看问题再改写",
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "好的，暂不记入长期偏好。" }),
+    );
+
+  const rejectedReply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "以后改稿先列问题清单" }],
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: denyApproval,
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(rejectedReply).toBe("好的，暂不记入长期偏好。");
+  expect(denyApproval).toHaveBeenCalledTimes(1);
+  expect(denyApproval).toHaveBeenCalledWith(
+    "update_agent_memory",
+    expect.stringContaining("Quill"),
+    expect.objectContaining({ reason: "作者希望先看问题再改写" }),
+  );
+  expect(commands.updateAgentMemory).not.toHaveBeenCalled();
+
+  // 主动模式同意后写入并刷新 store
+  const allowApproval = vi.fn().mockResolvedValue(true);
+  const updatedBundle = {
+    memory_mode: "proactive" as const,
+    user_profile: "",
+    souls: {
+      ...emptyAgentSouls,
+      manuscript: "# 性格\n- 冷静\n\n## 动态记忆\n\n- 修改时先列问题清单\n",
+    },
+  };
+  commands.updateAgentMemory.mockResolvedValueOnce(updatedBundle);
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool(
+        "update_agent_memory",
+        JSON.stringify({
+          target: "soul",
+          operation: "append",
+          content: "修改时先列问题清单",
+          reason: "作者希望先看问题再改写",
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "已记住你的审稿习惯。" }),
+    );
+
+  const allowedReply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "记住：先列问题" }],
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: allowApproval,
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(allowedReply).toBe("已记住你的审稿习惯。");
+  expect(allowApproval).toHaveBeenCalledTimes(1);
+  expect(commands.updateAgentMemory).toHaveBeenCalledWith(
+    "manuscript",
+    "append",
+    "修改时先列问题清单",
+  );
+  expect(useAgentProfiles.getState().souls.manuscript).toContain("修改时先列问题清单");
+
+  // 自由模式无需确认直接写入 user.md
+  useAgentProfiles.setState({
+    memoryMode: "free",
+    userProfile: "",
+    souls: { ...emptyAgentSouls },
+    saving: false,
+    error: "",
+  });
+  const freeApproval = vi.fn().mockResolvedValue(true);
+  commands.updateAgentMemory.mockResolvedValueOnce({
+    memory_mode: "free" as const,
+    user_profile: "## 动态记忆\n\n- 不喜欢套话结尾\n",
+    souls: { ...emptyAgentSouls },
+  });
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      tool(
+        "update_agent_memory",
+        JSON.stringify({
+          target: "user",
+          operation: "append",
+          content: "不喜欢套话结尾",
+          reason: "记录作者跨作品偏好",
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "我记下了你的习惯。" }),
+    );
+
+  const freeReply = await runHarness({
+    workId: "w1",
+    area: "manuscript",
+    permission: "strict",
+    preferences,
+    history: [{ role: "user", content: "别写套话结尾" }],
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: freeApproval,
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(freeReply).toBe("我记下了你的习惯。");
+  expect(freeApproval).not.toHaveBeenCalled();
+  expect(commands.updateAgentMemory).toHaveBeenLastCalledWith(
+    "user",
+    "append",
+    "不喜欢套话结尾",
+  );
+  expect(useAgentProfiles.getState().userProfile).toContain("不喜欢套话结尾");
 });

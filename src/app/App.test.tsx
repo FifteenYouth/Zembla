@@ -21,6 +21,14 @@ const mocks = vi.hoisted(() => ({
   restoreSnapshot:vi.fn(),
   backupWork:vi.fn(),
   setTheme: vi.fn(),
+  getGlobalAgentNames: vi.fn(),
+  saveGlobalAgentNames: vi.fn(),
+  getWorkAgentNames: vi.fn(),
+  saveWorkAgentNames: vi.fn(),
+  getAgentProfiles: vi.fn(),
+  saveAgentMemoryMode: vi.fn(),
+  saveAgentProfile: vi.fn(),
+  updateAgentMemory: vi.fn(),
   getAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
   saveAgentKey: vi.fn(),
@@ -103,6 +111,14 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   restoreSnapshot:mocks.restoreSnapshot,
   backupWork:mocks.backupWork,
   setTheme: mocks.setTheme,
+  getGlobalAgentNames: mocks.getGlobalAgentNames,
+  saveGlobalAgentNames: mocks.saveGlobalAgentNames,
+  getWorkAgentNames: mocks.getWorkAgentNames,
+  saveWorkAgentNames: mocks.saveWorkAgentNames,
+  getAgentProfiles: mocks.getAgentProfiles,
+  saveAgentMemoryMode: mocks.saveAgentMemoryMode,
+  saveAgentProfile: mocks.saveAgentProfile,
+  updateAgentMemory: mocks.updateAgentMemory,
   getAgentSettings: mocks.getAgentSettings,
   saveAgentSettings: mocks.saveAgentSettings,
   saveAgentKey: mocks.saveAgentKey,
@@ -155,7 +171,16 @@ vi.mock("../ipc/client", async (importOriginal) => ({
 }));
 
 import { App } from "./App";
-import { useThemeStore,usePreferences,defaults } from "../features/settings/store";
+import {
+  emptyAgentNames,
+  emptyAgentProfiles,
+  emptyAgentSouls,
+  useAgentNames,
+  useAgentProfiles,
+  useThemeStore,
+  usePreferences,
+  defaults,
+} from "../features/settings/store";
 import {
   registerEditorContentGetter,
   registerEditorLineRevealer,
@@ -285,33 +310,13 @@ function makeSampleSkillTree(): client.SkillTree {
           is_builtin_branch: true,
           is_root: false,
           on_disk: false,
-          name: "Before Guidance · 设定",
-          description: "设定整理",
-          command: "",
-          trigger: "always",
-          enabled: true,
-          scope_paths: [],
-          body: "设定前后一致。",
-          book_meta: null,
-          children: [],
-        },
-        {
-          id: "指南/资料",
-          parent_id: "指南",
-          dir_path: "指南/资料",
-          file_path: "指南/资料/SKILL.md",
-          depth: 1,
-          branch: "material",
-          is_builtin_branch: true,
-          is_root: false,
-          on_disk: false,
-          name: "Before Guidance · 资料",
-          description: "资料限定",
+          name: "Before Guidance",
+          description: "设定与资料整理",
           command: "",
           trigger: "always",
           enabled: true,
           scope_paths: ["资料/取材"],
-          body: "必须标注来源路径。",
+          body: "设定前后一致，资料须标注来源路径。",
           book_meta: null,
           children: [],
         },
@@ -346,6 +351,51 @@ let root: Root;
 beforeEach(async () => {
   vi.resetAllMocks();
   usePreferences.setState({prefs:defaults,saving:false,error:"",loadFailed:false});
+  useAgentNames.setState({
+    globalNames: emptyAgentNames,
+    workId: null,
+    workNames: emptyAgentNames,
+    saving: false,
+    error: "",
+  });
+  useAgentProfiles.setState({
+    memoryMode: "passive",
+    userProfile: "",
+    souls: { ...emptyAgentSouls },
+    saving: false,
+    error: "",
+  });
+  mocks.getGlobalAgentNames.mockResolvedValue({ ...emptyAgentNames });
+  mocks.saveGlobalAgentNames.mockImplementation((input: client.AgentNames) =>
+    Promise.resolve(input),
+  );
+  mocks.getWorkAgentNames.mockResolvedValue({ ...emptyAgentNames });
+  mocks.saveWorkAgentNames.mockImplementation((_workId: string, input: client.AgentNames) =>
+    Promise.resolve(input),
+  );
+  mocks.getAgentProfiles.mockResolvedValue({
+    ...emptyAgentProfiles,
+    souls: { ...emptyAgentSouls },
+  });
+  mocks.saveAgentMemoryMode.mockImplementation((mode: client.AgentMemoryMode) =>
+    Promise.resolve({
+      memory_mode: mode,
+      user_profile: useAgentProfiles.getState().userProfile,
+      souls: { ...useAgentProfiles.getState().souls },
+    }),
+  );
+  mocks.saveAgentProfile.mockImplementation((target: client.AgentProfileTarget, content: string) => {
+    const state = useAgentProfiles.getState();
+    const nextSouls = { ...state.souls };
+    let nextUser = state.userProfile;
+    if (target === "user") nextUser = content;
+    else nextSouls[target] = content;
+    return Promise.resolve({
+      memory_mode: state.memoryMode,
+      user_profile: nextUser,
+      souls: nextSouls,
+    });
+  });
   mocks.saveDesktopPreferences.mockResolvedValue(undefined);
   mocks.getTheme.mockResolvedValue("apricot");
   await useThemeStore.getState().initialize();
@@ -504,7 +554,7 @@ describe("一级目录导航", () => {
     mocks.agentComplete
       .mockResolvedValueOnce(agentToolReply("run_command", { command: "pwd" }))
       .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "结束" }));
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("完全模式");
@@ -657,7 +707,7 @@ describe("一级目录导航", () => {
   it("助手支持快捷键发送，忽略中文组合输入，写入会话失败时保留草稿", async () => {
     mockAgentConversation();
     mocks.agentUpdateSession.mockRejectedValue(new Error("模拟会话保存失败"));
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     const input = container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea");
     if (!input) throw new Error("找不到消息输入框");
@@ -691,7 +741,7 @@ describe("一级目录导航", () => {
   });
 
   it("Esc 先关闭模型选择，再关闭助手并将焦点还给工具栏", async () => {
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("选择模型");
     const escape = () =>
@@ -702,7 +752,7 @@ describe("一级目录导航", () => {
     expect(document.activeElement?.getAttribute("aria-label")).toBe("选择模型");
     expect(document.activeElement?.getAttribute("aria-expanded")).toBe("false");
     await actAndFlush(escape);
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("写作助手");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Quill");
     expect(document.activeElement?.getAttribute("aria-pressed")).toBe("false");
   });
 
@@ -734,7 +784,7 @@ describe("一级目录导航", () => {
     ].join("\n");
     mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content }));
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("请给出建议");
 
@@ -775,10 +825,10 @@ describe("一级目录导航", () => {
     });
     mocks.agentApplyChange.mockResolvedValue(firstDraft);
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
-    const assistant = container.querySelector('aside[aria-label="写作助手"]:not([hidden])');
-    if (!assistant) throw new Error("找不到写作助手侧栏");
+    const assistant = container.querySelector('aside[aria-label="Quill"]:not([hidden])');
+    if (!assistant) throw new Error("找不到Quill侧栏");
     await sendAgentMessage("帮我修改第一章");
     expect(mocks.agentReadFile).not.toHaveBeenCalled();
     expect(assistant.querySelector('section[aria-label="待确认"]')?.textContent).toContain(
@@ -833,7 +883,7 @@ describe("一级目录导航", () => {
       });
     mocks.agentApplyChange.mockResolvedValueOnce(createdPath).mockResolvedValueOnce(firstDraft);
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("新建文稿");
     await click("允许一次");
@@ -911,7 +961,7 @@ describe("一级目录导航", () => {
     });
     mocks.agentApplyChange.mockResolvedValue(firstDraft);
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     const composer = () => container.querySelector("#writing-assistant textarea")?.parentElement;
     expect(composer()?.querySelector('[aria-label="选择模型"]')).toBeTruthy();
@@ -932,11 +982,11 @@ describe("一级目录导航", () => {
 
     // 切到其他区域再切回，仍保持用户选择的权限模式
     await click("Vague");
-    await click("剧情助手");
+    await click("Arc");
     await click("新对话");
     expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
     await click("After");
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     expect(composer()?.querySelector(`[aria-label="权限模式 · ${mode}"]`)).toBeTruthy();
 
@@ -977,7 +1027,7 @@ describe("一级目录导航", () => {
       after: "雨停了。",
     });
     mocks.agentApplyChange.mockResolvedValue(file);
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("自动模式");
@@ -1026,7 +1076,7 @@ describe("一级目录导航", () => {
     await click("After");
     await click("正文/第一卷");
     await click(firstDraft);
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("完全模式");
@@ -1052,8 +1102,8 @@ describe("一级目录导航", () => {
     mocks.agentLoadSession.mockImplementation((_workId, _area, id) =>
       Promise.resolve(sessions.find((session) => session.summary.id === id)),
     );
-    await click("写作助手");
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    await click("Quill");
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     expect(assistant?.querySelector("textarea")).toBeNull();
     expect(mocks.agentLoadSession).not.toHaveBeenCalled();
     const chooseSession = async (title: string) => {
@@ -1080,8 +1130,8 @@ describe("一级目录导航", () => {
     );
     expect(assistant?.querySelector('[role="log"]')?.textContent).toContain("回复 beta");
     expect(assistant?.querySelector('[role="log"]')?.textContent).not.toContain("回复 alpha");
-    await click("关闭写作助手");
-    await click("写作助手");
+    await click("关闭Quill");
+    await click("Quill");
     expect(assistant?.querySelector("textarea")).toBeNull();
   });
 
@@ -1099,7 +1149,7 @@ describe("一级目录导航", () => {
       endpoint: "https://example.com/v1/chat/completions",
     } satisfies client.AgentSettingsStatus;
     mocks.getAgentSettings.mockResolvedValue([deepSeek, gateway]);
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     expect(mocks.agentCreateSession).not.toHaveBeenCalled();
     await click("选择模型");
@@ -1147,19 +1197,19 @@ describe("一级目录导航", () => {
     });
   });
 
-  it("切区后打开对应助手，并只加载该区域的会话历史", async () => {
+  it("切区后打开对应助手，并只加载该区域的会话历史（Before 设定与资料共用 Lore）", async () => {
     mocks.agentListSessions.mockImplementation((_workId, area: string) =>
       Promise.resolve([{ id: area, title: `历史 ${area}`, updated_at: "2026-11-24T12:00:00Z" }]),
     );
 
     for (const [tab, area, title] of [
-      ["After", "manuscript", "写作助手"],
-      ["Vague", "outline", "剧情助手"],
-      ["Before", "entry", "创作助手"],
-      ["全部资料", "material", "资料助手"],
-      ["Forge", "board", "工作台助手"],
-      ["Tutorial", "guide", "指南助手"],
-      ["After", "manuscript", "写作助手"],
+      ["After", "manuscript", "Quill"],
+      ["Vague", "outline", "Arc"],
+      ["Before", "entry", "Lore"],
+      ["全部资料", "entry", "Lore"],
+      ["Forge", "board", "Atlas"],
+      ["Tutorial", "guide", "Rubric"],
+      ["After", "manuscript", "Quill"],
     ] as const) {
       await click(tab);
       expect(container.querySelector("aside#writing-assistant:not([hidden])")).toBeNull();
@@ -1171,19 +1221,25 @@ describe("一级目录导航", () => {
     }
   });
 
-  it("Home 直接进入总领助手并沿用旧历史，Preference 只保留作品偏好与角色说明", async () => {
+  it("Home 直接进入总领助手 Folio 并沿用旧历史，Preference 只保留作品偏好与角色说明", async () => {
     mocks.agentListSessions.mockResolvedValue([
       { id: "coordinator", title: "全书进度", updated_at: "2026-11-24T12:00:00Z" },
     ]);
     await click("Home");
-    const home = container.querySelector('aside[aria-label="总领助手"]:not([hidden])');
+    expect(
+      container.querySelector('header button[title="Home · 全书"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      container.querySelector('nav[aria-label="工作区分类"] button[aria-pressed="true"]'),
+    ).toBeNull();
+    const home = container.querySelector('aside[aria-label="Folio"]:not([hidden])');
     expect(home?.querySelector("textarea")).toBeTruthy();
     expect(home?.querySelector('[aria-label="展开助手"]')).toBeNull();
     expect(mocks.agentListSessions).toHaveBeenCalledExactlyOnceWith("1", "preference");
     await click("返回会话历史");
     expect(home?.textContent).toContain("全书进度");
     await click("Preference");
-    expect(container.querySelector('button[aria-label="总领助手"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Folio"]')).toBeNull();
     expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
     expect(container.textContent).toContain("作品概况与总纲");
   });
@@ -1209,7 +1265,7 @@ describe("一级目录导航", () => {
   it("展开再收回助手时保持文稿挂载、未保存状态和对话草稿", async () => {
     await click("正文/第一卷");
     await click(firstDraft);
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     const input = container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea")!;
     registerEditorContentGetter(() => "暂未保存的段落");
@@ -1266,13 +1322,13 @@ describe("一级目录导航", () => {
           finish.push((content) => resolve(JSON.stringify({ role: "assistant", content })));
         }),
     );
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("第一章");
     await click("返回会话历史");
     await click("新对话");
     await sendAgentMessage("第二章");
-    await click("关闭写作助手");
+    await click("关闭Quill");
     await click("Home");
     await sendAgentMessage("全书");
     expect(finish).toHaveLength(3);
@@ -1289,7 +1345,7 @@ describe("一级目录导航", () => {
       ["第二章", "第二章反馈"],
       ["全书", "全书反馈"],
     ]);
-    await click("写作助手");
+    await click("Quill");
     const first = container.querySelector<HTMLButtonElement>(
       '#writing-assistant li button:has(span[title="manuscript-0"])',
     );
@@ -1352,13 +1408,13 @@ describe("一级目录导航", () => {
     });
     mocks.agentApplyChange.mockReturnValueOnce(firstWrite).mockResolvedValueOnce(outlinePath);
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("完全模式");
     await sendAgentMessage("新建一章正文");
     await click("Vague");
-    await click("剧情助手");
+    await click("Arc");
     await click("新对话");
     await sendAgentMessage("新建一篇大纲");
     expect(reply).toHaveLength(2);
@@ -1387,7 +1443,7 @@ describe("一级目录导航", () => {
       .mockResolvedValueOnce(agentToolReply("list_files", {}))
       .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已完成目录核查" }));
     mocks.agentListFiles.mockResolvedValue([firstDraft]);
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("帮我查看正文目录");
     await click("返回会话历史");
@@ -1395,7 +1451,7 @@ describe("一级目录导航", () => {
     expect(container.querySelector("#writing-assistant")?.textContent).not.toContain("允许一次");
     await click("Home");
     await click("After");
-    await click("写作助手");
+    await click("Quill");
     const pending = container.querySelector<HTMLButtonElement>("#writing-assistant li button");
     expect(pending?.textContent).toContain("待处理");
     expect(mocks.agentListFiles).not.toHaveBeenCalled();
@@ -1414,7 +1470,10 @@ describe("一级目录导航", () => {
         navigation?.querySelectorAll("button[aria-pressed]") ?? [],
         (item) => item.textContent,
       ),
-    ).toEqual(["Home", "After", "Vague", "Before", "Forge", "Tutorial", "Preference"]);
+    ).toEqual(["After", "Vague", "Before", "Forge", "Tutorial", "Preference"]);
+    const headerHome = container.querySelector('header button[title="Home · 全书"]');
+    expect(headerHome?.textContent).toBe("Home");
+    expect(headerHome?.getAttribute("aria-pressed")).toBe("false");
     const outlineIcon = navigation?.querySelector('button[title="Vague · 大纲"] svg');
     const manuscriptIcon = navigation?.querySelector('button[title="After · 正文"] svg');
     expect(outlineIcon?.getAttribute("width")).toBe("20");
@@ -1739,7 +1798,7 @@ describe("一级目录导航", () => {
       ["Before", "设定"],
       ["全部资料", "资料与灵感"],
       ["Forge", "工作台"],
-      ["Tutorial", "After Guidance"],
+      ["Tutorial", "写作指南合集"],
       ["Preference", "作品概况与总纲"],
     ] as const) {
       await click(tab);
@@ -1986,12 +2045,12 @@ describe("一级目录导航", () => {
       diff: "--- 正文/第一卷/雨夜.md\n+++ 正文/第一卷/雨夜.md\n-旧句。\n+新句。\n",
     });
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("局部润色");
     await click("允许一次");
     await click("允许一次");
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     expect(assistant?.querySelector('pre[aria-label="变更对比"]')?.textContent).toContain("+新句。");
     await click("确认并应用");
     expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "patch-1", {
@@ -2036,11 +2095,11 @@ describe("一级目录导航", () => {
       )
       .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "明白，按克制冷静处理。" }));
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("帮我润色语气");
 
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     const questionCard = assistant?.querySelector('section[aria-label="助手需要确认"]');
     expect(questionCard?.textContent).toContain("人物口吻偏向哪种？");
     await click("克制冷静");
@@ -2165,13 +2224,13 @@ describe("一级目录导航", () => {
       });
     mocks.agentReadFile.mockRejectedValueOnce(new Error("文件不存在于作品目录中。"));
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("完全模式");
     await sendAgentMessage("跑命令和读文件检查");
 
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     const activity = assistant?.querySelector("details");
     expect(activity).not.toBeNull();
     // 1. Shell 框显示 bash 标签、命令与输出，不含冗余审批词
@@ -2235,14 +2294,14 @@ describe("一级目录导航", () => {
         )
         .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已为你打开并定位。" }));
 
-      await click("写作助手");
+      await click("Quill");
       await click("新对话");
       await click("权限模式 · 严格模式");
       await click("完全模式");
       await sendAgentMessage("打开雨夜并跳到第12行");
 
       // 1. 验证 PlanCard 渲染
-      const assistant = container.querySelector('aside[aria-label="写作助手"]');
+      const assistant = container.querySelector('aside[aria-label="Quill"]');
       const planCard = assistant?.querySelector('details[aria-label="修订雨夜开篇"]');
       expect(planCard).not.toBeNull();
       expect(planCard?.textContent).toContain("1 / 2");
@@ -2294,7 +2353,7 @@ describe("一级目录导航", () => {
         }),
       );
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await sendAgentMessage("开始第一场戏");
 
@@ -2315,7 +2374,7 @@ describe("一级目录导航", () => {
     expect(popover?.textContent).toContain("80%");
 
     await click("立即压缩");
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     expect(assistant?.textContent).toContain("已压缩早期对话");
     expect(assistant?.textContent).toContain("压缩摘要：雨夜冲突已定稿。");
   });
@@ -2369,7 +2428,7 @@ describe("一级目录导航", () => {
     expect(webSection?.textContent).toContain("唐长安城坊市制度考");
   });
 
-  it("在资料库展示非 Markdown 资料卡并支持提取正文预览与一键送给资料助手提炼", async () => {
+  it("在资料库展示非 Markdown 资料卡并支持提取正文预览与一键送给 Lore 提炼", async () => {
     mocks.agentListMaterials.mockResolvedValue([
       {
         path: "资料/历史/旧档.pdf",
@@ -2423,9 +2482,9 @@ describe("一级目录导航", () => {
       );
       expect(previewDialog).not.toBeNull();
       expect(previewDialog?.textContent).toContain("南门码头档案节选。");
-      await click("让资料助手提炼");
+      await click("让 Lore 提炼");
 
-      const assistant = container.querySelector('aside[aria-label="资料助手"]');
+      const assistant = container.querySelector('aside[aria-label="Lore"]');
       const textarea = assistant?.querySelector<HTMLTextAreaElement>("textarea");
       expect(textarea?.value).toContain("extract_material");
       expect(textarea?.value).toContain("资料/历史/旧档.pdf");
@@ -2497,13 +2556,13 @@ describe("一级目录导航", () => {
         }),
       );
 
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
     await click("权限模式 · 严格模式");
     await click("完全模式");
     await sendAgentMessage("核对进度");
 
-    const assistant = container.querySelector('aside[aria-label="写作助手"]');
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
     const log = assistant?.querySelector('[role="log"]');
     expect(log).not.toBeNull();
     // 1. 两个独立思考折叠块与步骤间说明文本均存在且保留时间流
@@ -2542,10 +2601,10 @@ describe("一级目录导航", () => {
 
     await click("Preference");
     expect(container.querySelector("main h1")?.textContent).toBe("作品概况与总纲");
-    expect(container.textContent).toContain("总领助手");
-    expect(container.textContent).toContain("指南助手");
+    expect(container.textContent).toContain("Folio");
+    expect(container.textContent).toContain("Rubric");
     expect(container.textContent).toContain("全书写作总纲");
-    expect(container.textContent).toContain("仅可修改内容");
+    expect(container.textContent).toContain("全书常驻");
     expect(container.textContent).not.toContain("根 Skill");
     expect(container.textContent).not.toContain("已落盘");
     expect(container.textContent).not.toContain("元数据");
@@ -2581,7 +2640,7 @@ describe("一级目录导航", () => {
 
     await click("服装描写");
     expect(container.querySelector("main h1")?.textContent).toBe("服装描写");
-    expect(container.textContent).toContain("仅在「After Guidance」的写作助手中生效");
+    expect(container.textContent).toContain("仅在「After · 正文指南」的 Quill 中生效");
     expect(container.textContent).not.toContain("第 2 层");
     expect(container.textContent).not.toContain("磁盘路径");
     expect(container.textContent).not.toContain("scope_paths");
@@ -2589,7 +2648,7 @@ describe("一级目录导航", () => {
     expect(container.textContent).not.toContain("系统提示词");
   });
 
-  it("在 Tutorial 管理多层指南并支持代理输入框 /指令 补全执行", async () => {
+  it("在 Tutorial 展示写作指南合集、编辑分卷指南与专项技能并支持 /指令 补全执行", async () => {
     const treeBefore = makeSampleSkillTree();
     const createdChild: client.SkillNode = {
       id: "指南/正文/服装描写/雨衣",
@@ -2620,15 +2679,20 @@ describe("一级目录导航", () => {
     mocks.skillDeleteNode.mockResolvedValue(null);
 
     await click("Tutorial");
-    expect(container.querySelector("main h1")?.textContent).toBe("After Guidance");
-    expect(container.textContent).toContain("仅可修改内容");
+    expect(container.querySelector("main h1")?.textContent).toBe("写作指南合集");
+    expect(container.textContent).toContain("After · 正文指南");
+    expect(container.textContent).toContain("Before · 设定与资料指南");
+    expect(container.textContent).toContain("配置助手个性与记忆");
+    expect(container.textContent).not.toContain("Before Guidance · 资料");
+    expect(container.textContent).not.toContain("默认模板");
+    expect(container.textContent).not.toContain("已保存文件");
+
+    await click("编辑本卷指南");
+    expect(container.querySelector("main h1")?.textContent).toBe("After · 正文指南");
+    expect(container.textContent).toContain("常驻指南 · 随 Quill 生效");
+    expect(container.textContent).toContain("本卷下的专项技能与 /指令");
     expect(container.textContent).not.toContain("作用域隔离");
     expect(container.textContent).not.toContain("分区总纲为固定层级");
-    expect(container.textContent).not.toContain("已保存文件");
-    expect(container.textContent).not.toContain("默认模板");
-    expect(container.textContent).toContain("Before Guidance · 设定");
-    expect(container.textContent).toContain("Before Guidance · 资料");
-    expect(container.querySelector('main button')?.textContent).not.toBe("移入回收站");
     expect(
       Array.from(container.querySelectorAll("main button")).some(
         (btn) => btn.textContent?.trim() === "移入回收站",
@@ -2636,13 +2700,13 @@ describe("一级目录导航", () => {
     ).toBe(false);
     expect(
       Array.from(container.querySelectorAll("main button")).some(
-        (btn) => btn.textContent?.trim() === "保存总纲",
+        (btn) => btn.textContent?.trim() === "保存指南",
       ),
     ).toBe(true);
     expect(container.querySelector('main input[type="checkbox"]')).toBeNull();
 
     await click("服装描写");
-    await click("新建细则");
+    await click("新建下级技能");
 
     const dialog = container.querySelector('[role="dialog"]');
     const nameInput = dialog?.querySelector<HTMLInputElement>("input");
@@ -2678,7 +2742,7 @@ describe("一级目录导航", () => {
     mocks.agentComplete.mockResolvedValueOnce(
       JSON.stringify({ role: "assistant", content: "已按服装描写规范润色。" }),
     );
-    await click("写作助手");
+    await click("Quill");
     await click("新对话");
 
     const input = container.querySelector<HTMLTextAreaElement>("aside#writing-assistant textarea");
@@ -2711,5 +2775,119 @@ describe("一级目录导航", () => {
     await sendAgentMessage("/服装描写 把外套描写改成旧油布质感");
     const callPayload = String(mocks.agentComplete.mock.calls[0]?.[0] ?? "");
     expect(callPayload).toContain("优先写出布料质感与雨水痕迹");
+  });
+
+  it("在设置中配置动态记忆模式、跨作品个性档案与全局/当前作品助手名称", async () => {
+    const origShowDesc = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    const origCloseDesc = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+    try {
+      await click("设置");
+      await click("助手个性");
+
+      const settingsDialog = container.querySelector("dialog[data-settings]");
+      // 1. 验证默认消极模式，切换为主动模式并保存 user.md 与 Quill soul.md
+      await click("主动");
+      expect(mocks.saveAgentMemoryMode).toHaveBeenCalledWith("proactive");
+
+      const personaTextarea = settingsDialog?.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="档案内容（Markdown）"]',
+      );
+      expect(personaTextarea).not.toBeNull();
+      await actAndFlush(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          personaTextarea,
+          "- 不喜欢空话\n",
+        );
+        personaTextarea?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("保存档案");
+      expect(mocks.saveAgentProfile).toHaveBeenCalledWith("user", "- 不喜欢空话\n");
+
+      const quillPill = Array.from(settingsDialog?.querySelectorAll("button") ?? []).find(
+        (btn) => btn.textContent?.trim() === "Quill",
+      );
+      expect(quillPill).toBeDefined();
+      await actAndFlush(() => quillPill?.click());
+      const soulTextarea = settingsDialog?.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="档案内容（Markdown）"]',
+      );
+      await actAndFlush(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          soulTextarea,
+          "# 毒舌编辑\n",
+        );
+        soulTextarea?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("保存档案");
+      expect(mocks.saveAgentProfile).toHaveBeenCalledWith("manuscript", "# 毒舌编辑\n");
+
+      // 2. 切到「助手名称」子标签验证全局与当前作品覆盖
+      await click("助手名称");
+      const manuscriptInput = settingsDialog?.querySelector<HTMLInputElement>(
+        'input[aria-label="After 助手名称"]',
+      );
+      expect(manuscriptInput).not.toBeNull();
+      expect(manuscriptInput?.placeholder).toContain("Quill");
+
+      await actAndFlush(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          manuscriptInput,
+          "Scribe",
+        );
+        manuscriptInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("保存名称");
+      expect(mocks.saveGlobalAgentNames).toHaveBeenCalledWith(
+        expect.objectContaining({ manuscript: "Scribe" }),
+      );
+      expect(container.querySelector('main button[aria-label="Scribe"]')).not.toBeNull();
+
+      await click("仅当前作品 · 《雨城》");
+      const workInput = settingsDialog?.querySelector<HTMLInputElement>(
+        'input[aria-label="After 助手名称"]',
+      );
+      expect(workInput?.placeholder).toContain("Scribe");
+      await actAndFlush(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          workInput,
+          "Calliope",
+        );
+        workInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("保存名称");
+      expect(mocks.saveWorkAgentNames).toHaveBeenCalledWith(
+        "1",
+        expect.objectContaining({ manuscript: "Calliope" }),
+      );
+      expect(container.querySelector('main button[aria-label="Calliope"]')).not.toBeNull();
+
+      await click("清除本作品自定义");
+      await click("保存名称");
+      expect(container.querySelector('main button[aria-label="Scribe"]')).not.toBeNull();
+
+      await click("全局");
+      await click("恢复全部默认");
+      await click("保存名称");
+      expect(container.querySelector('main button[aria-label="Quill"]')).not.toBeNull();
+    } finally {
+      if (origShowDesc) Object.defineProperty(HTMLDialogElement.prototype, "showModal", origShowDesc);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      if (origCloseDesc) Object.defineProperty(HTMLDialogElement.prototype, "close", origCloseDesc);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+    }
   });
 });

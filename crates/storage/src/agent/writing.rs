@@ -849,8 +849,7 @@ fn guide_visible_for_area(
     let branch = match area {
         Area::Manuscript => SkillBranch::Manuscript,
         Area::Outline => SkillBranch::Outline,
-        Area::Entry => SkillBranch::Entry,
-        Area::Material => SkillBranch::Material,
+        Area::Entry | Area::Material => SkillBranch::Entry,
         Area::Board => SkillBranch::Board,
         Area::Preference => return false,
         Area::Guide => return true,
@@ -861,12 +860,20 @@ fn guide_visible_for_area(
         return true;
     }
 
-    // 正文分支兼容旧版顶层指南（如 `指南/克制文风/SKILL.md`），但不含另外四个分支目录。
+    // 兼容旧版 `指南/资料/` 子目录归属 Before（设定与资料）助手可见。
+    if branch == SkillBranch::Entry
+        && path_key.starts_with(&format!("{guides_key}/{}/", comparison_key("资料")))
+    {
+        return true;
+    }
+
+    // 正文分支兼容旧版顶层指南（如 `指南/克制文风/SKILL.md`），但不含其他分支目录及旧 `指南/资料/`。
     if branch == SkillBranch::Manuscript
         && let Some(rest) = path_key.strip_prefix(&format!("{guides_key}/"))
         && let Some((first_seg, _)) = rest.split_once('/')
     {
-        return SkillBranch::from_folder_name(first_seg).is_none();
+        return SkillBranch::from_folder_name(first_seg).is_none()
+            && comparison_key(first_seg) != comparison_key("资料");
     }
 
     false

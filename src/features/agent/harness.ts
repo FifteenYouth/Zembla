@@ -29,14 +29,17 @@ import {
   agentSearchText,
   agentWebFetch,
   agentWebSearch,
+  updateAgentMemory,
   type AgentApproval,
   type AgentChange,
   type AgentChangeRequest,
   type AgentCommandOutcome,
   type AgentFrontmatterEntry,
+  type AgentMemoryMode,
   type AgentMessage,
   type AgentSession,
   type AgentShellInfo,
+  type AgentSouls,
   type AgentToolEvent,
   type SkillTree,
 } from "../../ipc/client";
@@ -44,6 +47,12 @@ import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { getEditorContextSnapshot, type EditorContextSnapshot } from "../editor/store";
 import { waitForModel } from "./model-request";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import {
+  getEffectiveAgentNames,
+  normalizeAgentId,
+  useAgentProfiles,
+  type AgentId,
+} from "../settings/store";
 import { formatAgentTreeSummary } from "./agent-tree";
 import { compactConversation } from "./compaction";
 import { computeContextBreakdown, type StepMetrics } from "./context";
@@ -165,32 +174,39 @@ class OperationStopped extends Error {
   }
 }
 
-const manuscriptInstructions = [
-  "你是微火 After 正文区的写作助手。以作者的写作意图、读者和文风为准，帮助拟稿、续写、润色与审稿。",
-  "优先使用作者提供的片段；若作者要求处理选区，先调用 get_editor_context 获取当前打开文稿的选区与未保存状态。需要宏观进度或查设定/双链/指南时，优先使用 get_work_overview、search_entries、find_backlinks、check_links、count_words、list_guides/read_guide。剧情分支或关键前情存在歧义时，可使用 ask_user 发起结构化追问或问一个短问题。",
-  "拟稿或续写时，直接给可读的正文，从现有场景、人物行动和情绪接下去。润色时做范围明确的修改，保留原稿的视角、时态、人物口吻、既定情节和作者有意留下的含蓄。较大的剧情改动先作为建议交给作者判断。",
-  "点评时优先指出影响最大的具体问题，引用少量原句并给出可执行的改法。作者只要求点评、构思或在对话中试写时，用文字回答即可。",
-  "作者明确要求新建、修改、改名/移动、建目录或回收正文文件时，使用本轮开放的工具提交提议。修改已有长文优先使用 propose_patch 局部替换；只改 YAML 元数据时优先使用 propose_frontmatter_edit。读写改删受管 Markdown 必须优先使用专用文件工具，勿用命令行绕过原子写入或回收站保护。文件变更仅限正文区，其他区域的材料只作为上下文。若作者要求补充、修改或重构写作指南/Skill 规范（指南/），可调用 delegate_guide 委派共享子 Agent「指南助手」处理。根据工具结果说明对象、改动和实际执行状态。用行内代码标示作品相对路径。",
-].join("\n");
+function buildManuscriptInstructions(names: Record<AgentId, string>): string {
+  return [
+    `你是微火 After 正文区的写作助手「${names.manuscript}」。以作者的写作意图、读者和文风为准，帮助拟稿、续写、润色与审稿。`,
+    "优先使用作者提供的片段；若作者要求处理选区，先调用 get_editor_context 获取当前打开文稿的选区与未保存状态。需要宏观进度或查设定/双链/指南时，优先使用 get_work_overview、search_entries、find_backlinks、check_links、count_words、list_guides/read_guide。剧情分支或关键前情存在歧义时，可使用 ask_user 发起结构化追问或问一个短问题。",
+    "拟稿或续写时，直接给可读的正文，从现有场景、人物行动和情绪接下去。润色时做范围明确的修改，保留原稿的视角、时态、人物口吻、既定情节和作者有意留下的含蓄。较大的剧情改动先作为建议交给作者判断。",
+    "点评时优先指出影响最大的具体问题，引用少量原句并给出可执行的改法。作者只要求点评、构思或在对话中试写时，用文字回答即可。",
+    `作者明确要求新建、修改、改名/移动、建目录或回收正文文件时，使用本轮开放的工具提交提议。修改已有长文优先使用 propose_patch 局部替换；只改 YAML 元数据时优先使用 propose_frontmatter_edit。读写改删受管 Markdown 必须优先使用专用文件工具，勿用命令行绕过原子写入或回收站保护。文件变更仅限正文区，其他区域的材料只作为上下文。若作者要求补充、修改或重构写作指南/Skill 规范（指南/），可调用 delegate_guide 委派共享子 Agent「${names.guide}」处理。根据工具结果说明对象、改动和实际执行状态。用行内代码标示作品相对路径。`,
+  ].join("\n");
+}
 
-const assistantRoles: Record<Exclude<WorkspaceArea, "manuscript">, string> = {
-  outline:
-    "Help develop the outline, plot structure, and scene progression. You may propose new outline files, subdirectories, renames/moves, or edits scoped strictly to the outline folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
-  entry:
-    "Help develop characters, settings, and other story ideas. You may propose new entry cards, category subdirectories, renames/moves (auto-updating wikilinks), or edits scoped strictly to the entries folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
-  material:
-    "Help organize notes and summarize reference material. You may propose new material notes, subdirectories, renames/moves, or edits scoped strictly to the materials folder. You may also call delegate_guide to have the Guide subagent (指南助手) inspect or update Skill guides under 指南/.",
-  board:
-    "Help analyze story timelines, character relationships, and project structure in Forge. This workbench analysis view is read-only for content files, though you may call delegate_guide when the author asks to record or adjust Skill guides under 指南/.",
-  guide:
-    "Help the author design, write, refine, and organize Skill guides inside Tutorial (指南/). You may propose new Skill directories, SKILL.md files, or edits scoped strictly to the guides folder.",
-  preference: [
-    "You are the macro coordinator agent (总领助手) at the root of Zembla's agent tree.",
-    "This area is read-only for content files and intentionally provides macro read-only and orchestration tools rather than fine-grained prose editing or shell commands.",
-    "Focus on whole-book consistency, global pacing, progress summaries, checkpoints, and guiding which domain agent should handle detailed edits. You may call delegate_guide to have the Guide subagent (指南助手) inspect or update the root overview or any branch Skill guides under 指南/.",
-    formatAgentTreeSummary(),
-  ].join("\n"),
-};
+function buildAssistantRole(
+  area: Exclude<WorkspaceArea, "manuscript">,
+  names: Record<AgentId, string>,
+): string {
+  switch (area) {
+    case "outline":
+      return `You are "${names.outline}", the outline & plot assistant in Zembla's Vague space. Help develop the outline, plot structure, and scene progression. You may propose new outline files, subdirectories, renames/moves, or edits scoped strictly to the outline folder. You may also call delegate_guide to have "${names.guide}" inspect or update Skill guides under 指南/.`;
+    case "entry":
+    case "material":
+      return `You are "${names.entry}", the unified worldbuilding & reference assistant in Zembla's Before space (covering both 设定 and 资料). Help develop characters, settings, worldbuilding canon, and organize or summarize reference notes and non-Markdown materials (list_materials / extract_material). You may propose new files, subdirectories, renames/moves (auto-updating wikilinks), or edits scoped to the entries (设定) and materials (资料) folders. You may also call delegate_guide to have "${names.guide}" inspect or update Skill guides under 指南/.`;
+    case "board":
+      return `You are "${names.board}", the workbench assistant in Zembla's Forge space. Help analyze story timelines, character relationships, and project structure in Forge. This workbench analysis view is read-only for content files, though you may call delegate_guide when the author asks "${names.guide}" to record or adjust Skill guides under 指南/.`;
+    case "guide":
+      return `You are "${names.guide}", the writing guidelines assistant in Zembla's Tutorial space. Help the author design, write, refine, and organize Skill guides inside Tutorial (指南/). You may propose new Skill directories, SKILL.md files, or edits scoped strictly to the guides folder.`;
+    case "preference":
+      return [
+        `You are "${names.preference}", the macro coordinator agent at the root of Zembla's agent tree (Home).`,
+        "This area is read-only for content files and intentionally provides macro read-only and orchestration tools rather than fine-grained prose editing or shell commands.",
+        `Focus on whole-book consistency, global pacing, progress summaries, checkpoints, and guiding which domain agent should handle detailed edits. You may call delegate_guide to have "${names.guide}" inspect or update the root overview or any branch Skill guides under 指南/.`,
+        formatAgentTreeSummary(names),
+      ].join("\n");
+  }
+}
 
 const systemInstructions = [
   "Respond in the user's language.",
@@ -204,6 +220,136 @@ const systemInstructions = [
 
 const maxContext = 2 * 1024 * 1024;
 const encoder = new TextEncoder();
+
+const MEMORY_SECTION_HEADING = "## 动态记忆";
+
+function formatMemoryBulletPreview(raw: string): string {
+  const trimmed = raw.replace(/\r\n/g, "\n").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("#")) {
+    return trimmed;
+  }
+  const lines = trimmed.split("\n");
+  if (lines.length <= 1) return `- ${trimmed}`;
+  return lines
+    .map((line, index) => {
+      const piece = line.trimEnd();
+      if (index === 0) return `- ${piece.trimStart()}`;
+      return piece ? `  ${piece}` : "";
+    })
+    .join("\n");
+}
+
+function previewMemoryUpdate(
+  existing: string,
+  operation: "append" | "replace",
+  content: string,
+): { before: string; after: string; diff: string } {
+  const before = existing.replace(/\r\n/g, "\n").trimEnd();
+  if (operation === "replace") {
+    const after = content.replace(/\r\n/g, "\n").trim();
+    const removed = before
+      ? before
+          .split("\n")
+          .map((line) => `- ${line}`)
+          .join("\n")
+      : "";
+    const added = after
+      ? after
+          .split("\n")
+          .map((line) => `+ ${line}`)
+          .join("\n")
+      : "";
+    return {
+      before: before ? `${before}\n` : "",
+      after: after ? `${after}\n` : "",
+      diff: [removed, added].filter(Boolean).join("\n"),
+    };
+  }
+
+  const bullet = formatMemoryBulletPreview(content);
+  if (!bullet) {
+    return { before: existing, after: existing, diff: "" };
+  }
+
+  let afterBody: string;
+  if (!before) {
+    afterBody = `${MEMORY_SECTION_HEADING}\n\n${bullet}`;
+  } else {
+    const lines = before.split("\n");
+    const headingIdx = lines.findIndex((line) => line.trim() === MEMORY_SECTION_HEADING);
+    if (headingIdx !== -1) {
+      const rest = lines.slice(headingIdx + 1);
+      const relNext = rest.findIndex((line) => line.startsWith("## "));
+      const insertBefore = relNext === -1 ? lines.length : headingIdx + 1 + relNext;
+      let contentEnd = insertBefore;
+      while (contentEnd > headingIdx + 1 && (lines[contentEnd - 1] ?? "").trim() === "") {
+        contentEnd -= 1;
+      }
+      const rebuilt = [...lines.slice(0, contentEnd)];
+      if (contentEnd === headingIdx + 1) rebuilt.push("");
+      rebuilt.push(...bullet.split("\n"));
+      if (insertBefore < lines.length) {
+        rebuilt.push("", ...lines.slice(insertBefore));
+      }
+      afterBody = rebuilt.join("\n");
+    } else {
+      afterBody = `${before}\n\n${MEMORY_SECTION_HEADING}\n\n${bullet}`;
+    }
+  }
+
+  const added = bullet
+    .split("\n")
+    .map((line) => `+ ${line}`)
+    .join("\n");
+  return {
+    before: before ? `${before}\n` : "",
+    after: `${afterBody}\n`,
+    diff: added,
+  };
+}
+
+function buildPersonalizationBlock(
+  area: WorkspaceArea,
+  names: Record<AgentId, string>,
+  profiles: { memoryMode: AgentMemoryMode; userProfile: string; souls: AgentSouls },
+): string {
+  const agentId = normalizeAgentId(area);
+  const agentName = names[agentId];
+  const sections: string[] = [];
+
+  switch (profiles.memoryMode) {
+    case "passive":
+      sections.push(
+        "## 动态记忆规则（当前模式：消极）\n绝不要主动调用 `update_agent_memory`。仅当作者在对话中明确要求你记住某项跨作品个人偏好，或要求写入 `soul.md` / `user.md` 时，才可调用 `update_agent_memory`，落盘前必须由作者确认。",
+      );
+      break;
+    case "proactive":
+      sections.push(
+        `## 动态记忆规则（当前模式：主动）\n当你观察到作者表达了明确且值得跨作品长期保留的写作习惯、沟通风格或对「${agentName}」的协作要求时，可主动调用 \`update_agent_memory\` 提议写入 \`soul.md\`（${agentName} 专属）或 \`user.md\`（全助手共享）；实际写入前会弹窗请作者确认。切勿把当前作品的剧情、人物事实或单书设定写入个人记忆（单书规则请委派「${names.guide}」或写入 Before）。`,
+      );
+      break;
+    case "free":
+      sections.push(
+        `## 动态记忆规则（当前模式：自由）\n当你发现值得跨作品长期保留的作者习惯、审美偏好或对「${agentName}」的协作反馈时，可直接调用 \`update_agent_memory\` 自动记录到 \`soul.md\` 或 \`user.md\`（免确认），并在回复结尾简短告知作者记住了什么。切勿把当前作品的具体剧情或人物事实写入个人记忆。`,
+      );
+      break;
+  }
+
+  if (profiles.userProfile.trim()) {
+    sections.push(`## 作者全局协作偏好（跨作品 · user.md）\n${profiles.userProfile.trim()}`);
+  }
+  const soul = profiles.souls[agentId]?.trim() ?? "";
+  if (soul) {
+    sections.push(`## 「${agentName}」的个性设定与协作记忆（跨作品 · soul.md）\n${soul}`);
+  }
+  if (profiles.userProfile.trim() || soul) {
+    sections.push(
+      "说明：以上跨作品个性化档案与动态记忆在所有作品中生效；若其中某条偏好与下方当前作品的写作指南冲突，以当前作品的写作指南为准。",
+    );
+  }
+  return sections.join("\n\n");
+}
 
 function makeHistory(history: (ChatMessage | AgentMessage)[], resumeThinking: boolean) {
   let startAfterCompaction = 0;
@@ -510,6 +656,10 @@ function summarizeToolSuccess(name: ToolName, result: unknown): string | undefin
       }
       return t.toolGuideDone(data.steps_used, applied, pending);
     }
+    case "update_agent_memory":
+      if (data.status === "applied") return t.toolMemorySavedBadge;
+      if (data.status === "rejected_by_user") return t.toolMemoryRejectedBadge;
+      return undefined;
     default:
       return undefined;
   }
@@ -705,13 +855,17 @@ export async function runHarness({
     );
   }
 
+  const agentNames = getEffectiveAgentNames();
+  const profileSnapshot = useAgentProfiles.getState();
+  const personalizationBlock = buildPersonalizationBlock(area, agentNames, profileSnapshot);
   const role = manuscript
-    ? manuscriptInstructions
-    : `You are Zembla's assistant. ${assistantRoles[area]}`;
+    ? buildManuscriptInstructions(agentNames)
+    : buildAssistantRole(area, agentNames);
   const shellLine = formatShellInstruction(shellInfo);
   const systemMessageContent = [
     role,
     systemInstructions,
+    personalizationBlock,
     skillPromptBlock,
     shellLine,
     t.permissionOptions[permission].detail,
@@ -1444,7 +1598,7 @@ export async function runHarness({
             onTool?.(
               name,
               false,
-              t.guideSubagentProgress(subStep, subMax, t.tools[subTool]),
+              t.guideSubagentProgress(subStep, subMax, t.tools[subTool], agentNames.guide),
             );
           },
         });
@@ -1489,6 +1643,52 @@ export async function runHarness({
         } finally {
           signal?.removeEventListener("abort", abortHandler);
         }
+      }
+      case "update_agent_memory": {
+        const parsed = toolArgs.update_agent_memory.parse(args);
+        const agentId = normalizeAgentId(area);
+        const profileTarget = parsed.target === "user" ? "user" : agentId;
+        const targetLabel =
+          parsed.target === "user" ? t.memoryTargetUser : t.memoryTargetSoul(agentNames[agentId]);
+        meta.target = targetLabel;
+
+        const latestProfiles = useAgentProfiles.getState();
+        const existingContent =
+          profileTarget === "user"
+            ? latestProfiles.userProfile
+            : (latestProfiles.souls[agentId] ?? "");
+        const preview = previewMemoryUpdate(existingContent, parsed.operation, parsed.content);
+
+        if (latestProfiles.memoryMode !== "free") {
+          const allowed = await onApproval(name, targetLabel, {
+            reason: parsed.reason,
+            change: {
+              kind: "edit",
+              before: preview.before || null,
+              after: preview.after,
+              diff: preview.diff || null,
+            },
+          });
+          if (!active()) return;
+          if (!allowed) {
+            return {
+              status: "rejected_by_user",
+              target: targetLabel,
+              memory_mode: latestProfiles.memoryMode,
+            };
+          }
+        }
+
+        const updated = await updateAgentMemory(profileTarget, parsed.operation, parsed.content);
+        if (updated) {
+          useAgentProfiles.getState().applyUpdatedBundle(updated);
+        }
+        return {
+          status: "applied",
+          target: targetLabel,
+          memory_mode: latestProfiles.memoryMode,
+          operation: parsed.operation,
+        };
       }
     }
   }

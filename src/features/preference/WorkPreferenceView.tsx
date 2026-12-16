@@ -116,7 +116,7 @@ function WorkPreferenceForm({
           )}
           <button
             type="button"
-            onClick={() => onOpenTutorial(root.children[0]?.id)}
+            onClick={() => onOpenTutorial()}
             className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-line bg-bg px-3 text-[12px] text-ink hover:bg-bg-muted"
           >
             <BookMarked size={13} strokeWidth={1.6} aria-hidden="true" />

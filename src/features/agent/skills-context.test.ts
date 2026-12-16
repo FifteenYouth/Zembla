@@ -85,12 +85,12 @@ function makeSampleTree(): SkillTree {
           ],
         }),
         makeNode({
-          id: "指南/资料",
+          id: "指南/设定",
           parent_id: "指南",
-          name: "Before Guidance · 资料",
+          name: "Before Guidance",
           command: "",
           depth: 1,
-          branch: "material",
+          branch: "entry",
           is_builtin_branch: true,
           scope_paths: ["资料/民国建筑"],
           body: "只在指定档案袋查找。",
@@ -116,8 +116,12 @@ describe("skills-context", () => {
     expect(ms.slashSkills.some((s) => s.name === "After Guidance")).toBe(false);
     expect(ms.slashSkills.some((s) => s.command === "雨衣")).toBe(false);
 
+    const entry = collectAreaSkills(tree, "entry");
+    expect(entry.alwaysSkills.map((s) => s.name)).toEqual(["本书综述", "Before Guidance"]);
+    expect(entry.alwaysSkills[1]?.scope_paths).toEqual(["资料/民国建筑"]);
+
     const mat = collectAreaSkills(tree, "material");
-    expect(mat.alwaysSkills.map((s) => s.name)).toEqual(["本书综述", "Before Guidance · 资料"]);
+    expect(mat.alwaysSkills.map((s) => s.name)).toEqual(["本书综述", "Before Guidance"]);
     expect(mat.alwaysSkills[1]?.scope_paths).toEqual(["资料/民国建筑"]);
 
     const guide = collectAreaSkills(tree, "guide");
@@ -142,7 +146,7 @@ describe("skills-context", () => {
       const block = buildSkillPromptBlock(tree, "manuscript", parsed.skill, true);
       expect(block).toContain("《雨城》");
       expect(block).toContain("全书总纲 · 强制常驻");
-      expect(block).toContain("分区强制常驻");
+      expect(block).toContain("分卷常驻指南");
       expect(block).toContain("全书克制写实");
       expect(block).toContain("正文基准要求");
       expect(block).toContain("get_editor_context");

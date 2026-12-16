@@ -16,6 +16,7 @@ import { zhCN } from "../../i18n/zh-CN";
 import { findSkillNodeById } from "../agent/skills-context";
 
 export const skillsChangedEvent = "zembla-skills-changed";
+export const GUIDE_COLLECTION_VIEW_ID = "__collection__";
 
 function notifySkillsChanged() {
   if (typeof window !== "undefined") {
@@ -66,9 +67,12 @@ export const useSkillTreeStore = create<SkillTreeState>((set, get) => ({
       const tree = await skillTreeGet(workId);
       if (seq !== loadSeq) return;
       const requestedId = options?.selectId ?? get().selectedId;
-      const defaultFirst = tree.root.children[0]?.id ?? tree.root.id;
       const resolvedId =
-        requestedId && findSkillNodeById(tree.root, requestedId) ? requestedId : defaultFirst;
+        requestedId === GUIDE_COLLECTION_VIEW_ID
+          ? GUIDE_COLLECTION_VIEW_ID
+          : requestedId && findSkillNodeById(tree.root, requestedId)
+            ? requestedId
+            : GUIDE_COLLECTION_VIEW_ID;
       set({
         workId,
         tree,
@@ -143,13 +147,15 @@ export const useSkillTreeStore = create<SkillTreeState>((set, get) => ({
     try {
       const currentTree = get().tree;
       const target = currentTree ? findSkillNodeById(currentTree.root, dirPath) : null;
-      const fallbackId = target?.parent_id ?? currentTree?.root.children[0]?.id ?? null;
+      const fallbackId = target?.parent_id ?? GUIDE_COLLECTION_VIEW_ID;
       await skillDeleteNode(workId, dirPath);
       const refreshed = await skillTreeGet(workId);
       const nextSelected =
-        fallbackId && findSkillNodeById(refreshed.root, fallbackId)
-          ? fallbackId
-          : (refreshed.root.children[0]?.id ?? refreshed.root.id);
+        fallbackId === GUIDE_COLLECTION_VIEW_ID
+          ? GUIDE_COLLECTION_VIEW_ID
+          : findSkillNodeById(refreshed.root, fallbackId)
+            ? fallbackId
+            : GUIDE_COLLECTION_VIEW_ID;
       set({ tree: refreshed, selectedId: nextSelected, saving: false });
       notifySkillsChanged();
       return true;
@@ -168,9 +174,11 @@ export const useSkillTreeStore = create<SkillTreeState>((set, get) => ({
       const tree = await skillInitDefaults(workId);
       const current = get().selectedId;
       const resolved =
-        current && findSkillNodeById(tree.root, current)
-          ? current
-          : (tree.root.children[0]?.id ?? tree.root.id);
+        current === GUIDE_COLLECTION_VIEW_ID
+          ? GUIDE_COLLECTION_VIEW_ID
+          : current && findSkillNodeById(tree.root, current)
+            ? current
+            : GUIDE_COLLECTION_VIEW_ID;
       set({ tree, selectedId: resolved, saving: false });
       notifySkillsChanged();
     } catch (err) {

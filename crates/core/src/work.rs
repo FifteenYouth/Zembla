@@ -62,12 +62,70 @@ pub struct LevelDef {
     pub extra: Map<String, Value>,
 }
 
+/// 作品级自定义助手显示名称（留空字段回退至全局设置或默认文学名）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentNames {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manuscript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<String>,
+}
+
+impl AgentNames {
+    pub fn is_empty(&self) -> bool {
+        self.preference.is_none()
+            && self.manuscript.is_none()
+            && self.outline.is_none()
+            && self.entry.is_none()
+            && self.board.is_none()
+            && self.guide.is_none()
+    }
+
+    pub fn normalize_and_validate(self) -> crate::Result<Self> {
+        Ok(Self {
+            preference: normalize_agent_name(self.preference)?,
+            manuscript: normalize_agent_name(self.manuscript)?,
+            outline: normalize_agent_name(self.outline)?,
+            entry: normalize_agent_name(self.entry)?,
+            board: normalize_agent_name(self.board)?,
+            guide: normalize_agent_name(self.guide)?,
+        })
+    }
+}
+
+fn normalize_agent_name(value: Option<String>) -> crate::Result<Option<String>> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 32 || trimmed.chars().any(char::is_control) {
+        return Err(crate::Error::Validate(
+            "助手名称长度不能超过 32 个字符，且不能包含控制字符。".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// 作品级 Agent 设置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSettings {
     pub default_model: Option<String>,
     pub extra_instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<AgentNames>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -98,6 +156,7 @@ impl Manifest {
             agent: AgentSettings {
                 default_model: None,
                 extra_instructions: String::new(),
+                names: None,
                 extra: Map::new(),
             },
             extra: Map::new(),
@@ -318,5 +377,50 @@ mod tests {
             classify_file(&WorkPath::new("大纲/旧.md").unwrap(), &groups),
             FileKind::Other
         );
+    }
+
+    #[test]
+    fn validates_and_roundtrips_agent_names() {
+        let cleaned = AgentNames {
+            preference: Some("  Archivist  ".into()),
+            manuscript: Some("   ".into()),
+            outline: None,
+            entry: Some("Chronicler".into()),
+            board: None,
+            guide: Some("Stylist".into()),
+        }
+        .normalize_and_validate()
+        .unwrap();
+        assert_eq!(cleaned.preference.as_deref(), Some("Archivist"));
+        assert_eq!(cleaned.manuscript, None);
+        assert_eq!(cleaned.entry.as_deref(), Some("Chronicler"));
+        assert_eq!(cleaned.guide.as_deref(), Some("Stylist"));
+        assert!(!cleaned.is_empty());
+        assert!(AgentNames::default().is_empty());
+
+        let too_long = AgentNames {
+            manuscript: Some("a".repeat(33)),
+            ..Default::default()
+        };
+        assert!(too_long.normalize_and_validate().is_err());
+
+        let with_control = AgentNames {
+            outline: Some("Arc\nNext".into()),
+            ..Default::default()
+        };
+        assert!(with_control.normalize_and_validate().is_err());
+
+        let mut manifest = Manifest::new(
+            "雨城".into(),
+            "id".into(),
+            "2026-01-01T00:00:00Z".into(),
+            vec![level()],
+        )
+        .unwrap();
+        manifest.agent.names = Some(cleaned.clone());
+        let json = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(json["agent"]["names"]["preference"], "Archivist");
+        let parsed: Manifest = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.agent.names, Some(cleaned));
     }
 }

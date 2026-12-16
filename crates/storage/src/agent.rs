@@ -611,14 +611,14 @@ fn is_inside_dir(path_key: &str, dir_key: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-pub fn writable_kind_for_area(area: conversations::Area) -> Option<FileKind> {
+pub fn writable_kinds_for_area(area: conversations::Area) -> &'static [FileKind] {
     match area {
-        conversations::Area::Manuscript => Some(FileKind::Manuscript),
-        conversations::Area::Outline => Some(FileKind::Outline),
-        conversations::Area::Entry => Some(FileKind::Entry),
-        conversations::Area::Material => Some(FileKind::Material),
-        conversations::Area::Guide => Some(FileKind::Guide),
-        conversations::Area::Board | conversations::Area::Preference => None,
+        conversations::Area::Manuscript => &[FileKind::Manuscript],
+        conversations::Area::Outline => &[FileKind::Outline],
+        conversations::Area::Entry => &[FileKind::Entry, FileKind::Material],
+        conversations::Area::Material => &[FileKind::Material, FileKind::Entry],
+        conversations::Area::Guide => &[FileKind::Guide],
+        conversations::Area::Board | conversations::Area::Preference => &[],
     }
 }
 
@@ -681,15 +681,20 @@ pub fn require_area_document(
     area: conversations::Area,
     path: &WorkPath,
 ) -> Result<FileKind> {
-    let expected = writable_kind_for_area(area)
-        .ok_or_else(|| Error::InvalidPath("当前设置区为只读上下文，不能修改或新建文件。".into()))?;
-    if classify_file(path, &manifest.groups) != expected {
+    let allowed = writable_kinds_for_area(area);
+    if allowed.is_empty() {
+        return Err(Error::InvalidPath(
+            "当前设置区为只读上下文，不能修改或新建文件。".into(),
+        ));
+    }
+    let actual = classify_file(path, &manifest.groups);
+    if !allowed.contains(&actual) {
         return Err(Error::InvalidPath(
             "当前区域只能变更所属分区内的 Markdown 文件。".into(),
         ));
     }
-    validate_area_target(&manifest.groups, expected, path)?;
-    Ok(expected)
+    validate_area_target(&manifest.groups, actual, path)?;
+    Ok(actual)
 }
 
 pub fn area_destination(
@@ -710,9 +715,11 @@ pub fn area_destination(
     }
     let stem = &trimmed[..trimmed.len() - 3];
     zembla_core::naming::validate_display_name(stem)?;
-    let expected = writable_kind_for_area(area)
+    let default_kind = writable_kinds_for_area(area)
+        .first()
+        .copied()
         .ok_or_else(|| Error::InvalidPath("当前设置区不能新建文件。".into()))?;
-    let home = area_directory(&manifest.groups, expected)?;
+    let home = area_directory(&manifest.groups, default_kind)?;
     let destination = WorkPath::new(format!("{}/{trimmed}", directory.unwrap_or(&home)))?;
     require_area_document(manifest, area, &destination)?;
     Ok(destination)
@@ -846,8 +853,7 @@ pub fn create_document_in_area(
     content: &str,
 ) -> Result<WorkPath> {
     verify_create_in_area(root, manifest, area, path, content)?;
-    let kind = writable_kind_for_area(area)
-        .ok_or_else(|| Error::InvalidPath("当前设置区不能新建文件。".into()))?;
+    let kind = require_area_document(manifest, area, path)?;
     let home = area_directory(&manifest.groups, kind)?;
     if matches!(
         root.inspect_entry(&home),
@@ -874,15 +880,34 @@ pub fn create_document_in_area(
     Ok(created)
 }
 
+fn resolve_writable_directory_kind(
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+) -> Result<FileKind> {
+    let allowed = writable_kinds_for_area(area);
+    if allowed.is_empty() {
+        return Err(Error::InvalidPath(
+            "当前设置区为只读上下文，不能新建目录。".into(),
+        ));
+    }
+    for &kind in allowed {
+        if validate_area_target(&manifest.groups, kind, path).is_ok() {
+            return Ok(kind);
+        }
+    }
+    Err(Error::InvalidPath(
+        "目标必须在当前工作区对应目录内。".into(),
+    ))
+}
+
 pub fn verify_create_directory(
     root: &WorkRoot,
     manifest: &Manifest,
     area: conversations::Area,
     path: &WorkPath,
 ) -> Result<()> {
-    let kind = writable_kind_for_area(area)
-        .ok_or_else(|| Error::InvalidPath("当前设置区为只读上下文，不能新建目录。".into()))?;
-    validate_area_target(&manifest.groups, kind, path)?;
+    let kind = resolve_writable_directory_kind(manifest, area, path)?;
     let (parent, dir_name) = path
         .as_str()
         .rsplit_once('/')
@@ -912,8 +937,7 @@ pub fn create_directory_in_area(
     path: &WorkPath,
 ) -> Result<WorkPath> {
     verify_create_directory(root, manifest, area, path)?;
-    let kind = writable_kind_for_area(area)
-        .ok_or_else(|| Error::InvalidPath("当前设置区不能新建目录。".into()))?;
+    let kind = resolve_writable_directory_kind(manifest, area, path)?;
     let home = area_directory(&manifest.groups, kind)?;
     if matches!(
         root.inspect_entry(&home),
@@ -1573,5 +1597,35 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn unified_before_area_manages_both_entries_and_materials() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(temp.path(), "Before合并", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let manifest = crate::work::read_manifest(&dir).unwrap();
+
+        let mat_dir = WorkPath::new("资料/历史档案").unwrap();
+        create_directory_in_area(&root, &db, &manifest, conversations::Area::Entry, &mat_dir)
+            .unwrap();
+        let note_wp = area_destination(
+            &manifest,
+            conversations::Area::Entry,
+            Some(&mat_dir),
+            "民国街道.md",
+        )
+        .unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Entry,
+            &note_wp,
+            "# 民国街道\n资料内容\n",
+        )
+        .unwrap();
+        assert!(root.exists_exact_case(&note_wp).unwrap());
     }
 }

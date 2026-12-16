@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
-  House,
   LayoutGrid,
   Paperclip,
   PenLine,
@@ -45,7 +44,6 @@ function VagueIcon() {
 }
 
 const railItems = [
-  { id: "home", ...t.areas.home, icon: <House size={20} strokeWidth={1.5} /> },
   { id: "manuscript", ...t.areas.manuscript, icon: <BookOpen size={20} strokeWidth={1.5} /> },
   { id: "outline", ...t.areas.outline, icon: <VagueIcon /> },
   { id: "entry", ...t.areas.entry, icon: <Archive size={20} strokeWidth={1.5} /> },
@@ -130,8 +128,8 @@ export function FolderNavigation({
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const { folders, error, retry } = folderState;
   const inBefore = selected === "entry" || selected === "material";
-  const railSelection = inBefore ? "entry" : selected;
-  const area = t.areas[railSelection];
+  const area = t.areas[inBefore ? "entry" : selected];
+  const railSelection = selected === "home" ? null : inBefore ? "entry" : selected;
 
   function startResize(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;

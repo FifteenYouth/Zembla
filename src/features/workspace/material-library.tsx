@@ -8,6 +8,7 @@ import {
   type AgentMaterialItem,
   type WorkFolder,
 } from "../../ipc/client";
+import { useAgentName } from "../settings/store";
 import { entryFileName } from "./entry-format";
 import { materialShelfName } from "./material-path";
 
@@ -190,6 +191,7 @@ export function MaterialPreviewDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [extracted, setExtracted] = useState<AgentExtractedMaterial | null>(null);
   const [accumulatedText, setAccumulatedText] = useState("");
+  const beforeAgentName = useAgentName("entry");
   const [loading, setLoading] = useState(item.extractable);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
@@ -360,7 +362,7 @@ export function MaterialPreviewDialog({
               className="inline-flex h-8 items-center gap-1.5 rounded-sm bg-accent px-3 text-[12px] text-white hover:opacity-90"
             >
               <MessageSquare size={13} aria-hidden="true" />
-              {t.askMaterialAssistant}
+              {t.askMaterialAssistant(beforeAgentName)}
             </button>
           )}
         </div>

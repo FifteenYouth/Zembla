@@ -1,9 +1,22 @@
 import {
+  getAgentProfiles,
   getDesktopPreferences,
+  getGlobalAgentNames,
+  getWorkAgentNames,
+  saveAgentMemoryMode,
+  saveAgentProfile,
   saveDesktopPreferences,
+  saveGlobalAgentNames,
+  saveWorkAgentNames,
+  type AgentMemoryMode,
+  type AgentNames,
+  type AgentProfiles,
+  type AgentProfileTarget,
+  type AgentSouls,
   type DesktopPreferences,
 } from "../../ipc/client";
 import type { WorkInfo } from "../../ipc/bindings";
+import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 
 import { create } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
@@ -129,5 +142,270 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
       }
     }
     set({ saving: false });
+  },
+}));
+
+export type AgentId = "preference" | "manuscript" | "outline" | "entry" | "board" | "guide";
+
+export const AGENT_IDS: readonly AgentId[] = [
+  "preference",
+  "manuscript",
+  "outline",
+  "entry",
+  "board",
+  "guide",
+];
+
+export const DEFAULT_AGENT_NAMES: Record<AgentId, string> = {
+  preference: "Folio",
+  manuscript: "Quill",
+  outline: "Arc",
+  entry: "Lore",
+  board: "Atlas",
+  guide: "Rubric",
+};
+
+export const emptyAgentNames: AgentNames = {
+  preference: null,
+  manuscript: null,
+  outline: null,
+  entry: null,
+  board: null,
+  guide: null,
+};
+
+export function normalizeAgentId(area: WorkspaceArea): AgentId {
+  return area === "material" ? "entry" : area;
+}
+
+function cleanNameValue(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function resolveAgentName(
+  area: WorkspaceArea,
+  globalNames: AgentNames,
+  workNames: AgentNames,
+): string {
+  const id = normalizeAgentId(area);
+  return (
+    cleanNameValue(workNames[id]) ?? cleanNameValue(globalNames[id]) ?? DEFAULT_AGENT_NAMES[id]
+  );
+}
+
+type AgentNamesState = {
+  globalNames: AgentNames;
+  workId: string | null;
+  workNames: AgentNames;
+  saving: boolean;
+  error: string;
+  initialize: () => Promise<void>;
+  loadWork: (workId: string | null) => Promise<void>;
+  saveGlobal: (next: AgentNames) => Promise<boolean>;
+  saveWork: (workId: string, next: AgentNames) => Promise<boolean>;
+};
+
+let latestWorkLoadToken = 0;
+
+export const useAgentNames = create<AgentNamesState>((set, get) => ({
+  globalNames: emptyAgentNames,
+  workId: null,
+  workNames: emptyAgentNames,
+  saving: false,
+  error: "",
+  initialize: async () => {
+    if (typeof getGlobalAgentNames !== "function") return;
+    try {
+      const globalNames = await getGlobalAgentNames();
+      set({ globalNames, error: "" });
+    } catch {
+      // 保留默认命名，避免启动被阻塞。
+    }
+  },
+  loadWork: async (workId) => {
+    const token = ++latestWorkLoadToken;
+    if (!workId) {
+      set({ workId: null, workNames: emptyAgentNames, error: "" });
+      return;
+    }
+    set({ workId, workNames: emptyAgentNames, error: "" });
+    if (typeof getWorkAgentNames !== "function") return;
+    try {
+      const loaded = await getWorkAgentNames(workId);
+      if (token === latestWorkLoadToken && get().workId === workId) {
+        set({ workNames: loaded });
+      }
+    } catch {
+      // 保持全局与默认回退。
+    }
+  },
+  saveGlobal: async (next) => {
+    set({ saving: true, error: "" });
+    try {
+      const saved = await saveGlobalAgentNames(next);
+      set({ globalNames: saved, saving: false, error: "" });
+      return true;
+    } catch (err) {
+      set({
+        saving: false,
+        error: err instanceof Error ? err.message : zhCN.settings.agentNamesSaveFailed,
+      });
+      return false;
+    }
+  },
+  saveWork: async (workId, next) => {
+    set({ saving: true, error: "" });
+    try {
+      const saved = await saveWorkAgentNames(workId, next);
+      if (get().workId === workId) {
+        set({ workNames: saved });
+      }
+      set({ saving: false, error: "" });
+      return true;
+    } catch (err) {
+      set({
+        saving: false,
+        error: err instanceof Error ? err.message : zhCN.settings.agentNamesSaveFailed,
+      });
+      return false;
+    }
+  },
+}));
+
+export function getEffectiveAgentName(area: WorkspaceArea): string {
+  const { globalNames, workNames } = useAgentNames.getState();
+  return resolveAgentName(area, globalNames, workNames);
+}
+
+export function getEffectiveAgentNames(): Record<AgentId, string> {
+  const { globalNames, workNames } = useAgentNames.getState();
+  return {
+    preference: resolveAgentName("preference", globalNames, workNames),
+    manuscript: resolveAgentName("manuscript", globalNames, workNames),
+    outline: resolveAgentName("outline", globalNames, workNames),
+    entry: resolveAgentName("entry", globalNames, workNames),
+    board: resolveAgentName("board", globalNames, workNames),
+    guide: resolveAgentName("guide", globalNames, workNames),
+  };
+}
+
+export function useAgentName(area: WorkspaceArea): string {
+  const id = normalizeAgentId(area);
+  return useAgentNames(
+    (s) =>
+      cleanNameValue(s.workNames[id]) ??
+      cleanNameValue(s.globalNames[id]) ??
+      DEFAULT_AGENT_NAMES[id],
+  );
+}
+
+export function useEffectiveAgentNames(): Record<AgentId, string> {
+  const globalNames = useAgentNames((s) => s.globalNames);
+  const workNames = useAgentNames((s) => s.workNames);
+  return {
+    preference: resolveAgentName("preference", globalNames, workNames),
+    manuscript: resolveAgentName("manuscript", globalNames, workNames),
+    outline: resolveAgentName("outline", globalNames, workNames),
+    entry: resolveAgentName("entry", globalNames, workNames),
+    board: resolveAgentName("board", globalNames, workNames),
+    guide: resolveAgentName("guide", globalNames, workNames),
+  };
+}
+
+export const emptyAgentSouls: AgentSouls = {
+  preference: "",
+  manuscript: "",
+  outline: "",
+  entry: "",
+  board: "",
+  guide: "",
+};
+
+export const emptyAgentProfiles: AgentProfiles = {
+  memory_mode: "passive",
+  user_profile: "",
+  souls: emptyAgentSouls,
+};
+
+type AgentProfilesState = {
+  memoryMode: AgentMemoryMode;
+  userProfile: string;
+  souls: AgentSouls;
+  saving: boolean;
+  error: string;
+  initialize: () => Promise<void>;
+  setMemoryMode: (mode: AgentMemoryMode) => Promise<boolean>;
+  saveProfile: (target: AgentProfileTarget, content: string) => Promise<boolean>;
+  applyUpdatedBundle: (bundle: AgentProfiles) => void;
+};
+
+export const useAgentProfiles = create<AgentProfilesState>((set) => ({
+  memoryMode: "passive",
+  userProfile: "",
+  souls: emptyAgentSouls,
+  saving: false,
+  error: "",
+  initialize: async () => {
+    if (typeof getAgentProfiles !== "function") return;
+    try {
+      const bundle = await getAgentProfiles();
+      set({
+        memoryMode: bundle.memory_mode,
+        userProfile: bundle.user_profile,
+        souls: bundle.souls,
+        error: "",
+      });
+    } catch {
+      // 启动阶段静默回退为空档案与消极模式。
+    }
+  },
+  setMemoryMode: async (mode) => {
+    set({ saving: true, error: "" });
+    try {
+      const bundle = await saveAgentMemoryMode(mode);
+      set({
+        memoryMode: bundle.memory_mode,
+        userProfile: bundle.user_profile,
+        souls: bundle.souls,
+        saving: false,
+        error: "",
+      });
+      return true;
+    } catch (err) {
+      set({
+        saving: false,
+        error: err instanceof Error ? err.message : zhCN.settings.agentPersonaSaveFailed,
+      });
+      return false;
+    }
+  },
+  saveProfile: async (target, content) => {
+    set({ saving: true, error: "" });
+    try {
+      const bundle = await saveAgentProfile(target, content);
+      set({
+        memoryMode: bundle.memory_mode,
+        userProfile: bundle.user_profile,
+        souls: bundle.souls,
+        saving: false,
+        error: "",
+      });
+      return true;
+    } catch (err) {
+      set({
+        saving: false,
+        error: err instanceof Error ? err.message : zhCN.settings.agentPersonaSaveFailed,
+      });
+      return false;
+    }
+  },
+  applyUpdatedBundle: (bundle) => {
+    set({
+      memoryMode: bundle.memory_mode,
+      userProfile: bundle.user_profile,
+      souls: bundle.souls,
+      error: "",
+    });
   },
 }));

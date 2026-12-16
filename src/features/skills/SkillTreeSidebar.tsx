@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Plus,
@@ -9,8 +10,9 @@ import {
 import { useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { SkillNode, SkillTrigger } from "../../ipc/client";
+import { useEffectiveAgentNames } from "../settings/store";
 import { BranchIcon } from "./BranchIcon";
-import { useSkillTreeStore } from "./store";
+import { GUIDE_COLLECTION_VIEW_ID, useSkillTreeStore } from "./store";
 
 const ts = zhCN.skills;
 
@@ -39,6 +41,8 @@ export function SkillTreeSidebar({
   const createChild = useSkillTreeStore((s) => s.createChild);
   const deleteNode = useSkillTreeStore((s) => s.deleteNode);
   const initDefaults = useSkillTreeStore((s) => s.initDefaults);
+  const agentNames = useEffectiveAgentNames();
+  const inCollection = !selectedId || selectedId === GUIDE_COLLECTION_VIEW_ID;
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [createParent, setCreateParent] = useState<SkillNode | null>(null);
@@ -141,8 +145,8 @@ export function SkillTreeSidebar({
             <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
               <button
                 type="button"
-                title={`${ts.form.addChildButton} (${node.name})`}
-                aria-label={`${ts.form.addChildButton} (${node.name})`}
+                title={`${ts.form.addNestedChildButton} (${node.name})`}
+                aria-label={`${ts.form.addNestedChildButton} (${node.name})`}
                 onClick={() => openCreateDialog(node)}
                 className="grid size-5 place-items-center rounded-sm text-ink-faint hover:bg-bg hover:text-accent"
               >
@@ -216,7 +220,7 @@ export function SkillTreeSidebar({
                 {meta.title}
               </span>
               <span className="block truncate text-[10.5px] leading-tight text-ink-soft">
-                {meta.sub}
+                {agentNames[branchKey]} · {meta.sub}
               </span>
             </span>
             {childCount > 0 && (
@@ -256,14 +260,30 @@ export function SkillTreeSidebar({
 
   return (
     <div className="space-y-3">
-      <button
-        type="button"
-        onClick={onJumpToPreference}
-        className="flex w-full items-center justify-between gap-2 rounded-sm border border-line bg-bg/80 px-2.5 py-2 text-left text-[12px] font-medium text-ink-soft hover:border-accent/50 hover:text-accent"
-      >
-        <span className="truncate">{ts.rootShortcut}</span>
-        <ArrowUpRight size={13} className="shrink-0" aria-hidden="true" />
-      </button>
+      <div className="space-y-1.5">
+        <button
+          type="button"
+          aria-current={inCollection ? "page" : undefined}
+          onClick={() => select(GUIDE_COLLECTION_VIEW_ID)}
+          className={`flex w-full items-center gap-2 rounded-sm border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${
+            inCollection
+              ? "border-accent/45 bg-accent-soft/85 text-accent"
+              : "border-line bg-bg/80 text-ink hover:bg-bg-muted/70"
+          }`}
+        >
+          <BookOpen size={14} strokeWidth={1.65} className="shrink-0" aria-hidden="true" />
+          <span className="truncate">{ts.collectionNavTitle}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onJumpToPreference}
+          className="flex w-full items-center justify-between gap-2 rounded-sm border border-line bg-bg/80 px-2.5 py-1.5 text-left text-[12px] font-medium text-ink-soft hover:border-accent/50 hover:text-accent"
+        >
+          <span className="truncate">{ts.rootShortcut}</span>
+          <ArrowUpRight size={13} className="shrink-0" aria-hidden="true" />
+        </button>
+      </div>
 
       <div className="flex items-center justify-between px-1">
         <span className="text-[11px] font-semibold tracking-wider text-ink-faint uppercase">

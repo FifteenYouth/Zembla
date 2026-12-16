@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
-import { usePreferences } from "../features/settings/store";
+import { useAgentName, useAgentNames, usePreferences } from "../features/settings/store";
 import { useBackupTimer, useBackup } from "../features/settings/backup";
 import { useReadingPosition, rememberPosition } from "../features/settings/position";
 import { WelcomeSettings } from "../features/settings/settings-dialog";
@@ -37,7 +37,11 @@ import { findSkillNodeById } from "../features/agent/skills-context";
 import type { WorkInfo } from "../ipc/bindings";
 import { WorkPreferenceView } from "../features/preference/WorkPreferenceView";
 import { SkillEditorPane } from "../features/skills/SkillEditorPane";
-import { skillsChangedEvent, useSkillTreeStore } from "../features/skills/store";
+import {
+  GUIDE_COLLECTION_VIEW_ID,
+  skillsChangedEvent,
+  useSkillTreeStore,
+} from "../features/skills/store";
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import { EntryDialog, type EntryTarget } from "../features/workspace/entry-dialog";
 import { EntryLibrary } from "../features/workspace/entry-library";
@@ -130,10 +134,18 @@ export function App({
       outline: selectedFolder === "outline",
     });
   }, [work, selectedFolder, updatedTitle]);
+  useEffect(() => {
+    void useAgentNames.getState().loadWork(work?.id ?? null);
+  }, [work?.id]);
   useReadingPosition(work?.id, work?.path, selectFolder, setDraftNotice);
   const inHome = selectedFolder === "home";
   const canOpenAgent = !inHome && selectedFolder !== "preference";
-  const agentArea: WorkspaceArea = inHome ? "preference" : selectedFolder;
+  const agentArea: WorkspaceArea = inHome
+    ? "preference"
+    : selectedFolder === "material"
+      ? "entry"
+      : selectedFolder;
+  const agentTitle = useAgentName(agentArea);
   const agentPanel = inHome
     ? homePanel
     : canOpenAgent && agentView?.area === agentArea
@@ -459,9 +471,7 @@ export function App({
       const switched = await onSelectFolder("guide");
       if (!switched) return;
     }
-    if (skillId) {
-      selectSkillNode(skillId);
-    }
+    selectSkillNode(skillId ?? GUIDE_COLLECTION_VIEW_ID);
   }
 
   async function jumpToPreference() {
@@ -471,10 +481,10 @@ export function App({
   }
 
   function askMaterialAssistant(path: string) {
-    setAgentView({ area: "material", panel: "chat" });
+    setAgentView({ area: "entry", panel: "chat" });
     window.dispatchEvent(
       new CustomEvent(agentPrefillEvent, {
-        detail: { area: "material", text: zhCN.before.materialAssistantPrefill(path) },
+        detail: { area: "entry", text: zhCN.before.materialAssistantPrefill(path) },
       }),
     );
   }
@@ -621,7 +631,12 @@ export function App({
 
   return (
     <div className="flex h-full flex-col">
-      <TitleBar workTitle={workTitle} activeLabel={selectedLabel} />
+      <TitleBar
+        workTitle={workTitle}
+        activeLabel={selectedLabel}
+        homeActive={inHome}
+        onSelectHome={work ? () => void onSelectFolder("home") : undefined}
+      />
 
       {work ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -770,8 +785,8 @@ export function App({
                     <button
                       type="button"
                       ref={assistantTrigger}
-                      aria-label={zhCN.agent.titles[agentArea]}
-                      title={zhCN.agent.titles[agentArea]}
+                      aria-label={agentTitle}
+                      title={agentTitle}
                       aria-controls="writing-assistant"
                       aria-pressed={agentVisible}
                       onClick={() =>
@@ -781,7 +796,7 @@ export function App({
                     >
                       <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
                       <span className="hidden @min-[450px]/document:inline">
-                        {zhCN.agent.titles[agentArea]}
+                        {agentTitle}
                       </span>
                     </button>
                   )}

@@ -1,4 +1,4 @@
-import { Archive, BookOpen, LayoutGrid, Paperclip } from "lucide-react";
+import { Archive, BookOpen, LayoutGrid } from "lucide-react";
 import type { SkillBranch } from "../../ipc/client";
 
 function VagueBranchIcon() {
@@ -27,8 +27,6 @@ export function BranchIcon({ branch }: { branch: SkillBranch }) {
       return <VagueBranchIcon />;
     case "entry":
       return <Archive size={14} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />;
-    case "material":
-      return <Paperclip size={14} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />;
     case "board":
       return <LayoutGrid size={14} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />;
   }

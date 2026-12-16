@@ -2,6 +2,7 @@ import {
   AlertCircle,
   BookMarked,
   BookmarkCheck,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,6 +28,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { AgentMessage, AgentShellEvent, AgentToolEvent } from "../../ipc/client";
+import { useAgentName } from "../settings/store";
 import type { ToolName } from "./harness";
 import { MessageMarkdown } from "./message-markdown";
 import type { ReferenceView } from "./work-reference";
@@ -45,9 +47,13 @@ type SummaryBucket =
   | "web"
   | "research"
   | "guide"
+  | "memory"
   | "other";
 
-function toolVerb(tool: string): string {
+function toolVerb(tool: string, guideName?: string): string {
+  if (tool === "delegate_guide" && guideName) {
+    return t.delegateGuideVerb(guideName);
+  }
   return (
     (t.toolVerbs as Record<string, string>)[tool] ??
     (t.tools as Record<string, string>)[tool] ??
@@ -101,12 +107,18 @@ function toolBucket(tool: string): SummaryBucket {
       return "research";
     case "delegate_guide":
       return "guide";
+    case "update_agent_memory":
+      return "memory";
     default:
       return "other";
   }
 }
 
-function summarizeToolActivity(entries: AgentMessage[], activeTool: ToolName | null): string {
+function summarizeToolActivity(
+  entries: AgentMessage[],
+  activeTool: ToolName | null,
+  guideName: string,
+): string {
   const counts = new Map<SummaryBucket, number>();
   for (const entry of entries) {
     if (!entry.tool_event) continue;
@@ -115,11 +127,15 @@ function summarizeToolActivity(entries: AgentMessage[], activeTool: ToolName | n
   }
   const parts: string[] = [];
   for (const [bucket, count] of counts) {
-    parts.push(t.toolSummary[bucket](count));
+    if (bucket === "guide") {
+      parts.push(t.toolSummary.guide(count, guideName));
+    } else {
+      parts.push(t.toolSummary[bucket](count));
+    }
   }
   const doneSummary = parts.join("，");
   if (activeTool) {
-    const running = t.toolSummary.runningPrefix(toolVerb(activeTool));
+    const running = t.toolSummary.runningPrefix(toolVerb(activeTool, guideName));
     return doneSummary ? `${doneSummary} · ${running}` : running;
   }
   return doneSummary || t.toolActivity;
@@ -178,6 +194,8 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
       return <Compass {...props} />;
     case "delegate_guide":
       return <BookMarked {...props} />;
+    case "update_agent_memory":
+      return <Brain {...props} />;
     case "navigate_to":
       return <Navigation {...props} />;
     case "update_plan":
@@ -418,9 +436,11 @@ function ShellCommandCard({
 function ToolEventRow({
   event,
   references,
+  guideName,
 }: {
   event: AgentToolEvent;
   references: ReferenceView;
+  guideName: string;
 }) {
   if (event.shell) {
     return (
@@ -431,7 +451,7 @@ function ToolEventRow({
       />
     );
   }
-  const verb = toolVerb(event.tool);
+  const verb = toolVerb(event.tool, guideName);
   const isError = event.status === "error";
   if (isError) {
     return (
@@ -464,7 +484,7 @@ function ToolEventRow({
       )}
       {event.tool === "delegate_guide" && (
         <span className="rounded-sm bg-accent-soft px-1.5 py-0.25 text-[10.5px] font-medium text-accent">
-          {t.guideSubagentBadge}
+          {guideName}
         </span>
       )}
       <span className="font-medium text-ink-soft">{verb}</span>
@@ -494,7 +514,8 @@ export function ToolActivity({
   expanded: boolean;
   references: ReferenceView;
 }) {
-  const headline = summarizeToolActivity(entries, activeTool);
+  const guideName = useAgentName("guide");
+  const headline = summarizeToolActivity(entries, activeTool, guideName);
   const failedCount = entries.filter((entry) => entry.tool_event?.status === "error").length;
   return (
     <details open={expanded} className="group/activity">
@@ -523,7 +544,7 @@ export function ToolActivity({
         {entries.map((entry, index) => (
           <li key={index} className="wrap-anywhere">
             {entry.tool_event ? (
-              <ToolEventRow event={entry.tool_event} references={references} />
+              <ToolEventRow event={entry.tool_event} references={references} guideName={guideName} />
             ) : (
               <MessageMarkdown content={entry.content} references={references} />
             )}
@@ -538,7 +559,7 @@ export function ToolActivity({
             />
             <ToolIcon tool={activeTool} className="text-accent" />
             <span className="min-w-0 wrap-anywhere">
-              {toolVerb(activeTool)}
+              {toolVerb(activeTool, guideName)}
               {activeToolTarget ? ` · ${activeToolTarget}` : ""} · {t.toolRunning}
             </span>
           </li>

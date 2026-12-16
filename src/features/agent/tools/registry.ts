@@ -277,7 +277,7 @@ export const toolArgs = {
     .object({
       instruction: z.string().trim().min(2).max(1200),
       target_branch: z
-        .enum(["root", "manuscript", "outline", "entry", "material", "board"])
+        .enum(["root", "manuscript", "outline", "entry", "board"])
         .optional(),
       max_steps: z.number().int().min(1).max(10).optional(),
     })
@@ -287,6 +287,14 @@ export const toolArgs = {
       command: z.string().min(1).max(4096),
       cwd: z.string().max(1024).nullish(),
       timeout_seconds: z.number().int().min(1).max(120).optional(),
+    })
+    .strict(),
+  update_agent_memory: z
+    .object({
+      target: z.enum(["soul", "user"]),
+      operation: z.enum(["append", "replace"]),
+      content: z.string().trim().min(1).max(16_000),
+      reason: z.string().trim().min(1).max(300),
     })
     .strict(),
 };
@@ -550,7 +558,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "workspace_write",
     areas: guideDelegateAreas,
     description:
-      "Delegate reading, creating, or editing Skill guides (指南/SKILL.md, branch guidance, or custom child Skills) to the Guide subagent (指南助手). Use whenever the author asks to record a new writing rule, adjust a guide/Skill, or update the book overview during any stage of writing.",
+      "Delegate reading, creating, or editing Skill guides (指南/SKILL.md, branch guidance, or custom child Skills) to the Guide subagent (Rubric). Use whenever the author asks to record a new writing rule, adjust a guide/Skill, or update the book overview during any stage of writing.",
   },
   run_command: {
     name: "run_command",
@@ -558,6 +566,13 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     areas: nonPreferenceAreas,
     description:
       "Execute a shell command inside the active work directory using the detected Windows shell. Prefer dedicated file tools for reading, searching, or editing managed Markdown.",
+  },
+  update_agent_memory: {
+    name: "update_agent_memory",
+    risk: "workspace_write",
+    areas: "all",
+    description:
+      "Update cross-work personalization and collaboration memory for the shared author profile (user.md) or this assistant's persona profile (soul.md). Never store single-book plot, canon, or character facts here (those belong in Before or Tutorial). Prefer operation \"append\" to add bullets; use \"replace\" only when reorganizing the profile. Strictly obey the active dynamic memory mode in system instructions: never call proactively in passive mode.",
   },
 };
 

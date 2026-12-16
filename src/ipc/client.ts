@@ -880,7 +880,7 @@ export const agentExtractMaterial = async (
 
 const bookLengthSchema = z.enum(["short", "novella", "long"]);
 const skillTriggerSchema = z.enum(["always", "manual"]);
-const skillBranchSchema = z.enum(["manuscript", "outline", "entry", "material", "board"]);
+const skillBranchSchema = z.enum(["manuscript", "outline", "entry", "board"]);
 const bookMetaSchema = z.object({
   title: z.string(),
   genre: z.string(),
@@ -1146,3 +1146,92 @@ export const clearAgentKey = (id: string, provider: AgentSettings["provider"], b
   call(() => commands.agentClearKey(id, provider, base));
 export const clearSearchKey = (provider: AgentWebSearchProvider, endpoint: string) =>
   call(() => commands.agentClearWebSearchKey(provider, endpoint));
+
+const agentNameFieldSchema = z.string().max(32).nullable();
+const agentNamesSchema = z.object({
+  preference: agentNameFieldSchema,
+  manuscript: agentNameFieldSchema,
+  outline: agentNameFieldSchema,
+  entry: agentNameFieldSchema,
+  board: agentNameFieldSchema,
+  guide: agentNameFieldSchema,
+});
+export type AgentNames = z.infer<typeof agentNamesSchema>;
+
+export const getGlobalAgentNames = async () =>
+  agentNamesSchema.parse(await call(() => commands.settingsGetAgentNames()));
+
+export const saveGlobalAgentNames = async (input: AgentNames) =>
+  agentNamesSchema.parse(await call(() => commands.settingsSaveAgentNames(agentNamesSchema.parse(input))));
+
+export const getWorkAgentNames = async (workId: string) =>
+  agentNamesSchema.parse(await call(() => commands.workGetAgentNames(workId)));
+
+export const saveWorkAgentNames = async (workId: string, input: AgentNames) =>
+  agentNamesSchema.parse(
+    await call(() => commands.workSaveAgentNames(workId, agentNamesSchema.parse(input))),
+  );
+
+export const agentMemoryModeSchema = z.enum(["passive", "proactive", "free"]);
+export type AgentMemoryMode = z.infer<typeof agentMemoryModeSchema>;
+
+export const agentProfileTargetSchema = z.enum([
+  "user",
+  "preference",
+  "manuscript",
+  "outline",
+  "entry",
+  "board",
+  "guide",
+]);
+export type AgentProfileTarget = z.infer<typeof agentProfileTargetSchema>;
+
+export const memoryWriteOpSchema = z.enum(["append", "replace"]);
+export type MemoryWriteOp = z.infer<typeof memoryWriteOpSchema>;
+
+const agentSoulsSchema = z.object({
+  preference: z.string(),
+  manuscript: z.string(),
+  outline: z.string(),
+  entry: z.string(),
+  board: z.string(),
+  guide: z.string(),
+});
+export type AgentSouls = z.infer<typeof agentSoulsSchema>;
+
+const agentProfilesSchema = z.object({
+  memory_mode: agentMemoryModeSchema,
+  user_profile: z.string(),
+  souls: agentSoulsSchema,
+});
+export type AgentProfiles = z.infer<typeof agentProfilesSchema>;
+
+export const getAgentProfiles = async () =>
+  agentProfilesSchema.parse(await call(() => commands.settingsGetAgentProfiles()));
+
+export const saveAgentMemoryMode = async (mode: AgentMemoryMode) =>
+  agentProfilesSchema.parse(
+    await call(() => commands.settingsSaveAgentMemoryMode(agentMemoryModeSchema.parse(mode))),
+  );
+
+export const saveAgentProfile = async (target: AgentProfileTarget, content: string) =>
+  agentProfilesSchema.parse(
+    await call(() =>
+      commands.settingsSaveAgentProfile(agentProfileTargetSchema.parse(target), content),
+    ),
+  );
+
+export const updateAgentMemory = async (
+  target: AgentProfileTarget,
+  operation: MemoryWriteOp,
+  content: string,
+) =>
+  agentProfilesSchema.parse(
+    await call(() =>
+      commands.settingsUpdateAgentMemory(
+        agentProfileTargetSchema.parse(target),
+        memoryWriteOpSchema.parse(operation),
+        content,
+      ),
+    ),
+  );

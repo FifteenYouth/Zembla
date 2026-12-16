@@ -27,6 +27,7 @@ import {
   type SkillTree,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { getEffectiveAgentName, useAgentProfiles } from "../settings/store";
 import { waitForModel } from "./model-request";
 import { toolArgs, toolRegistry, type ToolName } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
@@ -71,7 +72,6 @@ export type GuideSubagentBranch =
   | "manuscript"
   | "outline"
   | "entry"
-  | "material"
   | "board";
 
 export type GuideDocumentMap = Map<string, { hash: string; read_only: boolean; text: string }>;
@@ -152,17 +152,30 @@ function buildToolSchemas(names: readonly ToolName[]) {
   }));
 }
 
-const guideSubagentPrompt = [
-  "你是微火的「指南助手（Tutorial 子 Agent）」，在创作任意阶段受上级领域助手或总领助手委派，专门读取、创建与修订「指南/」目录下的 Skill 规范树。",
-  "结构与锁定规则：",
-  "1. 根节点（如 `指南/SKILL.md`，本书综述）与五个一级分区总纲（正文 / 大纲 / 设定 / 资料 / 工作台下的 `SKILL.md`）是固定层级，强制常驻且无 `/指令`，禁止删除、重命名、禁用或添加 `command`；修改它们时仅可编辑 Markdown 正文（根节点还可更新 title/genre/style/length/summary/audience 元数据）。",
-  "2. 自定义子 Skill（第 2 层及以下）位于对应分支目录下（例如 `指南/正文/服装描写/SKILL.md`），需含规范 YAML frontmatter（name、description、command、trigger: always|manual、enabled: true，可选 scope_paths）。",
-  "操作规则：",
-  "- 只能读取或提议修改「指南/」目录下的文件，绝不改动正文、大纲、设定或资料内容。",
-  "- 若目标 `SKILL.md` 尚未落盘（`on_disk: false`），直接用 `propose_create_file` 创建完整文件（系统会自动补全所需嵌套目录），不要先空建目录。",
-  "- 若目标 `SKILL.md` 已落盘（`on_disk: true`），必须先用 `read_file` 或 `read_guide` 读取最新内容与 `base_hash`，再使用 `propose_patch`（优先）或 `propose_edit` / `propose_frontmatter_edit` 提交修改。",
-  "- 完成读取、创建或提议修改后，立即用简明中文向调用方汇报涉及的指南路径与实际状态（`applied` 或 `pending_user_approval`）。",
-].join("\n");
+function buildGuideSubagentPrompt(
+  guideName: string,
+  userProfile: string,
+  guideSoul: string,
+): string {
+  const parts = [
+    `你是微火的「${guideName}（Tutorial 子 Agent）」，在创作任意阶段受上级领域助手或总领助手委派，专门读取、创建与修订「指南/」目录下的写作指南与专项技能。`,
+    "结构与锁定规则：",
+    "1. 根节点（如 `指南/SKILL.md`，全书总纲）与四个固定分卷指南（正文 / 大纲 / 设定 / 工作台下的 `SKILL.md`）是固定层级，强制常驻且无 `/指令`，禁止删除、重命名、禁用或添加 `command`；修改它们时仅可编辑 Markdown 正文（根节点还可更新 title/genre/style/length/summary/audience 元数据）。",
+    "2. 自定义专项技能（第 3 层及以下）位于对应分卷目录下（例如 `指南/正文/服装描写/SKILL.md`），需含规范 YAML frontmatter（name、description、command、trigger: always|manual、enabled: true，可选 scope_paths）。",
+    "操作规则：",
+    "- 只能读取或提议修改「指南/」目录下的文件，绝不改动正文、大纲、设定或资料内容。",
+    "- 若目标 `SKILL.md` 尚未落盘（`on_disk: false`），直接用 `propose_create_file` 创建完整文件（系统会自动补全所需嵌套目录），不要先空建目录。",
+    "- 若目标 `SKILL.md` 已落盘（`on_disk: true`），必须先用 `read_file` 或 `read_guide` 读取最新内容与 `base_hash`，再使用 `propose_patch`（优先）或 `propose_edit` / `propose_frontmatter_edit` 提交修改。",
+    "- 完成读取、创建或提议修改后，立即用简明中文向调用方汇报涉及的指南路径与实际状态（`applied` 或 `pending_user_approval`）。",
+  ];
+  if (userProfile.trim()) {
+    parts.push(`## 作者全局协作偏好（跨作品 · user.md）\n${userProfile.trim()}`);
+  }
+  if (guideSoul.trim()) {
+    parts.push(`## 「${guideName}」的个性设定与协作记忆（跨作品 · soul.md）\n${guideSoul.trim()}`);
+  }
+  return parts.join("\n\n");
+}
 
 function flattenGuideTree(node: SkillNode, lines: string[], focusBranch?: GuideSubagentBranch) {
   const lockFlag = node.is_root || node.is_builtin_branch ? " [锁定属性/强制常驻]" : "";
@@ -192,13 +205,14 @@ function formatGuideTreeContext(
     targetBranch ??
     (callerArea === "preference"
       ? "root"
-      : callerArea === "manuscript" ||
-          callerArea === "outline" ||
-          callerArea === "entry" ||
-          callerArea === "material" ||
-          callerArea === "board"
-        ? callerArea
-        : undefined);
+      : callerArea === "material"
+        ? "entry"
+        : callerArea === "manuscript" ||
+            callerArea === "outline" ||
+            callerArea === "entry" ||
+            callerArea === "board"
+          ? callerArea
+          : undefined);
   const lines = [`指南根目录：\`${tree.guides_dir}\``, "当前 Skill 树结构："];
   flattenGuideTree(tree.root, lines, inferredFocus);
   return lines.join("\n");
@@ -489,8 +503,10 @@ export async function runGuideSubagent({
     .filter(Boolean)
     .join("\n\n");
 
+  const guideName = getEffectiveAgentName("guide");
+  const { userProfile, souls } = useAgentProfiles.getState();
   const messages: SubagentMessage[] = [
-    { role: "system", content: guideSubagentPrompt },
+    { role: "system", content: buildGuideSubagentPrompt(guideName, userProfile, souls.guide) },
     { role: "user", content: userPrompt },
   ];
 
@@ -682,6 +698,6 @@ export async function runGuideSubagent({
     instruction,
     steps_used: stepsUsed,
     changes,
-    summary: "指南助手步数已达上限，请缩小范围或分步继续调整指南。",
+    summary: `${guideName} 步数已达上限，请缩小范围或分步继续调整指南。`,
   };
 }

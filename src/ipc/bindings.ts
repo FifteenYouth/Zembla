@@ -20,6 +20,14 @@ export const commands = {
 	snapshotRestore: (workId: string, outline: boolean, file: string, snapshotId: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("snapshot_restore", { workId, outline, file, snapshotId, baseHash }, options),
 	settingsGetTheme: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("settings_get_theme", undefined, options),
 	settingsSetTheme: (theme: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_theme", { theme }, options),
+	settingsGetAgentNames: (options?: InvokeOptions) => __TAURI_INVOKE<AgentNamesDto_Serialize>("settings_get_agent_names", undefined, options),
+	settingsSaveAgentNames: (input: AgentNamesDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentNamesDto_Serialize>("settings_save_agent_names", { input }, options),
+	workGetAgentNames: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentNamesDto_Serialize>("work_get_agent_names", { workId }, options),
+	workSaveAgentNames: (workId: string, input: AgentNamesDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentNamesDto_Serialize>("work_save_agent_names", { workId, input }, options),
+	settingsGetAgentProfiles: (options?: InvokeOptions) => __TAURI_INVOKE<AgentProfilesDto_Serialize>("settings_get_agent_profiles", undefined, options),
+	settingsSaveAgentMemoryMode: (mode: AgentMemoryModeDto, options?: InvokeOptions) => __TAURI_INVOKE<AgentProfilesDto_Serialize>("settings_save_agent_memory_mode", { mode }, options),
+	settingsSaveAgentProfile: (target: AgentProfileTargetDto, content: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentProfilesDto_Serialize>("settings_save_agent_profile", { target, content }, options),
+	settingsUpdateAgentMemory: (target: AgentProfileTargetDto, operation: MemoryWriteOpDto, content: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentProfilesDto_Serialize>("settings_update_agent_memory", { target, operation, content }, options),
 	agentGetSettings: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize[]>("agent_get_settings", undefined, options),
 	agentManageProvider: (profileId: string, expectedEndpoint: string, action: ProviderAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_manage_provider", { profileId, expectedEndpoint, action }, options),
 	agentClearKey: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_clear_key", { profileId, provider, baseUrl }, options),
@@ -461,6 +469,28 @@ export type AgentMaterialItem_Serialize = {
 	size_bytes: number,
 };
 
+export type AgentMemoryModeDto = "passive" | "proactive" | "free";
+
+export type AgentNamesDto = AgentNamesDto_Serialize | AgentNamesDto_Deserialize;
+
+export type AgentNamesDto_Deserialize = {
+	preference?: string | null,
+	manuscript?: string | null,
+	outline?: string | null,
+	entry?: string | null,
+	board?: string | null,
+	guide?: string | null,
+};
+
+export type AgentNamesDto_Serialize = {
+	preference: string | null,
+	manuscript: string | null,
+	outline: string | null,
+	entry: string | null,
+	board: string | null,
+	guide: string | null,
+};
+
 export type AgentOverviewGroups = {
 	outline: string,
 	manuscript: string,
@@ -505,6 +535,22 @@ export type AgentOverviewLevel = {
 export type AgentPatchEdit = {
 	old_text: string,
 	new_text: string,
+};
+
+export type AgentProfileTargetDto = "user" | "preference" | "manuscript" | "outline" | "entry" | "board" | "guide";
+
+export type AgentProfilesDto = AgentProfilesDto_Serialize | AgentProfilesDto_Deserialize;
+
+export type AgentProfilesDto_Deserialize = {
+	memory_mode: AgentMemoryModeDto,
+	user_profile: string,
+	souls: AgentSoulsDto_Deserialize,
+};
+
+export type AgentProfilesDto_Serialize = {
+	memory_mode: AgentMemoryModeDto,
+	user_profile: string,
+	souls: AgentSoulsDto_Serialize,
 };
 
 export type AgentProvider = "deep_seek" | "open_ai" | "compatible";
@@ -704,6 +750,26 @@ export type AgentSnapshotListResult_Serialize = {
 	path: string,
 	file_id: string,
 	snapshots: AgentSnapshotItem_Serialize[],
+};
+
+export type AgentSoulsDto = AgentSoulsDto_Serialize | AgentSoulsDto_Deserialize;
+
+export type AgentSoulsDto_Deserialize = {
+	preference?: string,
+	manuscript?: string,
+	outline?: string,
+	entry?: string,
+	board?: string,
+	guide?: string,
+};
+
+export type AgentSoulsDto_Serialize = {
+	preference: string,
+	manuscript: string,
+	outline: string,
+	entry: string,
+	board: string,
+	guide: string,
 };
 
 export type AgentStreamChunk = { kind: "text"; text: string } | { kind: "reasoning"; text: string };
@@ -1084,6 +1150,8 @@ export type LevelDefInput = {
 	style: string,
 };
 
+export type MemoryWriteOpDto = "append" | "replace";
+
 export type MovedChapterPlanInfo = MovedChapterPlanInfo_Serialize | MovedChapterPlanInfo_Deserialize;
 
 export type MovedChapterPlanInfo_Deserialize = {
@@ -1284,7 +1352,7 @@ export type SaveSkillNodeDtoInput = {
 
 export type SaveTrigger = "auto" | "manual";
 
-export type SkillBranchDto = "manuscript" | "outline" | "entry" | "material" | "board";
+export type SkillBranchDto = "manuscript" | "outline" | "entry" | "board";
 
 export type SkillNodeDto = SkillNodeDto_Serialize | SkillNodeDto_Deserialize;
 

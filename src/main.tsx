@@ -4,7 +4,12 @@ import { App } from "./app/App";
 import "./ui/theme.css";
 import { openWork, recentWorks } from "./ipc/client";
 import { useEditorStore } from "./features/editor/store";
-import { usePreferences, useThemeStore } from "./features/settings/store";
+import {
+  useAgentNames,
+  useAgentProfiles,
+  usePreferences,
+  useThemeStore,
+} from "./features/settings/store";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -16,6 +21,8 @@ async function bootstrap() {
   await Promise.all([
     useThemeStore.getState().initialize(),
     usePreferences.getState().initialize(),
+    useAgentNames.getState().initialize(),
+    useAgentProfiles.getState().initialize(),
   ]);
   const { prefs } = usePreferences.getState();
   useEditorStore.setState({

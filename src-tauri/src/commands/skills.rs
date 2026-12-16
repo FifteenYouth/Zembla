@@ -79,7 +79,6 @@ pub enum SkillBranchDto {
     Manuscript,
     Outline,
     Entry,
-    Material,
     Board,
 }
 
@@ -89,7 +88,6 @@ impl From<SkillBranch> for SkillBranchDto {
             SkillBranch::Manuscript => Self::Manuscript,
             SkillBranch::Outline => Self::Outline,
             SkillBranch::Entry => Self::Entry,
-            SkillBranch::Material => Self::Material,
             SkillBranch::Board => Self::Board,
         }
     }

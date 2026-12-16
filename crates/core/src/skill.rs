@@ -4,26 +4,19 @@ use crate::{Result, naming::validate_display_name, tree::frontmatter_mapping};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
-/// Skill 树一级固定分支（对应五大内容/工作区子 Agent）。
+/// Skill 树一级固定分支（对应四大内容/工作区子 Agent）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillBranch {
     Manuscript,
     Outline,
     Entry,
-    Material,
     Board,
 }
 
 impl SkillBranch {
-    /// 按界面展示顺序排列的五个一级分支。
-    pub const ALL: [Self; 5] = [
-        Self::Manuscript,
-        Self::Outline,
-        Self::Entry,
-        Self::Material,
-        Self::Board,
-    ];
+    /// 按界面展示顺序排列的四个一级分支。
+    pub const ALL: [Self; 4] = [Self::Manuscript, Self::Outline, Self::Entry, Self::Board];
 
     /// 位于 `指南/` 下的一级子目录名。
     pub const fn folder_name(self) -> &'static str {
@@ -31,7 +24,6 @@ impl SkillBranch {
             Self::Manuscript => "正文",
             Self::Outline => "大纲",
             Self::Entry => "设定",
-            Self::Material => "资料",
             Self::Board => "工作台",
         }
     }
@@ -42,14 +34,16 @@ impl SkillBranch {
             Self::Manuscript => "manuscript",
             Self::Outline => "outline",
             Self::Entry => "entry",
-            Self::Material => "material",
             Self::Board => "board",
         }
     }
 
     /// 界面与默认 Skill 的中文名称。
     pub const fn display_name(self) -> &'static str {
-        self.folder_name()
+        match self {
+            Self::Entry => "设定与资料",
+            _ => self.folder_name(),
+        }
     }
 
     /// 与侧边栏一级工作区一一对应的内置分支指南名称。
@@ -57,8 +51,7 @@ impl SkillBranch {
         match self {
             Self::Manuscript => "After Guidance",
             Self::Outline => "Vague Guidance",
-            Self::Entry => "Before Guidance · 设定",
-            Self::Material => "Before Guidance · 资料",
+            Self::Entry => "Before Guidance",
             Self::Board => "Forge Guidance",
         }
     }
@@ -71,9 +64,12 @@ impl SkillBranch {
             .find(|branch| crate::naming::comparison_key(branch.folder_name()) == key)
     }
 
-    /// 按工作区标识匹配一级分支。
+    /// 按工作区标识匹配一级分支（兼容旧 `"material"` 别名归入 `Before`）。
     pub fn from_area_key(area: &str) -> Option<Self> {
         let lower = area.trim().to_ascii_lowercase();
+        if lower == "material" {
+            return Some(Self::Entry);
+        }
         Self::ALL
             .into_iter()
             .find(|branch| branch.area_key() == lower)
@@ -434,12 +430,12 @@ pub fn default_root_skill(work_title: &str) -> DefaultSkillTemplate {
     }
 }
 
-/// 生成五个一级领域分支的默认 Skill 内容（强制常驻，名称与侧边栏一一对应，无 `/指令`）。
+/// 生成四个一级领域分支的默认 Skill 内容（强制常驻，名称与侧边栏一一对应，无 `/指令`）。
 pub fn default_branch_skill(branch: SkillBranch) -> DefaultSkillTemplate {
     match branch {
         SkillBranch::Manuscript => DefaultSkillTemplate {
             name: branch.guidance_name().into(),
-            description: "约束正文（After）写作助手的叙事节奏、行文质感与改稿边界。".into(),
+            description: "约束正文（After）Quill 助手的叙事节奏、行文质感与改稿边界。".into(),
             command: String::new(),
             trigger: SkillTrigger::Always,
             enabled: true,
@@ -455,7 +451,7 @@ pub fn default_branch_skill(branch: SkillBranch) -> DefaultSkillTemplate {
         },
         SkillBranch::Outline => DefaultSkillTemplate {
             name: branch.guidance_name().into(),
-            description: "约束大纲（Vague）剧情助手的情节推进、伏笔与节奏编排。".into(),
+            description: "约束大纲（Vague）Arc 助手的情节推进、伏笔与节奏编排。".into(),
             command: String::new(),
             trigger: SkillTrigger::Always,
             enabled: true,
@@ -470,38 +466,24 @@ pub fn default_branch_skill(branch: SkillBranch) -> DefaultSkillTemplate {
         },
         SkillBranch::Entry => DefaultSkillTemplate {
             name: branch.guidance_name().into(),
-            description: "约束设定（Before · 设定）创作助手在人物、地点与世界观卡上的整理口径。"
-                .into(),
+            description:
+                "约束设定与资料（Before）Lore 助手在人物、世界观卡整理及参考资料考据提炼上的口径。"
+                    .into(),
             command: String::new(),
             trigger: SkillTrigger::Always,
             enabled: true,
             scope_paths: Vec::new(),
             body: [
-                "# Before Guidance · 设定体系总纲",
+                "# Before Guidance · 设定与资料总纲",
                 "",
-                "- 每张设定卡保持清晰的一句话概述与结构化正文。",
-                "- 人物关系、组织规则与时间线变化需与既有设定卡交叉核对，避免自相矛盾。",
-            ]
-            .join("\n"),
-        },
-        SkillBranch::Material => DefaultSkillTemplate {
-            name: branch.guidance_name().into(),
-            description: "约束资料（Before · 资料）资料助手的摘要提炼、来源标注与路径范围。".into(),
-            command: String::new(),
-            trigger: SkillTrigger::Always,
-            enabled: true,
-            scope_paths: Vec::new(),
-            body: [
-                "# Before Guidance · 资料考据总纲",
-                "",
-                "- 总结或提炼参考资料时必须附上准确的资料路径或原始依据，不把猜测当事实。",
-                "- 若在细则中限定了参考范围，检索与归纳应优先聚焦在指定目录或文件内。",
+                "- 每张设定卡保持清晰的一句话概述与结构化正文，人物关系、组织规则与时间线变化需与既有设定卡交叉核对。",
+                "- 总结或提炼参考资料时必须附上准确的资料路径或原始依据，不把猜测当事实；若在细则中限定了参考范围，检索与归纳应优先聚焦在指定目录或文件内。",
             ]
             .join("\n"),
         },
         SkillBranch::Board => DefaultSkillTemplate {
             name: branch.guidance_name().into(),
-            description: "约束工作台（Forge）助手在时间线分析、关系梳理与结构审视上的输出格式。"
+            description: "约束工作台（Forge）Atlas 助手在时间线分析、关系梳理与结构审视上的输出格式。"
                 .into(),
             command: String::new(),
             trigger: SkillTrigger::Always,
@@ -593,6 +575,11 @@ mod tests {
 
     #[test]
     fn maps_branches_consistently() {
+        assert_eq!(SkillBranch::ALL.len(), 4);
+        assert_eq!(
+            SkillBranch::from_area_key("material"),
+            Some(SkillBranch::Entry)
+        );
         for branch in SkillBranch::ALL {
             assert_eq!(
                 SkillBranch::from_folder_name(branch.folder_name()),

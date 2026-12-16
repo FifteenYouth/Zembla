@@ -1,6 +1,7 @@
 import {
   SlidersHorizontal,
   BookOpen,
+  Bot,
   ShieldCheck,
   HardDrive,
   Settings2,
@@ -15,11 +16,17 @@ import {
 import { useRef, useEffect, useState, type RefObject } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import { usePreferences, useThemeStore } from "./store";
+import { AgentSettings } from "./agent-settings";
 import { ModelSettings } from "./model-settings";
 import { WebSearchSettings } from "./web-search-settings";
 
 import { GeneralPage, EditorPage, ProtectionPage, PrivacyPage } from "./preference-pages";
-import { openSettingsDialogEvent, actionClass } from "./settings-controls";
+import {
+  actionClass,
+  openSettingsDialogEvent,
+  type AgentSettingsSubtab,
+  type OpenSettingsDialogDetail,
+} from "./settings-controls";
 
 const t = zhCN.settings;
 export function WelcomeSettings() {
@@ -70,6 +77,13 @@ const sections = [
     Content: ModelSettings,
   },
   {
+    id: "agents",
+    label: t.agentSectionHeading,
+    Icon: Bot,
+    subtitle: t.agentSectionSubtitle,
+    Content: AgentSettings,
+  },
+  {
     id: "web_search",
     label: t.webSearchHeading,
     Icon: Globe,
@@ -107,6 +121,8 @@ export function SettingsDialog({
   const [section, setSection] = useState<(typeof sections)[number]["id"]>(
     id === "welcome-settings" ? "general" : "model",
   );
+  const [agentsMounted, setAgentsMounted] = useState(false);
+  const [agentSubtab, setAgentSubtab] = useState<AgentSettingsSubtab>("persona");
   const [generation, reset] = useState(0);
   const pending = useRef<HTMLDialogElement>(null);
   const saving = usePreferences((s) => s.saving);
@@ -127,9 +143,13 @@ export function SettingsDialog({
 
   useEffect(() => {
     function handleOpen(event: Event) {
-      const detail = (event as CustomEvent<{ section?: (typeof sections)[number]["id"] }>).detail;
+      const detail = (event as CustomEvent<OpenSettingsDialogDetail>).detail;
       if (detail?.section) {
         setSection(detail.section);
+        if (detail.section === "agents") {
+          setAgentsMounted(true);
+          if (detail.subtab) setAgentSubtab(detail.subtab);
+        }
       }
       if (dialogRef.current && !dialogRef.current.open) {
         dialogRef.current.showModal();
@@ -179,7 +199,10 @@ export function SettingsDialog({
                 type="button"
                 aria-current={sectionId === section ? "page" : undefined}
                 aria-controls={`${id}-${sectionId}`}
-                onClick={() => setSection(sectionId)}
+                onClick={() => {
+                  setSection(sectionId);
+                  if (sectionId === "agents") setAgentsMounted(true);
+                }}
                 className="flex min-h-9 w-full items-center gap-2.5 rounded-sm px-3 py-1.5 text-left text-[13px] text-ink-soft hover:bg-row-hover hover:text-ink aria-[current=page]:bg-accent-soft aria-[current=page]:font-semibold aria-[current=page]:text-accent"
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" className="shrink-0" />
@@ -215,9 +238,18 @@ export function SettingsDialog({
                     </h3>
                     <p className="mt-1 text-[12px] text-ink-soft">{subtitle}</p>
                   </div>
-                  {(sectionId === section ||
-                    sectionId === "model" ||
-                    sectionId === "web_search") && <Content groupId={panelId} />}
+                  {sectionId === "agents" ? (
+                    agentsMounted && (
+                      <AgentSettings
+                        subtab={agentSubtab}
+                        onSubtabChange={setAgentSubtab}
+                      />
+                    )
+                  ) : (
+                    (sectionId === section ||
+                      sectionId === "model" ||
+                      sectionId === "web_search") && <Content groupId={panelId} />
+                  )}
                 </section>
               );
             })}
@@ -243,6 +275,7 @@ export function SettingsDialog({
             className={actionClass}
             onClick={() => {
               pending.current?.close();
+              setAgentsMounted(false);
               reset((v) => v + 1);
             }}
           >
@@ -253,8 +286,13 @@ export function SettingsDialog({
             onClick={() => {
               pending.current?.close();
               const target = dialogRef.current?.querySelector('[data-unsaved="true"]');
+              const ownerId = target?.closest("section")?.id;
               setSection(
-                target?.closest("section")?.id === id + "-web_search" ? "web_search" : "model",
+                ownerId === id + "-web_search"
+                  ? "web_search"
+                  : ownerId === id + "-agents"
+                    ? "agents"
+                    : "model",
               );
               dialogRef.current?.showModal();
             }}

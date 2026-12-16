@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use zembla_core::agent_profile::{
+    AgentMemoryMode, AgentProfileTarget, AgentProfilesBundle, AgentSouls, MemoryWriteOp,
+    apply_memory_operation, normalize_profile_markdown,
+};
 
 const MAX_RECENT: usize = 20;
 
@@ -166,6 +170,93 @@ impl SettingsStore {
         write_settings(&self.path, &settings)
     }
 
+    pub fn agent_names(&self) -> Result<zembla_core::work::AgentNames> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        match read_settings(&self.path)?.remove("agentNames") {
+            Some(value) => Ok(serde_json::from_value(value)?),
+            None => Ok(zembla_core::work::AgentNames::default()),
+        }
+    }
+
+    pub fn set_agent_names(&self, names: &zembla_core::work::AgentNames) -> Result<()> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        if names.is_empty() {
+            settings.remove("agentNames");
+        } else {
+            settings.insert("agentNames".into(), serde_json::to_value(names)?);
+        }
+        write_settings(&self.path, &settings)
+    }
+
+    pub fn agent_memory_mode(&self) -> Result<AgentMemoryMode> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        read_memory_mode(&read_settings(&self.path)?)
+    }
+
+    pub fn set_agent_memory_mode(&self, mode: AgentMemoryMode) -> Result<AgentProfilesBundle> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        settings.insert("agentMemoryMode".into(), serde_json::to_value(mode)?);
+        write_settings(&self.path, &settings)?;
+        read_agent_profiles_bundle(&self.path, &settings)
+    }
+
+    pub fn agent_profiles(&self) -> Result<AgentProfilesBundle> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let settings = read_settings(&self.path)?;
+        read_agent_profiles_bundle(&self.path, &settings)
+    }
+
+    pub fn save_agent_profile(
+        &self,
+        target: AgentProfileTarget,
+        content: &str,
+    ) -> Result<AgentProfilesBundle> {
+        let normalized = normalize_profile_markdown(content)?;
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let target_path = agent_profile_path(&self.path, target);
+        write_agent_profile(&target_path, normalized.as_bytes())?;
+        let settings = read_settings(&self.path)?;
+        read_agent_profiles_bundle(&self.path, &settings)
+    }
+
+    pub fn update_agent_memory(
+        &self,
+        target: AgentProfileTarget,
+        op: MemoryWriteOp,
+        content: &str,
+    ) -> Result<AgentProfilesBundle> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let target_path = agent_profile_path(&self.path, target);
+        let existing = read_optional_profile(&target_path)?;
+        let updated = apply_memory_operation(&existing, op, content)?;
+        write_agent_profile(&target_path, updated.as_bytes())?;
+        let settings = read_settings(&self.path)?;
+        read_agent_profiles_bundle(&self.path, &settings)
+    }
+
     /// 在成功打开作品后登记；按提供的规范路径去重，不以 id 去重。
     /// 即使 ID 相同，不同路径也保留，供后续识别复制的作品。
     pub fn record_opened(&self, mut work: RecentWork) -> Result<()> {
@@ -216,6 +307,58 @@ fn parse_recent(settings: &Map<String, Value>) -> Result<Vec<RecentWork>> {
         None => Ok(Vec::new()),
         Some(value) => Ok(serde_json::from_value(value.clone())?),
     }
+}
+
+fn agent_profile_path(settings_path: &Path, target: AgentProfileTarget) -> PathBuf {
+    settings_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("agents")
+        .join(target.file_name())
+}
+
+fn write_agent_profile(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    atomic_write(path, bytes)
+}
+
+fn read_memory_mode(settings: &Map<String, Value>) -> Result<AgentMemoryMode> {
+    match settings.get("agentMemoryMode") {
+        None => Ok(AgentMemoryMode::Passive),
+        Some(value) => Ok(serde_json::from_value(value.clone())?),
+    }
+}
+
+fn read_optional_profile(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn read_agent_profiles_bundle(
+    settings_path: &Path,
+    settings: &Map<String, Value>,
+) -> Result<AgentProfilesBundle> {
+    let memory_mode = read_memory_mode(settings)?;
+    let user_profile =
+        read_optional_profile(&agent_profile_path(settings_path, AgentProfileTarget::User))?;
+    let mut souls = AgentSouls::default();
+    for target in AgentProfileTarget::ALL {
+        if target == AgentProfileTarget::User {
+            continue;
+        }
+        let content = read_optional_profile(&agent_profile_path(settings_path, target))?;
+        souls.set(target, content);
+    }
+    Ok(AgentProfilesBundle {
+        memory_mode,
+        user_profile,
+        souls,
+    })
 }
 
 #[cfg(test)]
@@ -335,5 +478,86 @@ mod tests {
         let settings = SettingsStore::new(&path);
         assert!(settings.record_opened(entry(1)).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn agent_names_roundtrip_and_clear_without_disturbing_other_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let settings = SettingsStore::new(&path);
+        settings.set_theme("bamboo").unwrap();
+
+        let custom = zembla_core::work::AgentNames {
+            manuscript: Some("Scribe".into()),
+            guide: Some("Stylist".into()),
+            ..Default::default()
+        };
+        settings.set_agent_names(&custom).unwrap();
+        assert_eq!(settings.agent_names().unwrap(), custom);
+        assert_eq!(settings.theme().unwrap().as_deref(), Some("bamboo"));
+
+        settings
+            .set_agent_names(&zembla_core::work::AgentNames::default())
+            .unwrap();
+        assert_eq!(
+            settings.agent_names().unwrap(),
+            zembla_core::work::AgentNames::default()
+        );
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(raw.get("agentNames").is_none());
+        assert_eq!(raw["uiTheme"], json!("bamboo"));
+    }
+
+    #[test]
+    fn agent_profiles_and_memory_mode_persist_in_app_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let settings = SettingsStore::new(&path);
+
+        let initial = settings.agent_profiles().unwrap();
+        assert_eq!(initial.memory_mode, AgentMemoryMode::Passive);
+        assert!(initial.user_profile.is_empty());
+        assert!(initial.souls.manuscript.is_empty());
+
+        let switched = settings
+            .set_agent_memory_mode(AgentMemoryMode::Proactive)
+            .unwrap();
+        assert_eq!(switched.memory_mode, AgentMemoryMode::Proactive);
+
+        let saved_user = settings
+            .save_agent_profile(AgentProfileTarget::User, "# 作者习惯\n- 不喜欢套话\r\n")
+            .unwrap();
+        assert_eq!(saved_user.user_profile, "# 作者习惯\n- 不喜欢套话\n");
+
+        let updated_soul = settings
+            .update_agent_memory(
+                AgentProfileTarget::Manuscript,
+                MemoryWriteOp::Append,
+                "先列最关键的 3 个问题再动手改",
+            )
+            .unwrap();
+        assert_eq!(
+            updated_soul.souls.manuscript,
+            "## 动态记忆\n\n- 先列最关键的 3 个问题再动手改\n"
+        );
+
+        let replaced_soul = settings
+            .update_agent_memory(
+                AgentProfileTarget::Manuscript,
+                MemoryWriteOp::Replace,
+                "# Quill 准则\n- 严守人物口吻\n",
+            )
+            .unwrap();
+        assert_eq!(
+            replaced_soul.souls.manuscript,
+            "# Quill 准则\n- 严守人物口吻\n"
+        );
+
+        let free_mode = settings
+            .set_agent_memory_mode(AgentMemoryMode::Free)
+            .unwrap();
+        assert_eq!(free_mode.memory_mode, AgentMemoryMode::Free);
+        assert!(tmp.path().join("agents").join("user.md").exists());
+        assert!(tmp.path().join("agents").join("manuscript.md").exists());
     }
 }

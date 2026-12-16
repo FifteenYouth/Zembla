@@ -358,36 +358,40 @@ pub fn load_skill_tree(root: &WorkRoot, manifest: &Manifest) -> Result<SkillTree
         root_node.children.push(branch_node);
     }
 
-    // 兼容既有旧指南：将直接位于 `指南/` 下且不属于五个分支的自定义子目录归入「正文」分支。
+    // 兼容既有旧指南：将直接位于 `指南/` 下且不属于四个固定分支的自定义子目录归入对应分支
+    // （其中旧 `指南/资料/` 归入 `Before Guidance`（设定），其余旧顶层目录归入 `After Guidance`（正文））。
     let top_subdirs = list_subdirs(root, &guides_wp)?;
     for subdir in top_subdirs {
         let folder_name = subdir.as_str().rsplit('/').next().unwrap_or("");
         if SkillBranch::from_folder_name(folder_name).is_some() {
             continue;
         }
+        let target_branch = if comparison_key(folder_name) == comparison_key("资料") {
+            SkillBranch::Entry
+        } else {
+            SkillBranch::Manuscript
+        };
         let skill_wp = WorkPath::new(format!("{}/{SKILL_FILE_NAME}", subdir.as_str()))?;
-        if let Some(ms_branch) = root_node
+        if let Some(branch_node) = root_node
             .children
             .iter_mut()
-            .find(|node| node.branch == Some(SkillBranch::Manuscript))
+            .find(|node| node.branch == Some(target_branch))
         {
             if let Some(raw) = read_skill_file_if_exists(root, &skill_wp)? {
                 let mut node = build_disk_skill_node(
                     &raw,
                     subdir.to_string(),
                     skill_wp.to_string(),
-                    Some(ms_branch.id.clone()),
+                    Some(branch_node.id.clone()),
                     2,
-                    Some(SkillBranch::Manuscript),
+                    Some(target_branch),
                     false,
                 );
-                node.children =
-                    scan_child_skills(root, &subdir, &node.id, 3, SkillBranch::Manuscript)?;
-                ms_branch.children.push(node);
+                node.children = scan_child_skills(root, &subdir, &node.id, 3, target_branch)?;
+                branch_node.children.push(node);
             } else {
-                let hoisted =
-                    scan_child_skills(root, &subdir, &ms_branch.id, 2, SkillBranch::Manuscript)?;
-                ms_branch.children.extend(hoisted);
+                let hoisted = scan_child_skills(root, &subdir, &branch_node.id, 2, target_branch)?;
+                branch_node.children.extend(hoisted);
             }
         }
     }
@@ -579,7 +583,7 @@ pub fn create_child_skill(
     let prefix = format!("{guides_key}/");
     if parent_key == guides_key || !parent_key.starts_with(&prefix) {
         return Err(Error::InvalidPath(
-            "只能在「正文 / 大纲 / 设定 / 资料 / 工作台」五大分支或其子节点下新增子 Skill。".into(),
+            "只能在「正文 / 大纲 / 设定 / 工作台」四大分支或其子节点下新增子 Skill。".into(),
         ));
     }
 
@@ -641,7 +645,7 @@ pub fn delete_skill_node(
     let relative = target_wp.as_str().get(guides_dir.len() + 1..).unwrap_or("");
     if !relative.contains('/') && SkillBranch::from_folder_name(relative).is_some() {
         return Err(Error::InvalidPath(
-            "五个一级领域分支（正文 / 大纲 / 设定 / 资料 / 工作台）为内置结构，不能删除。".into(),
+            "四个一级领域分支（正文 / 大纲 / 设定 / 工作台）为内置结构，不能删除。".into(),
         ));
     }
 
@@ -731,7 +735,7 @@ mod tests {
         assert!(tree.root.is_root);
         assert!(!tree.root.on_disk);
         assert_eq!(tree.root.book_meta.as_ref().unwrap().title, "雨城");
-        assert_eq!(tree.root.children.len(), 5);
+        assert_eq!(tree.root.children.len(), 4);
         assert!(
             tree.root
                 .children
@@ -919,5 +923,42 @@ mod tests {
                 .iter()
                 .all(|c| c.on_disk && c.command.is_empty())
         );
+    }
+
+    #[test]
+    fn mounts_legacy_material_guides_under_before_guidance() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = create_work(temp.path(), "旧资料指南兼容", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest = crate::work::read_manifest(&dir).unwrap();
+
+        let mat_guide_dir = WorkPath::new("指南/资料").unwrap();
+        root.create_dir_all(&mat_guide_dir).unwrap();
+        root.write(
+            &WorkPath::new("指南/资料/SKILL.md").unwrap(),
+            "---\nname: 旧资料总纲\n---\n\n保留考据出处。\n".as_bytes(),
+        )
+        .unwrap();
+
+        let tree = load_skill_tree(&root, &manifest).unwrap();
+        assert_eq!(tree.root.children.len(), 4);
+        let before = tree
+            .root
+            .children
+            .iter()
+            .find(|c| c.branch == Some(SkillBranch::Entry))
+            .unwrap();
+        assert_eq!(before.name, "Before Guidance");
+        assert_eq!(before.children.len(), 1);
+        assert_eq!(before.children[0].name, "旧资料总纲");
+        assert!(!before.children[0].is_builtin_branch);
+
+        let after = tree
+            .root
+            .children
+            .iter()
+            .find(|c| c.branch == Some(SkillBranch::Manuscript))
+            .unwrap();
+        assert!(after.children.is_empty());
     }
 }

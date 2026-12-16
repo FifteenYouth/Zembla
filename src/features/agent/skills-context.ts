@@ -35,7 +35,7 @@ const AREA_TO_BRANCH: Partial<Record<WorkspaceArea, SkillBranch>> = {
   manuscript: "manuscript",
   outline: "outline",
   entry: "entry",
-  material: "material",
+  material: "entry",
   board: "board",
 };
 
@@ -165,7 +165,7 @@ export function buildSkillPromptBlock(
       meta.summary ? `简介：${meta.summary}` : "",
     ].filter(Boolean);
     if (metaLines.length > 0) {
-      sections.push(`## 本书元数据（根综述）\n${metaLines.join("\n")}`);
+      sections.push(`## 本书元数据（全书总纲）\n${metaLines.join("\n")}`);
     }
   }
 
@@ -181,11 +181,11 @@ export function buildSkillPromptBlock(
       const heading = skill.is_root
         ? `### [${skill.breadcrumb}]（全书总纲 · 强制常驻）`
         : skill.is_builtin_branch || !skill.command.trim()
-          ? `### [${skill.breadcrumb}]（分区强制常驻）`
+          ? `### [${skill.breadcrumb}]（分卷常驻指南）`
           : `### [${skill.breadcrumb}] (/${skill.command})`;
       return `${heading}${desc}${scopeHint}${body}`;
     });
-    sections.push(`## 本区常驻生效 Skill（仅可读取根综述与本领域子树）\n${formattedAlways.join("\n\n")}`);
+    sections.push(`## 本书总纲与本区常驻指南（仅可读取全书总纲与本领域分卷）\n${formattedAlways.join("\n\n")}`);
   }
 
   if (scoped.manualSkills.length > 0) {
@@ -196,7 +196,7 @@ export function buildSkillPromptBlock(
       )
       .join("\n");
     sections.push(
-      `## 本区可用按需 /指令 Skill（仅在作者显式调用或任务直接相关时使用 read_guide 读取全文）\n${manualList}`,
+      `## 本区可用 /指令 专项技能（仅在作者显式调用或任务直接相关时使用 read_guide 读取全文）\n${manualList}`,
     );
   }
 
@@ -206,12 +206,12 @@ export function buildSkillPromptBlock(
         ? `\n限定作用路径：${invokedSkill.scope_paths.join("、")}`
         : "";
     const editorHint = hasEditorArea
-      ? "\n若作者要求针对当前正文或选区执行此规范，请先调用 `get_editor_context` 检查当前选区与未保存状态，再严格依照下方 Skill 规范修改或作答。"
+      ? "\n若作者要求针对当前正文或选区执行此规范，请先调用 `get_editor_context` 检查当前选区与未保存状态，再严格依照下方专项技能要求修改或作答。"
       : "";
     sections.push(
-      `## 本轮作者通过 /${invokedSkill.command} 显式激活的 Skill（高优先级执行）\n名称：${invokedSkill.name}（${invokedSkill.breadcrumb}）${
+      `## 本轮作者通过 /${invokedSkill.command} 显式调用的专项技能（高优先级执行）\n名称：${invokedSkill.name}（${invokedSkill.breadcrumb}）${
         invokedSkill.description ? `\n摘要：${invokedSkill.description}` : ""
-      }${scopeHint}${editorHint}\n\n${invokedSkill.body.trim() || "（该 Skill 暂无额外正文）"}`,
+      }${scopeHint}${editorHint}\n\n${invokedSkill.body.trim() || "（该技能暂无额外内容）"}`,
     );
   }
 

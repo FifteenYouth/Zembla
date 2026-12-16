@@ -287,6 +287,294 @@ pub async fn snapshot_restore(
     .await
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentNamesDto {
+    pub preference: Option<String>,
+    pub manuscript: Option<String>,
+    pub outline: Option<String>,
+    pub entry: Option<String>,
+    pub board: Option<String>,
+    pub guide: Option<String>,
+}
+
+impl From<zembla_core::work::AgentNames> for AgentNamesDto {
+    fn from(value: zembla_core::work::AgentNames) -> Self {
+        Self {
+            preference: value.preference,
+            manuscript: value.manuscript,
+            outline: value.outline,
+            entry: value.entry,
+            board: value.board,
+            guide: value.guide,
+        }
+    }
+}
+
+impl TryFrom<AgentNamesDto> for zembla_core::work::AgentNames {
+    type Error = AppError;
+
+    fn try_from(value: AgentNamesDto) -> Result<Self, Self::Error> {
+        Self {
+            preference: value.preference,
+            manuscript: value.manuscript,
+            outline: value.outline,
+            entry: value.entry,
+            board: value.board,
+            guide: value.guide,
+        }
+        .normalize_and_validate()
+        .map_err(|err| AppError::from(zembla_storage::Error::from(err)))
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_get_agent_names(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<AgentNamesDto, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || Ok(store.agent_names()?.into())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_save_agent_names(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    input: AgentNamesDto,
+) -> Result<AgentNamesDto, AppError> {
+    let validated = zembla_core::work::AgentNames::try_from(input)?;
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        store.set_agent_names(&validated)?;
+        Ok(validated.into())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn work_get_agent_names(
+    services: State<'_, WorkServices>,
+    work_id: String,
+) -> Result<AgentNamesDto, AppError> {
+    let manager = services.manager.clone();
+    super::agent::blocking(move || {
+        let manager = manager.lock().map_err(|_| super::agent::busy())?;
+        let (work, _) = super::agent::active(&manager, &work_id)?;
+        Ok(work
+            .manifest()
+            .agent
+            .names
+            .clone()
+            .unwrap_or_default()
+            .into())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn work_save_agent_names(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    input: AgentNamesDto,
+) -> Result<AgentNamesDto, AppError> {
+    let validated = zembla_core::work::AgentNames::try_from(input)?;
+    let manager = services.manager.clone();
+    super::agent::blocking(move || {
+        let mut manager = manager.lock().map_err(|_| super::agent::busy())?;
+        let active_path = {
+            let (work, _) = super::agent::active(&manager, &work_id)?;
+            super::file::ensure_writable(work.read_only())?;
+            manager
+                .active_path()
+                .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?
+                .clone()
+        };
+        let session = manager
+            .active_mut()
+            .filter(|s| s.manifest().id == work_id)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
+        let mut manifest = session.manifest().clone();
+        manifest.agent.names = if validated.is_empty() {
+            None
+        } else {
+            Some(validated.clone())
+        };
+        zembla_storage::work::write_manifest(&active_path, &manifest)?;
+        session.set_manifest(manifest);
+        Ok(validated.into())
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMemoryModeDto {
+    Passive,
+    Proactive,
+    Free,
+}
+
+impl From<zembla_core::agent_profile::AgentMemoryMode> for AgentMemoryModeDto {
+    fn from(value: zembla_core::agent_profile::AgentMemoryMode) -> Self {
+        use zembla_core::agent_profile::AgentMemoryMode as CoreMode;
+        match value {
+            CoreMode::Passive => Self::Passive,
+            CoreMode::Proactive => Self::Proactive,
+            CoreMode::Free => Self::Free,
+        }
+    }
+}
+
+impl From<AgentMemoryModeDto> for zembla_core::agent_profile::AgentMemoryMode {
+    fn from(value: AgentMemoryModeDto) -> Self {
+        match value {
+            AgentMemoryModeDto::Passive => Self::Passive,
+            AgentMemoryModeDto::Proactive => Self::Proactive,
+            AgentMemoryModeDto::Free => Self::Free,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProfileTargetDto {
+    User,
+    Preference,
+    Manuscript,
+    Outline,
+    Entry,
+    Board,
+    Guide,
+}
+
+impl From<AgentProfileTargetDto> for zembla_core::agent_profile::AgentProfileTarget {
+    fn from(value: AgentProfileTargetDto) -> Self {
+        match value {
+            AgentProfileTargetDto::User => Self::User,
+            AgentProfileTargetDto::Preference => Self::Preference,
+            AgentProfileTargetDto::Manuscript => Self::Manuscript,
+            AgentProfileTargetDto::Outline => Self::Outline,
+            AgentProfileTargetDto::Entry => Self::Entry,
+            AgentProfileTargetDto::Board => Self::Board,
+            AgentProfileTargetDto::Guide => Self::Guide,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryWriteOpDto {
+    Append,
+    Replace,
+}
+
+impl From<MemoryWriteOpDto> for zembla_core::agent_profile::MemoryWriteOp {
+    fn from(value: MemoryWriteOpDto) -> Self {
+        match value {
+            MemoryWriteOpDto::Append => Self::Append,
+            MemoryWriteOpDto::Replace => Self::Replace,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentSoulsDto {
+    pub preference: String,
+    pub manuscript: String,
+    pub outline: String,
+    pub entry: String,
+    pub board: String,
+    pub guide: String,
+}
+
+impl From<zembla_core::agent_profile::AgentSouls> for AgentSoulsDto {
+    fn from(value: zembla_core::agent_profile::AgentSouls) -> Self {
+        Self {
+            preference: value.preference,
+            manuscript: value.manuscript,
+            outline: value.outline,
+            entry: value.entry,
+            board: value.board,
+            guide: value.guide,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct AgentProfilesDto {
+    pub memory_mode: AgentMemoryModeDto,
+    pub user_profile: String,
+    pub souls: AgentSoulsDto,
+}
+
+impl From<zembla_core::agent_profile::AgentProfilesBundle> for AgentProfilesDto {
+    fn from(value: zembla_core::agent_profile::AgentProfilesBundle) -> Self {
+        Self {
+            memory_mode: value.memory_mode.into(),
+            user_profile: value.user_profile,
+            souls: value.souls.into(),
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_get_agent_profiles(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<AgentProfilesDto, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || Ok(store.agent_profiles()?.into())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_save_agent_memory_mode(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    mode: AgentMemoryModeDto,
+) -> Result<AgentProfilesDto, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || Ok(store.set_agent_memory_mode(mode.into())?.into())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_save_agent_profile(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    target: AgentProfileTargetDto,
+    content: String,
+) -> Result<AgentProfilesDto, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || Ok(store.save_agent_profile(target.into(), &content)?.into()))
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_update_agent_memory(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    target: AgentProfileTargetDto,
+    operation: MemoryWriteOpDto,
+    content: String,
+) -> Result<AgentProfilesDto, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        Ok(store
+            .update_agent_memory(target.into(), operation.into(), &content)?
+            .into())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

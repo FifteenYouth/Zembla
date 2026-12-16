@@ -1,8 +1,9 @@
 import { BookMarked, BookOpen, Bot, ChevronRight, GitBranch } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { SkillNode } from "../../ipc/client";
+import { useEffectiveAgentNames } from "../settings/store";
 import { BranchIcon } from "../skills/BranchIcon";
-import { useSkillTreeStore } from "../skills/store";
+import { GUIDE_COLLECTION_VIEW_ID, useSkillTreeStore } from "../skills/store";
 
 const tp = zhCN.workPreference;
 const ts = zhCN.skills;
@@ -64,6 +65,7 @@ export function PreferenceSidebar({
 }) {
   const tree = useSkillTreeStore((s) => s.tree);
   const loading = useSkillTreeStore((s) => s.loading);
+  const agentNames = useEffectiveAgentNames();
 
   return (
     <div className="space-y-4">
@@ -85,7 +87,7 @@ export function PreferenceSidebar({
         <div className="mb-2 rounded-md border border-line bg-bg/70 p-2.5">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
             <Bot size={13} strokeWidth={1.6} className="shrink-0 text-accent" aria-hidden="true" />
-            <span className="truncate">{tp.coordinatorTitle}</span>
+            <span className="truncate">{tp.coordinatorTitle(agentNames.preference)}</span>
           </div>
           <p className="mt-1 text-[11px] leading-4 text-ink-soft">{tp.coordinatorMeta}</p>
         </div>
@@ -99,7 +101,7 @@ export function PreferenceSidebar({
               const counts = countChildSkills(branch.children);
               const branchKey = branch.branch ?? "manuscript";
               const meta = ts.branches[branchKey];
-              const agentLabel = ts.branchAgents[branchKey];
+              const agentLabel = agentNames[branchKey];
               return (
                 <li key={branch.id} className="rounded-sm bg-bg/45 pb-1">
                   <button
@@ -144,7 +146,7 @@ export function PreferenceSidebar({
           </ul>
           <button
             type="button"
-            onClick={() => onJumpToSkill(tree.root.children[0]?.id ?? tree.root.id)}
+            onClick={() => onJumpToSkill(GUIDE_COLLECTION_VIEW_ID)}
             className="mt-2 flex w-full items-start gap-2 rounded-md border border-dashed border-line bg-bg/55 p-2 text-left transition-colors hover:border-accent/45 hover:bg-row-hover/60"
           >
             <BookMarked
@@ -155,7 +157,7 @@ export function PreferenceSidebar({
             />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[12px] font-medium text-ink">
-                {tp.guideSubagentTitle}
+                {agentNames.guide}
               </span>
               <span className="mt-0.5 block text-[10.5px] leading-4 text-ink-soft">
                 {tp.guideSubagentMeta}
