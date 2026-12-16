@@ -32,6 +32,14 @@
 - 自动保存间隔 0.5–10 秒，自动快照最短间隔 1–60 分钟。文稿历史提供最近 50 条快照预览与确认恢复，恢复前校验当前文稿、文件 ID 和基准哈希，并保存恢复前快照。
 - 独立备份只在作品打开期间运行，写入作品外的新目录，清单最后写入。备份覆盖普通作品文件，不包含私有目录、临时文件、历史或会话。副本不会自动清理，打开副本可继续写作。详见 [备份实现](crates/storage/src/backup.rs) 和 [设置页面](src/features/settings/preference-pages.tsx)。
 
+### 输入框附件与多模态资料（2026-12-16）
+
+- 助手输入框底部新增回形针上传入口，支持 `md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml` 与 `png / jpg / jpeg / webp / gif`，单文件 ≤ 20 MiB；经 `attachment_import` 校验内容与大小后原子复制到 `<资料>/附件/`，重名递增、不引用外部原路径，失败项逐条提示，单条消息最多 8 个附件。
+- 新增 `attachment_import`、`attachment_image_data` 两个 IPC 命令（注册总数 **107**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
+- 资料提取新增 EPUB（按 OPF spine 顺序解析 XHTML、实体解码与加密/损坏检测）；`list_materials` / `extract_material` 保持只读并开放到包括 Home 在内的全部区域。
+- 服务商高级设置新增 `supports_vision`（默认关闭），开启后输入框可上传图片；会话消息新增可选 `attachments`（路径、名称、类型、大小、哈希、文本摘录）。发送时自动注入文本摘录（单附件约 4000 字符、单消息合计约 12000 字符）并让模型用 `extract_material` 继续读全文；图片经 `attachment_image_data` 转换为 OpenAI 兼容 `image_url` 内容段，历史重放时按路径重新读取，文件缺失降级为文字说明；`llm-proxy` 对含图片请求使用 16 MiB 总上限并校验单图 ≤ 2 MiB data URL。
+- 首版只支持点击选择文件；拖拽/粘贴、OCR、扫描 PDF、加密 EPUB、音视频与资料区上传入口不在本期范围。
+
 ## 2. 开发红线与边界提醒
 
 - **前后端隔离**：前端不直接碰磁盘路径，所有作品与文件操作走 [client.ts](src/ipc/client.ts)；调整任何 Rust IPC 命令签名后必须运行 `pnpm bindings` 同步 [bindings.ts](src/ipc/bindings.ts)（禁止手改）。
@@ -44,15 +52,15 @@
 
 1. **数据库与事件预留**：`0001_init.sql` 中的 `proposals` 表（`work_snapshots` 与 `annotations` 已在 P2 接入）及 `events.rs` 中的 `work:validated`、`index:progress` 尚未接入界面流程；主界面暂无独立全库历史快照时间线页面。
 2. **兼容旧模块**：`src/features/tree/`（除复用的 `ActivityRailView`）、`src/features/preference/PreferencePanel.tsx` 与 `tree_*`/`hierarchy_*` 13 个命令保留以维持旧层级测试与兼容，当前主应用 `Preference` 已采用 [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)。
-3. **后续演进**：Harness P0–P3、共享指南助手委派与跨作品个性化动态记忆（共 **38 项工具**、**105 个 IPC 命令**）、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地，下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
+3. **后续演进**：Harness P0–P3、共享指南助手委派与跨作品个性化动态记忆（共 **38 项工具**、**107 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地，下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
 
 ---
 
 ## 4. 验证状态与回归测试入口
 
 - **最近一次验证结果（`2026-12-16`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**20 个测试文件 / 181 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**179/179 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (3/3)、`zembla-core` (38/38)、`zembla-llm-proxy` (12/12)、`zembla-snapshot` (9/9)、`zembla-storage --lib` (95/95)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**21 个测试文件 / 199 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**197/197 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (14/14)、`zembla-snapshot` (9/9)、`zembla-storage --lib` (110/110)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
 - **核心回归入口**：
   - 前端：[App.test.tsx](src/app/App.test.tsx)、[Forge 协议](src/features/forge/protocol.test.ts)、[会话隔离](src/features/agent/store.test.ts)、[Home 文件树](src/features/workspace/home-file-tree.test.tsx)、[harness.test.ts](src/features/agent/harness.test.ts)、[Editor.test.tsx](src/features/editor/Editor.test.tsx)、[Welcome.test.tsx](src/features/welcome/Welcome.test.tsx)、[roundtrip.test.ts](src/features/editor/roundtrip.test.ts)
   - 后端：[flat_work_folders.rs](crates/storage/tests/flat_work_folders.rs)、[t2_1a_recovery.rs](crates/storage/tests/t2_1a_recovery.rs)、[t2_5_links.rs](crates/storage/tests/t2_5_links.rs)、[t3_1_file_io.rs](crates/storage/tests/t3_1_file_io.rs)、[t3_5_watcher_conflict.rs](crates/storage/tests/t3_5_watcher_conflict.rs)

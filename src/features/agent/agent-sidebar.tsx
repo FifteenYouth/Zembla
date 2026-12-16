@@ -14,20 +14,24 @@ import {
   Minus,
   Minimize2,
   Plus,
+  Paperclip,
   ShieldCheck,
   Square,
   X,
 } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   getAgentSettings,
+  attachmentImport,
   skillTreeGet,
   type AgentApproval,
   type AgentChange,
   type AgentMessage,
   type AgentSettingsStatus,
+  type MessageAttachment,
   type WorkFolder,
 } from "../../ipc/client";
 import { skillsChangedEvent } from "../skills/store";
@@ -59,6 +63,7 @@ import {
 } from "./store";
 import { StepNote, ThinkingBlock, ToolActivity } from "./tool-process";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
+import { MAX_MESSAGE_ATTACHMENTS } from "./attachments";
 
 const t = zhCN.agent;
 export const agentPrefillEvent = "zembla-agent-prefill";
@@ -73,7 +78,30 @@ const historyTime = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
 });
 const emptySkills: ScopedSkillItem[] = [];
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i;
+const ATTACHMENT_FILTERS = [
+  {
+    name: zhCN.agent.attachmentFilterText,
+    extensions: ["md", "txt", "pdf", "epub", "docx", "html", "htm", "rtf", "csv", "json", "xml"],
+  },
+  {
+    name: zhCN.agent.attachmentFilterImage,
+    extensions: ["png", "jpg", "jpeg", "webp", "gif"],
+  },
+];
 type Panel = "history" | "chat";
+type AttachmentDraft = {
+  key: string;
+  items: MessageAttachment[];
+  error: string;
+  importing: boolean;
+};
+const emptyAttachmentDraft = (key: string): AttachmentDraft => ({
+  key,
+  items: [],
+  error: "",
+  importing: false,
+});
 
 export function AgentSidebar({
   workId,
@@ -150,11 +178,24 @@ export function AgentSidebar({
   }>();
   const [slashSelection, setSlashSelection] = useState({ key: "", index: 0 });
   const [slashDismissedFor, setSlashDismissedFor] = useState<{ key: string; message: string }>();
+  const [attachmentState, setAttachmentState] = useState<Record<string, AttachmentDraft>>({});
   const headerButton = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const viewKey = `${area}:${active.key}`;
+  const viewKeyRef = useRef(viewKey);
+  viewKeyRef.current = viewKey;
+  const activeAttachmentState = attachmentState[viewKey] ?? emptyAttachmentDraft(viewKey);
+  const attachments = activeAttachmentState.items;
+  const attachmentError = activeAttachmentState.error;
+  const importingAttachments = activeAttachmentState.importing;
+  function updateAttachments(key: string, update: (state: AttachmentDraft) => AttachmentDraft) {
+    setAttachmentState((current) => {
+      const base = current[key] ?? emptyAttachmentDraft(key);
+      return { ...current, [key]: update(base) };
+    });
+  }
   const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
@@ -277,6 +318,7 @@ export function AgentSidebar({
   const providerId = selected?.settings.id ?? "";
   const endpoint = selected?.endpoint ?? "";
   const ready = !!selected && (selected.has_key || !selected.key_required);
+  const supportsVision = selected?.settings.advanced.supports_vision ?? false;
   const model =
     preferences?.model ??
     ((modelChoice?.providerId === providerId && modelChoice.model) ||
@@ -303,6 +345,7 @@ export function AgentSidebar({
     !loadingSession &&
     !hasProposals &&
     !userQuestion &&
+    !importingAttachments &&
     !!model &&
     !!message.trim();
   const slashSkills = areaSkills?.area === area ? areaSkills.skills : emptySkills;
@@ -356,6 +399,66 @@ export function AgentSidebar({
     setSlashDismissedFor(undefined);
     setSlashSelection({ key: viewKey, index: 0 });
     composer.current?.focus();
+  }
+
+  async function pickAttachments() {
+    if (busy || readOnly || loadingSession || importingAttachments) return;
+    const key = viewKey;
+    updateAttachments(key, (state) => ({ ...state, error: "", importing: true }));
+    try {
+      const picked = await open({
+        multiple: true,
+        title: t.selectAttachments,
+        filters: ATTACHMENT_FILTERS,
+      });
+      if (!picked || viewKeyRef.current !== key) return;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      if (!paths.length) return;
+      const errors: string[] = [];
+      let candidates = paths;
+      if (!supportsVision) {
+        const images = candidates.filter((item) => IMAGE_EXTENSIONS.test(item));
+        if (images.length) errors.push(t.visionRequired);
+        candidates = candidates.filter((item) => !IMAGE_EXTENSIONS.test(item));
+      }
+      const capacity = Math.max(0, MAX_MESSAGE_ATTACHMENTS - attachments.length);
+      if (candidates.length > capacity) {
+        errors.push(t.attachmentLimit);
+        candidates = candidates.slice(0, capacity);
+      }
+      let importedItems: MessageAttachment[] = [];
+      if (candidates.length) {
+        const result = await attachmentImport(workId, candidates);
+        if (viewKeyRef.current !== key) return;
+        importedItems = result.imported.map(
+          ({ path, name, kind, extension, size_bytes, hash }) => ({
+            path,
+            name,
+            kind,
+            extension,
+            size_bytes,
+            hash,
+          }),
+        );
+        for (const item of result.rejected) {
+          errors.push(`${item.name}：${item.message}`);
+        }
+      }
+      updateAttachments(key, (state) => ({
+        ...state,
+        items: [...state.items, ...importedItems],
+        error: errors.join("；"),
+      }));
+    } catch (err) {
+      if (viewKeyRef.current === key) {
+        updateAttachments(key, (state) => ({
+          ...state,
+          error: err instanceof Error ? err.message : t.attachmentFailed,
+        }));
+      }
+    } finally {
+      updateAttachments(key, (state) => ({ ...state, importing: false }));
+    }
   }
   const { compactionCount, activeMessages } = sliceAfterLatestCompaction(messages);
   const canCompact =
@@ -709,22 +812,37 @@ export function AgentSidebar({
               event.preventDefault();
               if (!sendEnabled) return;
               followOutput.current = true;
-              void store.getState().send(
-                message,
-                activePath,
-                { provider_id: providerId, endpoint, model, effort },
-                permission,
-                onApply,
-                onNavigate
-                  ? async (path, line) => {
-                      const view = currentView.current;
-                      if (view?.active !== active || view.panel !== "chat" || !view.onNavigate) {
-                        return { opened: false, error: t.backgroundNavigation };
+              const key = viewKey;
+              const sentAttachments = attachments;
+              void store
+                .getState()
+                .send(
+                  message,
+                  activePath,
+                  { provider_id: providerId, endpoint, model, effort },
+                  permission,
+                  onApply,
+                  onNavigate
+                    ? async (path, line) => {
+                        const view = currentView.current;
+                        if (view?.active !== active || view.panel !== "chat" || !view.onNavigate) {
+                          return { opened: false, error: t.backgroundNavigation };
+                        }
+                        return view.onNavigate(path, line);
                       }
-                      return view.onNavigate(path, line);
-                    }
-                  : undefined,
-              );
+                    : undefined,
+                  sentAttachments,
+                )
+                .then((ok) => {
+                  if (!ok || !sentAttachments.length) return;
+                  updateAttachments(key, (state) => ({
+                    ...state,
+                    items: state.items.filter(
+                      (item) => !sentAttachments.some((sent) => sent.path === item.path),
+                    ),
+                    error: "",
+                  }));
+                });
             }}
           >
             {(readOnly || !ready) && (
@@ -797,6 +915,55 @@ export function AgentSidebar({
                   )}
                 </div>
               )}
+              {(attachments.length > 0 || attachmentError) && (
+                <div className="space-y-1.5 border-b border-line/70 px-3 py-2">
+                  {attachments.length > 0 && (
+                    <ul aria-label={t.attachments} className="flex flex-wrap gap-1.5">
+                      {attachments.map((item) => (
+                        <li
+                          key={item.path}
+                          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line bg-bg-subtle px-2 py-1 text-[11.5px] text-ink-soft"
+                        >
+                          <FileText
+                            size={12}
+                            strokeWidth={1.6}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="max-w-36 truncate" title={item.path}>
+                            {item.name}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-ink-faint">
+                            {item.extension.toUpperCase()} · {formatAttachmentSize(item.size_bytes)}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`${t.removeAttachment} ${item.name}`}
+                            title={t.removeAttachment}
+                            disabled={busy || importingAttachments}
+                            className="grid size-4 shrink-0 place-items-center rounded-sm text-ink-soft hover:bg-bg hover:text-ink disabled:opacity-50"
+                            onClick={() =>
+                              updateAttachments(viewKey, (state) => ({
+                                ...state,
+                                items: state.items.filter(
+                                  (attachment) => attachment.path !== item.path,
+                                ),
+                              }))
+                            }
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {attachmentError && (
+                    <p role="alert" className="text-[11.5px] wrap-anywhere text-danger">
+                      {attachmentError}
+                    </p>
+                  )}
+                </div>
+              )}
               <textarea
                 ref={composer}
                 aria-label={t.input}
@@ -857,6 +1024,24 @@ export function AgentSidebar({
                 className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
               />
               <div className="@container/composer relative flex items-center justify-between gap-1 px-2 pb-2">
+                <button
+                  type="button"
+                  aria-label={t.attachFiles}
+                  title={t.attachFiles}
+                  disabled={busy || readOnly || loadingSession || importingAttachments}
+                  onClick={() => void pickAttachments()}
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink disabled:opacity-50"
+                >
+                  {importingAttachments ? (
+                    <LoaderCircle
+                      size={15}
+                      className="motion-safe:animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Paperclip size={15} strokeWidth={1.6} aria-hidden="true" />
+                  )}
+                </button>
                 <ComposerOptions
                   groups={choices}
                   providerId={providerId}
@@ -1140,6 +1325,24 @@ function Message({
           <MessageMarkdown content={entry.content} references={references} />
         )}
       </div>
+      {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (
+        <ul aria-label={t.attachments} className="mt-2 flex flex-wrap gap-1.5">
+          {entry.attachments.map((item) => (
+            <li
+              key={item.path}
+              className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line bg-bg/70 px-2 py-1 text-[11.5px] text-ink-soft"
+            >
+              <FileText size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
+              <span className="max-w-48 truncate" title={item.path}>
+                {item.name}
+              </span>
+              <span className="shrink-0 tabular-nums text-ink-faint">
+                {item.extension.toUpperCase()} · {formatAttachmentSize(item.size_bytes)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </article>
   );
 }
@@ -1195,6 +1398,12 @@ function proposalConfirmLabel(kind: AgentChange["kind"]): string {
   if (kind === "rename") return t.confirmRename;
   if (kind === "create_dir") return t.confirmCreateDir;
   return t.apply;
+}
+
+function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatProposalPath(

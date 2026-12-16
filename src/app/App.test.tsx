@@ -70,6 +70,8 @@ const mocks = vi.hoisted(() => ({
   agentWebFetch: vi.fn(),
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
+  attachmentImport: vi.fn(),
+  attachmentImageData: vi.fn(),
   skillTreeGet: vi.fn(),
   skillSaveRoot: vi.fn(),
   skillSaveNode: vi.fn(),
@@ -166,6 +168,8 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentWebFetch: mocks.agentWebFetch,
   agentListMaterials: mocks.agentListMaterials,
   agentExtractMaterial: mocks.agentExtractMaterial,
+  attachmentImport: mocks.attachmentImport,
+  attachmentImageData: mocks.attachmentImageData,
   skillTreeGet: mocks.skillTreeGet,
   skillSaveRoot: mocks.skillSaveRoot,
   skillSaveNode: mocks.skillSaveNode,
@@ -439,6 +443,13 @@ beforeEach(async () => {
   mocks.agentListSessions.mockResolvedValue([]);
   mocks.agentListAnnotations.mockResolvedValue([]);
   mocks.agentListMaterials.mockResolvedValue([]);
+  mocks.attachmentImport.mockResolvedValue({ imported: [], rejected: [] });
+  mocks.attachmentImageData.mockResolvedValue({
+    data_url: "data:image/png;base64,AAAA",
+    mime: "image/png",
+    width: 8,
+    height: 8,
+  });
   mocks.skillTreeGet.mockResolvedValue(makeSampleSkillTree());
   mocks.skillInitDefaults.mockResolvedValue(makeSampleSkillTree());
   mocks.agentGetShellInfo.mockResolvedValue(null);
@@ -3000,5 +3011,278 @@ describe("一级目录导航", () => {
     const iframe = container.querySelector("main iframe");
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+  });
+
+  it("输入框上传文档附件后发送摘录并展示附件胶囊", async () => {
+    mockAgentConversation();
+    mocks.select.mockResolvedValueOnce(["C:\\tmp\\资料.pdf"]);
+    mocks.attachmentImport.mockResolvedValueOnce({
+      imported: [
+        {
+          path: "资料/附件/资料.pdf",
+          name: "资料.pdf",
+          kind: "document",
+          extension: "pdf",
+          size_bytes: 1024,
+          hash: "a".repeat(64),
+        },
+      ],
+      rejected: [],
+    });
+    mocks.agentExtractMaterial.mockResolvedValue({
+      path: "资料/附件/资料.pdf",
+      format: "pdf",
+      size_bytes: 1024,
+      total_lines: 5,
+      start_line: 1,
+      end_line: 5,
+      truncated: false,
+      text: "第一段摘录",
+      warning: null,
+    });
+    mocks.agentComplete.mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "已阅读附件。" }),
+    );
+    await click("Quill");
+    await click("新对话");
+    await click("上传附件");
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({ multiple: true }),
+    );
+    expect(mocks.attachmentImport).toHaveBeenCalledWith("1", ["C:\\tmp\\资料.pdf"]);
+    const form = container.querySelector("#writing-assistant form");
+    expect(form?.querySelector('ul[aria-label="附件"]')?.textContent).toContain("资料.pdf");
+
+    await sendAgentMessage("请阅读附件");
+    await actAndFlush(() => {});
+    expect(mocks.agentExtractMaterial).toHaveBeenCalledWith(
+      "1",
+      "资料/附件/资料.pdf",
+      1,
+      120,
+    );
+    const callArgs = mocks.agentComplete.mock.calls[0] as unknown[] | undefined;
+    const request: unknown = callArgs?.[0];
+    expect(typeof request).toBe("string");
+    const payload = JSON.parse(String(request)) as {
+      messages: { role: string; content: unknown }[];
+    };
+    const user = [...payload.messages].reverse().find((message) => message.role === "user");
+    expect(typeof user?.content).toBe("string");
+    expect(String(user?.content)).toContain("文本附件：资料.pdf");
+    expect(String(user?.content)).toContain("第一段摘录");
+    const assistant = container.querySelector("#writing-assistant");
+    expect(assistant?.querySelector('article ul[aria-label="附件"]')?.textContent).toContain(
+      "资料.pdf",
+    );
+    expect(form?.querySelector('ul[aria-label="附件"]')).toBeNull();
+  });
+
+  it("未开启图片输入时阻止图片上传，开启后可发送多模态图片", async () => {
+    mockAgentConversation();
+    await click("Quill");
+    await click("新对话");
+    mocks.select.mockResolvedValueOnce(["C:\\tmp\\人物.png"]);
+    await click("上传附件");
+    expect(mocks.attachmentImport).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("支持图片输入");
+
+    mocks.getAgentSettings.mockResolvedValue([
+      {
+        ...deepSeek,
+        settings: {
+          ...deepSeek.settings,
+          advanced: { ...deepSeek.settings.advanced, supports_vision: true },
+        },
+      },
+    ]);
+    await actAndFlush(() => {
+      window.dispatchEvent(new Event("zembla-agent-settings-changed"));
+    });
+    await actAndFlush(() => {});
+    mocks.select.mockResolvedValueOnce(["C:\\tmp\\人物.png"]);
+    mocks.attachmentImport.mockResolvedValueOnce({
+      imported: [
+        {
+          path: "资料/附件/人物.png",
+          name: "人物.png",
+          kind: "image",
+          extension: "png",
+          size_bytes: 2048,
+          hash: "b".repeat(64),
+        },
+      ],
+      rejected: [],
+    });
+    mocks.agentComplete.mockResolvedValueOnce(
+      JSON.stringify({ role: "assistant", content: "看到了。" }),
+    );
+    await click("上传附件");
+    expect(mocks.attachmentImport).toHaveBeenCalledWith("1", ["C:\\tmp\\人物.png"]);
+    await sendAgentMessage("看看这张图");
+    await actAndFlush(() => {});
+    expect(mocks.attachmentImageData).toHaveBeenCalledWith("1", "资料/附件/人物.png");
+    const callArgs = mocks.agentComplete.mock.calls[0] as unknown[] | undefined;
+    const request: unknown = callArgs?.[0];
+    const payload = JSON.parse(String(request)) as {
+      messages: { role: string; content: unknown }[];
+    };
+    const user = [...payload.messages].reverse().find((message) => message.role === "user");
+    expect(Array.isArray(user?.content)).toBe(true);
+    if (!Array.isArray(user?.content)) throw new Error("图片消息应为内容段数组");
+    expect(user.content[1]).toEqual({
+      type: "image_url",
+      image_url: { url: "data:image/png;base64,AAAA" },
+    });
+    expect(
+      container.querySelector("#writing-assistant article ul[aria-label='附件']")?.textContent,
+    ).toContain("人物.png");
+  });
+
+  it("加载历史会话时显示消息附件胶囊", async () => {
+    const session: client.AgentSession = {
+      summary: { id: "old-1", title: "旧会话", updated_at: "2026-12-16T00:00:00Z" },
+      preferences: {
+        endpoint: deepSeek.endpoint,
+        model: "deepseek-flash",
+        effort: "default",
+      },
+      messages: [
+        {
+          role: "user",
+          content: "旧附件消息",
+          attachments: [
+            {
+              path: "资料/附件/旧稿.pdf",
+              name: "旧稿.pdf",
+              kind: "document",
+              extension: "pdf",
+              size_bytes: 512,
+              hash: "c".repeat(64),
+            },
+          ],
+        },
+        { role: "assistant", content: "收到" },
+      ],
+    };
+    mocks.agentListSessions.mockResolvedValue([session.summary]);
+    mocks.agentLoadSession.mockResolvedValue(session);
+    await click("Quill");
+    await actAndFlush(() => {});
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
+    const button = Array.from(
+      assistant?.querySelectorAll<HTMLButtonElement>("li button") ?? [],
+    ).find((item) => item.textContent?.includes("旧会话"));
+    if (!button) throw new Error("找不到历史会话");
+    await actAndFlush(() => button.click());
+    await actAndFlush(() => {});
+    expect(
+      assistant?.querySelector('article ul[aria-label="附件"]')?.textContent,
+    ).toContain("旧稿.pdf");
+  });
+
+  it("附件托盘支持取消、拒绝提示、超限与移除", async () => {
+    mockAgentConversation();
+    await click("Quill");
+    await click("新对话");
+    const form = () => container.querySelector("#writing-assistant form");
+    expect(form()?.querySelector('button[aria-label="上传附件"]')).not.toBeNull();
+
+    mocks.select.mockResolvedValueOnce(null);
+    await click("上传附件");
+    expect(mocks.attachmentImport).not.toHaveBeenCalled();
+
+    mocks.select.mockResolvedValueOnce(["C:\\tmp\\坏.txt"]);
+    mocks.attachmentImport.mockResolvedValueOnce({
+      imported: [],
+      rejected: [{ name: "坏.txt", message: "不支持的文件类型" }],
+    });
+    await click("上传附件");
+    expect(container.textContent).toContain("不支持的文件类型");
+    expect(form()?.querySelector('ul[aria-label="附件"]')).toBeNull();
+
+    const paths = Array.from({ length: 9 }, (_, index) => `C:\\tmp\\附件${index}.md`);
+    mocks.select.mockResolvedValueOnce(paths);
+    mocks.attachmentImport.mockImplementationOnce((_workId: string, selected: string[]) =>
+      Promise.resolve({
+        imported: selected.map((_path, index) => ({
+          path: `资料/附件/附件${index}.md`,
+          name: `附件${index}.md`,
+          kind: "document",
+          extension: "md",
+          size_bytes: 128,
+          hash: "d".repeat(64),
+        })),
+        rejected: [],
+      }),
+    );
+    await click("上传附件");
+    expect(mocks.attachmentImport).toHaveBeenLastCalledWith("1", paths.slice(0, 8));
+    expect(container.textContent).toContain("单条消息最多添加 8 个附件");
+    const tray = () => form()?.querySelector('ul[aria-label="附件"]');
+    expect(tray()?.querySelectorAll("li")).toHaveLength(8);
+    const remove = tray()?.querySelector<HTMLButtonElement>(
+      'button[aria-label="移除附件 附件0.md"]',
+    );
+    if (!remove) throw new Error("找不到移除附件按钮");
+    await actAndFlush(() => remove.click());
+    expect(tray()?.querySelectorAll("li")).toHaveLength(7);
+    expect(tray()?.textContent).not.toContain("附件0.md");
+  });
+
+  it("导入中禁止发送，写入失败时保留附件与草稿", async () => {
+    mockAgentConversation();
+    await click("Quill");
+    await click("新对话");
+    let resolveImport: (value: unknown) => void = () => {};
+    mocks.attachmentImport.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveImport = resolve;
+      }),
+    );
+    mocks.select.mockResolvedValueOnce(["C:\\tmp\\资料.pdf"]);
+    await click("上传附件");
+    const input = container.querySelector<HTMLTextAreaElement>(
+      "#writing-assistant textarea",
+    );
+    if (!input) throw new Error("找不到助手输入框");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "请阅读附件",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = container.querySelector<HTMLButtonElement>(
+      '#writing-assistant button[aria-label="发送"]',
+    );
+    expect(send?.disabled).toBe(true);
+
+    await actAndFlush(() =>
+      resolveImport({
+        imported: [
+          {
+            path: "资料/附件/资料.pdf",
+            name: "资料.pdf",
+            kind: "document",
+            extension: "pdf",
+            size_bytes: 1024,
+            hash: "a".repeat(64),
+          },
+        ],
+        rejected: [],
+      }),
+    );
+    await actAndFlush(() => {});
+    expect(send?.disabled).toBe(false);
+
+    mocks.agentUpdateSession.mockRejectedValueOnce(new Error("写入失败"));
+    await click("发送");
+    await actAndFlush(() => {});
+    expect(container.textContent).toContain("写入失败");
+    expect(
+      container.querySelector('#writing-assistant form ul[aria-label="附件"]')?.textContent,
+    ).toContain("资料.pdf");
+    expect(input.value).toBe("请阅读附件");
   });
 });

@@ -862,6 +862,14 @@ export const zhCN = {
     endpointChanged: "模型端点已变化，请开启新对话再发送。",
     visionRequired:
       "当前服务商未开启「支持图片输入」，请在设置 → 模型配置中开启后再发送图片。",
+    attachFiles: "上传附件",
+    selectAttachments: "选择要发送的文件",
+    attachmentFilterText: "文档（md、txt、pdf、epub、docx 等）",
+    attachmentFilterImage: "图片（png、jpg、jpeg、webp、gif）",
+    attachments: "附件",
+    removeAttachment: "移除附件",
+    attachmentLimit: "单条消息最多添加 8 个附件。",
+    attachmentFailed: "无法导入附件，请重试。",
   },
   tree: {
     searchPlaceholder: "搜索",

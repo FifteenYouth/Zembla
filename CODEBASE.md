@@ -28,7 +28,7 @@ d:\Codes\Zembla\
 │   ├── ipc/                     # tauri-specta 生成绑定 bindings.ts（禁手改）与 client.ts
 │   ├── ui/theme.css             # 六套浅/深全局配色令牌与编辑器 CSS
 │   └── i18n/zh-CN.ts            # 统一简体中文文案词典
-├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 105 命令注册、WorkServices、CSP/Capabilities）
+├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 107 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Forge 视图规范、Skill 元数据/解析、Agent 个性档案、frontmatter、大纲、双链、字数，无 I/O）
 │   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / skills & materials 后端）
@@ -42,12 +42,12 @@ d:\Codes\Zembla\
 
 ---
 
-## 2. 分层架构、入口与 105 个 IPC 命令
+## 2. 分层架构、入口与 107 个 IPC 命令
 
 ```text
 React / Zustand ──► src/ipc/client.ts (Zod) ──► src/ipc/bindings.ts
                                                       │
-src-tauri/src/lib.rs (build_bindings: 105 命令) ◄─────┘
+src-tauri/src/lib.rs (build_bindings: 107 命令) ◄─────┘
         ├──► crates/llm-proxy          (无内部存储依赖)
         ├──► crates/snapshot ──┐
         └──► crates/storage ◄──┘──► crates/core (纯逻辑，零 I/O)
@@ -55,7 +55,7 @@ src-tauri/src/lib.rs (build_bindings: 105 命令) ◄─────┘
 
 - **双进程启动与关窗拦截**：[main.rs](src-tauri/src/main.rs) → [lib.rs](src-tauri/src/lib.rs) 设置 Windows `AppUserModelID` 与任务栏大小图标、注入 `WorkServices`（[state.rs](src-tauri/src/state.rs) 持有 `manager`、`settings`、`watcher`、`agent_changes`、`agent_commands`、`allow_close`），Debug 启动自动导出 [bindings.ts](src/ipc/bindings.ts)。关闭主窗口时若 `allow_close == false`，先拦截并发出 `app:close-requested`（[events.rs](src-tauri/src/events.rs)），等待前端保存未落盘正文（最多 5 秒）后再调 `app_confirm_close` 退出。
 - **权限隔离**：[main.json](src-tauri/capabilities/main.json) 不赋予前端 `tauri-plugin-fs` 权限；[tauri.conf.json](src-tauri/tauri.conf.json) 的 CSP 禁用前端直连外网（仅放行 `frame-src 'self' blob:;` 用于严格沙箱化 `<iframe sandbox="allow-scripts">` 渲染工作台自定义 HTML 视图）。
-- **105 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L313)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（44）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
+- **107 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L315)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（44）、`attachment.rs`（2：`attachment_import` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
 - **原生事件**（[events.rs](src-tauri/src/events.rs)）：活跃发出 `fs:changed`、`fs:renamed`、`app:close-requested`；`work:validated` 与 `index:progress` 为预留常量。
 
 ---
@@ -75,7 +75,7 @@ src-tauri/src/lib.rs (build_bindings: 105 命令) ◄─────┘
   - [tools/registry.ts](src/features/agent/tools/registry.ts) 声明 **38 项工具**的风险级别 `ToolRisk` 与分区权限；[agent-tree.ts](src/features/agent/agent-tree.ts) 与 [skills-context.ts](src/features/agent/skills-context.ts) 实现「Home 总领助手 **Folio**（沿用 `preference` 会话键）（14 项工具，含宏观只读、检查点、编排、调研、`delegate_guide` 与 `update_agent_memory`）→ 4 大领域子 Agent（**Quill** / **Arc** / **Lore** / **Atlas**，读取全书总纲与本区分卷指南子树）+ Tutorial 指南助手 **Rubric**（可读写 `指南/`）」的树状结构及 `/指令` 装配调用，同时将 **Rubric** 挂载为共享子助手（通过 `delegate_guide` 唤起）；After/Vague/Before/Tutorial 开放本区 Markdown 读写，Forge 开放 `工作台/` 受管视图文件与目录包的受控创建/编辑/改名/恢复快照（禁改正文、禁 `propose_frontmatter_edit`、`propose_trash_file` 限正文），Home 不改正文；全区统一开放跨作品个人记忆工具 `update_agent_memory`（[agent_profile.rs](crates/core/src/agent_profile.rs)），按 消极/主动/自由 三模式决定写入 `user.md`/`soul.md` 前是否强制弹窗确认，并与作品指南保持“作品规范优先于全局个人偏好”；[tools/truncate.ts](src/features/agent/tools/truncate.ts) 将工具输出限制在 `24 KiB`。
   - [harness.ts](src/features/agent/harness.ts) 驱动最多 20 步 ReAct 循环（单步最多 8 并发、`AbortSignal` 中止），支持多文件 ChangeSet、追问卡 `ask_user`、清单 `update_plan`、跨区定位 `navigate_to`、只读调研与共享指南子任务 [subagent.ts](src/features/agent/subagent.ts)（`delegate_research` / `runGuideSubagent()`，其中 `delegate_guide` 复用父区三档权限与写前快照，应用后同步广播刷新指南树与 `/` 菜单）、上下文统计 [context.ts](src/features/agent/context.ts) 与阈值自动/手动压缩 [compaction.ts](src/features/agent/compaction.ts)；[review.ts](src/features/agent/review.ts) 在自动模式下发起无历史/无工具独立审批请求。
   - [agent/store.ts](src/features/agent/store.ts) 通过 `createAgentWorkspace` 按作品、区域和会话管理并发任务。各会话独立保留流式正文和思考、`plan`、`telemetry`、草稿、审批和停止信号；[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 配合 [tool-process.tsx](src/features/agent/tool-process.tsx) 渲染 `ThinkingBlock`、`StepNote`、`ToolActivity`（去框动态聚合 + 小图标 + 可点路径）、可折叠复制的 `ShellCommandCard`（保留 `bash/pwsh/powershell` 标注）、[ContextWindowPopover](src/features/agent/context-window-popover.tsx)、`CompactionDivider`、`PlanCard`、`ChangeSetPanel`、`TrashConfirmDialog` 与 `UserQuestionCard`。
-- **后端支撑**：[agent.rs](crates/storage/src/agent.rs)、[writing.rs](crates/storage/src/agent/writing.rs)、[materials.rs](crates/storage/src/agent/materials.rs)（PDF/DOCX/TXT/HTML/RTF 列举与提取）、[annotations.rs](crates/storage/src/annotations.rs)、[search.rs](crates/storage/src/agent/search.rs)、[shell.rs](crates/storage/src/agent/shell.rs)、[conversations.rs](crates/storage/src/agent/conversations.rs)（含 `reasoning`、`tool_event` 与 `compaction` 持久化）以及 [crates/llm-proxy](crates/llm-proxy/src/lib.rs)（`StreamDelta` 文本与思考流式代理/遥测、[web.rs](crates/llm-proxy/src/web.rs) 安全外网搜索与网页正文抓取、Windows 凭据管理）。
+- **后端支撑**：[agent.rs](crates/storage/src/agent.rs)、[writing.rs](crates/storage/src/agent/writing.rs)、[materials.rs](crates/storage/src/agent/materials.rs)（PDF/EPUB/DOCX/TXT/HTML/RTF 等文本与图片列举/提取）、[attachment.rs](crates/storage/src/attachment.rs) 与 [commands/attachment.rs](src-tauri/src/commands/attachment.rs)（附件导入校验、图片校验/缩放/重编码 data URL）、[annotations.rs](crates/storage/src/annotations.rs)、[search.rs](crates/storage/src/agent/search.rs)、[shell.rs](crates/storage/src/agent/shell.rs)、[conversations.rs](crates/storage/src/agent/conversations.rs)（含 `reasoning`、`tool_event`、`compaction` 与 `attachments` 持久化）以及 [crates/llm-proxy](crates/llm-proxy/src/lib.rs)（`StreamDelta` 文本与思考流式代理/遥测、OpenAI 兼容 `image_url` 多模态内容段校验与透传、[web.rs](crates/llm-proxy/src/web.rs) 安全外网搜索与网页正文抓取、Windows 凭据管理）；前端 [attachments.ts](src/features/agent/attachments.ts) 负责摘录装配、图片解析与多模态消息构造。
 
 ---
 
