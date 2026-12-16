@@ -28,7 +28,7 @@
 | **Vague** | `outline` | 大纲工作区（双模编辑器）；默认助手 **Arc**，可读写大纲；读取全书总纲 + `Vague · 大纲指南` 分卷 |
 | **Before · 设定分类** | `entry` | 设定卡片网格 + 浮窗；默认助手 **Lore**（统一负责设定与资料），可读写 `设定/` 与 `资料/`；读取全书总纲 + `Before · 设定与资料指南` 分卷 |
 | **Before · 资料档案** | `material` | 资料档案袋 + 非 Markdown 预览提取；与设定分类共用 **Lore** 助手及 `Before · 设定与资料指南` 分卷（兼容旧 `指南/资料/` 与 `harness_material` 会话历史，支持 `scope_paths` 限定范围） |
-| **Forge** | `board` | 对应 `工作台/`；**主内容区当前为占位面板**；默认助手 **Atlas**，只读读取全书总纲 + `Forge · 工作台指南` 分卷 |
+| **Forge** | `board` | 对应 `工作台/`；支持 `zembla.forge/v1` 单文件（`*.forge.json` / `.board.json`）与交互包（`forge.json` + `data.json` + `view.html`），按三层渐进渲染（内建关系图/时间线/矩阵、严格 `sandbox="allow-scripts"` 隔离沙箱 HTML、`plugin:*/*` 扩展槽位）；默认助手 **Atlas** 可跨区只读读取全书，并在 `工作台/` 内受控新建/修改结构与交互视图（含写前快照），读取全书总纲 + `Forge · 工作台指南` 分卷 |
 | **Tutorial** | `guide` | 对应 `指南/`，主区默认呈现「写作指南合集」总览，管理四大固定常驻分卷指南（`After · 正文指南`、`Vague · 大纲指南`、`Before · 设定与资料指南`、`Forge · 工作台指南`）及其卷下无限层级「专项技能 / `/指令`」；默认助手 **Rubric** 可读写 `指南/`，并作为共享子助手通过 `delegate_guide` 在任意工作区阶段唤起 |
 | **Preference** | `preference` | 全书总纲 `指南/SKILL.md` 与作品概况（书名、篇幅、题材、风格、读者、简介）编辑页与助手、指南总览；总领助手对话入口位于 Home |
 
