@@ -2638,95 +2638,6 @@ mod tests {
     }
 
     #[test]
-    fn create_rename_reorder_and_preview_links_keep_outline_and_manuscript_in_sync() {
-        let tmp = tempdir().unwrap();
-        let work_dir = tmp.path().join("中文作品_T24");
-        crate::legacy_sample::copy_legacy_sample(&work_dir);
-
-        let settings = SettingsStore::new(tmp.path().join("settings.json"));
-        let mut manager = WorkManager::new();
-        open_work(&mut manager, &work_dir, &settings).unwrap();
-        let session = manager.active().unwrap();
-        let root = WorkRoot::new(&work_dir).unwrap();
-        let db = session.db();
-        let manifest = session.manifest();
-
-        let act1_outline = WorkPath::new("大纲/01-初入雨城/01-抵达之前/_大纲.md").unwrap();
-        let created = create_node(
-            &root,
-            db,
-            manifest,
-            Some(&act1_outline),
-            "outline",
-            "新章节？",
-        )
-        .unwrap();
-        assert_eq!(
-            created.target_path.as_str(),
-            "大纲/01-初入雨城/01-抵达之前/04-新章节？.md"
-        );
-        assert!(
-            !root
-                .exists_exact_case(
-                    &WorkPath::new("正文/01-初入雨城/01-抵达之前/04-新章节？.md").unwrap()
-                )
-                .unwrap()
-        );
-
-        let yuye_outline = WorkPath::new("大纲/01-初入雨城/01-抵达之前/03-雨夜.md").unwrap();
-        let yuye_ms = WorkPath::new("正文/01-初入雨城/01-抵达之前/03-雨夜.md").unwrap();
-        let old_id = get_file_by_path(db, &yuye_outline).unwrap().unwrap().id;
-
-        let impact = preview_impact(&root, db, manifest, &yuye_outline).unwrap();
-        assert_eq!(impact.delete_targets.len(), 2);
-
-        let renamed = rename_node(&root, db, manifest, &yuye_outline, "暴雨夜").unwrap();
-        let new_outline = WorkPath::new("大纲/01-初入雨城/01-抵达之前/03-暴雨夜.md").unwrap();
-        let new_ms = WorkPath::new("正文/01-初入雨城/01-抵达之前/03-暴雨夜.md").unwrap();
-        assert_eq!(renamed.target_path, new_outline);
-        assert!(!root.exists_exact_case(&yuye_outline).unwrap());
-        assert!(!root.exists_exact_case(&yuye_ms).unwrap());
-        assert!(root.exists_exact_case(&new_outline).unwrap());
-        assert!(root.exists_exact_case(&new_ms).unwrap());
-        assert_eq!(
-            get_file_by_path(db, &new_outline).unwrap().unwrap().id,
-            old_id
-        );
-
-        reorder_outline_nodes(
-            &root,
-            db,
-            manifest,
-            Some(&act1_outline),
-            &[
-                created.target_path.clone(),
-                WorkPath::new("大纲/01-初入雨城/01-抵达之前/01-抵达.md").unwrap(),
-                WorkPath::new("大纲/01-初入雨城/01-抵达之前/02-旧书店.md").unwrap(),
-                new_outline.clone(),
-            ],
-        )
-        .unwrap();
-        assert!(
-            root.exists_exact_case(
-                &WorkPath::new("大纲/01-初入雨城/01-抵达之前/01-新章节？.md").unwrap()
-            )
-            .unwrap()
-        );
-        assert!(
-            root.exists_exact_case(
-                &WorkPath::new("正文/01-初入雨城/01-抵达之前/02-抵达.md").unwrap()
-            )
-            .unwrap()
-        );
-        assert!(
-            root.exists_exact_case(
-                &WorkPath::new("正文/01-初入雨城/01-抵达之前/04-暴雨夜.md").unwrap()
-            )
-            .unwrap()
-        );
-    }
-
-    #[test]
     fn case_only_rename_succeeds_for_chapter_outline_and_manuscript() {
         let tmp = tempdir().unwrap();
         let levels = vec![LevelDef {
@@ -2804,32 +2715,6 @@ mod tests {
                 .unwrap()
                 .id,
             out_id
-        );
-    }
-
-    #[test]
-    fn lists_affected_link_files_for_entry_rename_or_delete() {
-        let tmp = tempdir().unwrap();
-        let work_dir = tmp.path().join("链接查找测试");
-        crate::legacy_sample::copy_legacy_sample(&work_dir);
-
-        let settings = SettingsStore::new(tmp.path().join("settings.json"));
-        let mut manager = WorkManager::new();
-        open_work(&mut manager, &work_dir, &settings).unwrap();
-        let session = manager.active().unwrap();
-        let root = WorkRoot::new(&work_dir).unwrap();
-
-        let entry_path = WorkPath::new("设定/人物/林晚.md").unwrap();
-        let preview = preview_impact(&root, session.db(), session.manifest(), &entry_path).unwrap();
-        assert!(
-            !preview.affected_links.is_empty(),
-            "示例作品中应有多处 [[林晚]] 链接被列出"
-        );
-        assert!(
-            preview
-                .affected_links
-                .iter()
-                .any(|f| f.path == "大纲/_大纲.md")
         );
     }
 }

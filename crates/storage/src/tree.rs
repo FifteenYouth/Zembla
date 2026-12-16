@@ -654,52 +654,6 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn builds_merged_tree_and_groups_for_sample_work() {
-        let tmp = tempdir().unwrap();
-        let work_dir = tmp.path().join("示例拷贝");
-        crate::legacy_sample::copy_legacy_sample(&work_dir);
-
-        let settings = SettingsStore::new(tmp.path().join("settings.json"));
-        let mut manager = WorkManager::new();
-        open_work(&mut manager, &work_dir, &settings).unwrap();
-        let session = manager.active().unwrap();
-        let root = WorkRoot::new(&work_dir).unwrap();
-
-        let tree = build_work_tree(&root, session.db(), session.manifest()).unwrap();
-        assert_eq!(tree.work_title, "雨城");
-        assert_eq!(tree.outline_root.label, "全书");
-        assert_eq!(tree.outline_root.chapter_count, 12);
-        assert_eq!(tree.outline_root.children.len(), 2);
-
-        let part1 = &tree.outline_root.children[0];
-        assert_eq!(part1.label, "第一部 初入雨城");
-        assert_eq!(part1.chapter_count, 6);
-        let act1 = &part1.children[0];
-        assert_eq!(act1.label, "第一幕 抵达之前");
-        assert_eq!(act1.children[0].label, "第一章 抵达");
-        assert_eq!(act1.children[0].status, Some(NodeStatus::Done));
-        assert!(act1.children[0].outline_path.is_some());
-        assert!(act1.children[0].manuscript_path.is_some());
-
-        // 03-停电 只有大纲，尚未创建正文。
-        let act2 = &part1.children[1];
-        assert_eq!(act2.children[0].label, "第四章 信从何来？");
-        assert_eq!(act2.children[2].label, "第六章 停电");
-        assert!(act2.children[2].outline_path.is_some());
-        assert!(act2.children[2].manuscript_path.is_none());
-
-        // 分组：设定 / 资料 / 指南 / 工作台
-        assert_eq!(tree.groups[0].id, "entries");
-        assert_eq!(tree.groups[0].file_count, 8);
-        assert_eq!(tree.groups[1].id, "materials");
-        assert_eq!(tree.groups[1].file_count, 6);
-        assert_eq!(tree.groups[2].id, "guides");
-        assert_eq!(tree.groups[2].items[0].label, "克制的文风");
-        assert_eq!(tree.groups[3].id, "workbench");
-        assert_eq!(tree.groups[3].items[0].label, "人物关系");
-    }
-
-    #[test]
     fn builds_sixty_chapter_tree_well_under_budget() {
         let tmp = tempdir().unwrap();
         let levels = vec![

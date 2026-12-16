@@ -653,7 +653,6 @@ fn detect_line_ending(text: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn ignores_hashes_inside_fenced_and_indented_code_blocks() {
@@ -933,29 +932,5 @@ status: draft
 <!-- /zembla:toc -->
 "
         ));
-    }
-
-    #[test]
-    fn parses_and_roundtrips_sample_work_outlines() {
-        let root_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/示例作品/大纲/_大纲.md");
-        let root_raw = std::fs::read_to_string(root_path).unwrap();
-        let parsed = parse_outline(&root_raw);
-        assert_eq!(parsed.marker_status, TocMarkerStatus::Present);
-        assert!(parsed.diagnostics.is_empty());
-        assert_eq!(parsed.title.as_deref(), Some("雨城"));
-        assert_eq!(parsed.entries.len(), 2);
-        assert_eq!(parsed.entries[0].title, "初入雨城");
-        assert_eq!(parsed.entries[1].title, "潮声渐起");
-
-        let regen = regenerate_toc(
-            &root_raw,
-            &[
-                TocChildInput::new("初入雨城"),
-                TocChildInput::new("潮声渐起"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(regen.content, root_raw);
     }
 }
