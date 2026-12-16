@@ -1,0 +1,6 @@
+# MSVC link.exe 在部分机器的用户 Temp 目录下会报 LNK1104
+# （无法创建 lnk*.tmp）。把编译器/链接器的临时目录固定到项目内，
+# 避免 `pnpm dev` 或 cargo 构建受系统临时目录权限/占用影响。
+[env]
+TMP = { value = "linktmp", relative = true, force = true }
+TEMP = { value = "linktmp", relative = true, force = true }

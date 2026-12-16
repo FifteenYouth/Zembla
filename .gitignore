@@ -40,6 +40,10 @@ pnpm-debug.log*
 .tmp/
 .scratch/
 
+# 构建/链接临时目录（仅保留占位文件）
+/linktmp/*
+!/linktmp/.gitkeep
+
 # 开发文档与规划资料（仅本地保留，不提交）
 /docs/
 /AGENTS.md
