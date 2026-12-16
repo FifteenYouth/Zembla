@@ -31,11 +31,12 @@ d:\Codes\Zembla\
 ├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 107 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Forge 视图规范、Skill 元数据/解析、Agent 个性档案、frontmatter、大纲、双链、字数，无 I/O）
-│   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / skills & materials 后端）
+│   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / attachment / skills & materials 后端）
 │   ├── snapshot/                # 去重快照（BLAKE3 + zstd）、diff 与 Agent 写前快照/改稿应用
 │   └── llm-proxy/               # 唯一允许发外网请求的 crate（Chat Completions 流式代理/遥测、web_search/web_fetch 与 Windows 凭据）
 ├── fixtures/                    # 测试夹具（示例作品、三万字压测、往返与字数用例）
 ├── scripts/check-layering.ps1   # Cargo workspace 分层依赖强制检查
+├── .cargo/config.toml           # 将 Cargo/MSVC link.exe 临时目录固定到项目内 linktmp/
 ├── .vscode/                     # VS Code 推荐插件、工作区设置与 MSVC/Vitest 断点调试配置
 └── .github/workflows/ci.yml     # Windows CI 全门禁检查与 `v*` 标签 NSIS 打包
 ```
@@ -88,6 +89,7 @@ src-tauri/src/lib.rs (build_bindings: 107 命令) ◄─────┘
 | Before 设定卡片、资料档案袋与浮窗 | [entry-library.tsx](src/features/workspace/entry-library.tsx)、[entry-dialog.tsx](src/features/workspace/entry-dialog.tsx)、[material-library.tsx](src/features/workspace/material-library.tsx)、[work_folders.rs](crates/storage/src/work_folders.rs) |
 | 编辑器双模、属性栏、IME、保存与冲突 | [EditorPane.tsx](src/features/editor/EditorPane.tsx)、[editor/store.ts](src/features/editor/store.ts)、[file.rs](src-tauri/src/commands/file.rs)、[file_io.rs](crates/storage/src/file_io.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
 | Harness 工具、权限、Shell 与过程卡片 | [tools/registry.ts](src/features/agent/tools/registry.ts)、[harness.ts](src/features/agent/harness.ts)、[tool-process.tsx](src/features/agent/tool-process.tsx)、[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx)、[agent.rs](src-tauri/src/commands/agent.rs)、[storage/agent.rs](crates/storage/src/agent.rs) |
+| 助手输入框附件、EPUB 与图片多模态 | [attachments.ts](src/features/agent/attachments.ts)、[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx)、[storage/attachment.rs](crates/storage/src/attachment.rs)、[materials.rs](crates/storage/src/agent/materials.rs)、[commands/attachment.rs](src-tauri/src/commands/attachment.rs)、[compatible.rs](crates/llm-proxy/src/compatible.rs) |
 | 设置、助手个性、改名、动态记忆与配色 | [agent-settings.tsx](src/features/settings/agent-settings.tsx)、[agent-persona-settings.tsx](src/features/settings/agent-persona-settings.tsx)、[agent-names-settings.tsx](src/features/settings/agent-names-settings.tsx)、[model-settings.tsx](src/features/settings/model-settings.tsx)、[settings/store.ts](src/features/settings/store.ts)、[recent.rs](crates/storage/src/recent.rs)、[theme.css](src/ui/theme.css)、[llm-proxy/credentials.rs](crates/llm-proxy/src/credentials.rs) |
 | 路径校验、原子写盘、双链级联与恢复 | [core/path.rs](crates/core/src/path.rs)、[work_fs.rs](crates/storage/src/work_fs.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[fs_ops.rs](crates/storage/src/fs_ops.rs)、[op_log.rs](crates/storage/src/op_log.rs) |
 | Preference 作品综述、Tutorial 指南树与 `/指令` 装配 | [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)、[PreferenceSidebar.tsx](src/features/preference/PreferenceSidebar.tsx)、[SkillTreeSidebar.tsx](src/features/skills/SkillTreeSidebar.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills/store.ts](src/features/skills/store.ts)、[core/skill.rs](crates/core/src/skill.rs)、[storage/skills.rs](crates/storage/src/skills.rs)、[commands/skills.rs](src-tauri/src/commands/skills.rs) |
