@@ -1,3 +1,4 @@
+import { workFileDrag } from "./file-drag";
 import { useMemo, useState, type ReactNode } from "react";
 import {
   Archive,
@@ -81,6 +82,7 @@ function HomeFileTreeSection({
                 title={path}
                 aria-label={path}
                 aria-expanded={isDir ? open : undefined}
+                {...(!isDir && workFileDrag(path))}
                 onClick={() => {
                   if (isDir) setExpanded((current) => ({ ...current, [key]: !open }));
                   else void onOpen(path);

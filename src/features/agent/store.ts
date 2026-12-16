@@ -62,6 +62,9 @@ interface AgentState {
   summary: AgentSessionSummary | null;
   session: AgentSession | null;
   draft: string;
+  attachments: MessageAttachment[];
+  attachmentError: string;
+  importingAttachments: boolean;
   modelChoice: { providerId: string; model: string } | undefined;
   effortChoice: AgentEffort;
   pendingTitle: string;
@@ -119,6 +122,9 @@ function createAgentSessionStore(
     summary,
     session: null,
     draft: "",
+    attachments: [],
+    attachmentError: "",
+    importingAttachments: false,
     modelChoice: undefined,
     effortChoice: "default" as const,
     pendingTitle: "",
@@ -614,8 +620,10 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
     }
 
     function keepDraft(conversation: AgentConversation) {
-      const { draft } = conversation.store.getState();
-      if (draft.trim() && !get().history.includes(conversation)) promote(conversation);
+      const { draft, attachments, importingAttachments } = conversation.store.getState();
+      if ((draft.trim() || attachments.length || importingAttachments) && !get().history.includes(conversation)) {
+        promote(conversation);
+      }
     }
 
     return {

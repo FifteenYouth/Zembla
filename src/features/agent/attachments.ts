@@ -47,7 +47,9 @@ export async function enrichAttachmentExcerpts(
   workId: string,
   attachments: MessageAttachment[],
 ): Promise<MessageAttachment[]> {
-  let remaining = TOTAL_EXCERPT_CHARS;
+  const reserved = attachments.reduce((sum, item) =>
+    sum + (item.kind === "reference" || item.kind === "selection" ? item.excerpt?.length ?? 0 : 0), 0);
+  let remaining = TOTAL_EXCERPT_CHARS - reserved;
   const enriched: MessageAttachment[] = [];
   for (const attachment of attachments) {
     if (attachment.kind !== "document") {
@@ -88,6 +90,11 @@ export function buildUserModelContent(
   for (const attachment of attachments ?? []) {
     if (attachment.kind === "image") {
       blocks.push(`[图片附件：${attachment.name}]\n作品路径：${attachment.path}`);
+      continue;
+    }
+    if (attachment.kind === "selection" || attachment.kind === "reference") {
+      const label = attachment.kind === "selection" ? "用户选中的文本" : "作品文件摘录";
+      blocks.push(`[${label}：${attachment.name}]\n作品路径：${attachment.path}\n${attachment.excerpt ?? ""}`);
       continue;
     }
     const excerpt = attachment.excerpt?.trim();
@@ -153,7 +160,9 @@ export function attachmentTranscriptText(attachments?: MessageAttachment[]): str
     .map((attachment) =>
       attachment.kind === "image"
         ? `[图片附件：${attachment.name}]`
-        : `[文本附件：${attachment.name}]\n${attachment.excerpt ?? ""}`,
+        : attachment.kind === "selection" || attachment.kind === "reference"
+          ? `[${attachment.kind === "selection" ? "选区" : "引用"}：${attachment.path}]\n${attachment.excerpt ?? ""}`
+          : `[文本附件：${attachment.name}]\n${attachment.excerpt ?? ""}`,
     )
     .join("\n");
 }

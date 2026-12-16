@@ -1,3 +1,4 @@
+import { workFileDrag } from "./file-drag";
 import { Check, Copy, FileText, Folders, LoaderCircle, MessageSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
@@ -89,6 +90,7 @@ export function MaterialLibrary({
                 <button
                   type="button"
                   title={path}
+                  {...(workFileDrag(path))}
                   aria-label={entryFileName(path)}
                   onClick={() => onOpen(path)}
                   className="archive-file group relative block h-40 w-full rounded-md text-left"
@@ -121,6 +123,7 @@ export function MaterialLibrary({
                 <button
                   type="button"
                   title={item.path}
+                  {...(workFileDrag(item.path))}
                   aria-label={item.file_name}
                   onClick={() => setPreviewTarget(item)}
                   className="archive-file group relative block h-40 w-full rounded-md text-left"

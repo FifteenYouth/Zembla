@@ -1,10 +1,14 @@
+import { useState } from "react";
+import { AtSign, Copy } from "lucide-react";
+import { FileAreaContextMenu } from "../workspace/file-area-context-menu";
+import { mentionSelectionEvent } from "../agent/composer-attachments";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { EditEditor } from "./EditEditor";
 import { PropertiesBar } from "./PropertiesBar";
 import { SourceEditor } from "./SourceEditor";
-import { isMarkdownPath, useEditorStore } from "./store";
+import { getEditorContextSnapshot, isMarkdownPath, useEditorStore } from "./store";
 
 const t = zhCN.editor;
 
@@ -19,6 +23,12 @@ export function EditorPane({
   workId?: string | null;
   area?: WorkspaceArea;
 }) {
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    trigger: HTMLElement;
+    snapshot: ReturnType<typeof getEditorContextSnapshot>;
+  }>();
   const activePath = useEditorStore((s) => s.activePath);
   const initialContent = useEditorStore((s) => s.initialContent);
   const transitionSnapshot = useEditorStore((s) => s.transitionSnapshot);
@@ -51,7 +61,46 @@ export function EditorPane({
   const effectiveMode = canUseEditMode ? editorMode : "source";
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-bg">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col bg-bg"
+      onContextMenuCapture={(event) => {
+        if (event.shiftKey || workReadOnly) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const trigger = target.closest<HTMLElement>(".ProseMirror, .cm-content");
+        if (!trigger) return;
+        const snapshot = getEditorContextSnapshot();
+        if (!snapshot.selection_text?.trim() || !snapshot.active_path) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu({ x: event.clientX, y: event.clientY, trigger, snapshot });
+      }}
+    >
+      {menu && menu.snapshot.active_path === activePath && (
+        <FileAreaContextMenu
+          {...menu}
+          label={zhCN.agent.selectionMenu}
+          onClose={() => setMenu(undefined)}
+          actions={[
+            {
+              label: zhCN.agent.mentionSelection,
+              Icon: AtSign,
+              run: () => window.dispatchEvent(new CustomEvent(mentionSelectionEvent, {
+                detail: { area, snapshot: menu.snapshot },
+              })),
+            },
+            {
+              label: zhCN.agent.copySelection,
+              Icon: Copy,
+              run: () => {
+                const copy = () => document.execCommand("copy");
+                if (!navigator.clipboard) copy();
+                else void navigator.clipboard.writeText(menu.snapshot.selection_text ?? "").catch(copy);
+              },
+            },
+          ]}
+        />
+      )}
       {isLegacyEncoding && (
         <div
           role="status"

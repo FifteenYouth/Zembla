@@ -950,7 +950,7 @@ export function App({
                   if (inHome) setHomePanel(panel);
                   else if (canOpenAgent) {
                     setAgentView((current) =>
-                      current?.area === agentArea ? { ...current, panel } : current,
+                      current?.area === agentArea ? { ...current, panel } : { area: agentArea, panel },
                     );
                   }
                 }}

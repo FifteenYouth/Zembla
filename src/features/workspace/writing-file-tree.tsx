@@ -1,3 +1,4 @@
+import { workFileDrag } from "./file-drag";
 import {
   useId,
   useRef,
@@ -316,6 +317,7 @@ export function WritingFileTree({
                   title={path}
                   aria-label={path}
                   aria-expanded={isDir ? open : undefined}
+                  {...(!isDir && workFileDrag(path))}
                   aria-current={selected ? "true" : undefined}
                   aria-keyshortcuts={readOnly ? undefined : "Shift+F10"}
                   onKeyDown={(event) => openKeyboardMenu(event, target)}

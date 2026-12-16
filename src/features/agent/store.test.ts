@@ -8,6 +8,7 @@ import type {
 } from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { addReference } from "./composer-attachments";
 import { compactConversation } from "./compaction";
 import { runHarness } from "./harness";
 import { createAgentWorkspace } from "./store";
@@ -146,6 +147,33 @@ beforeEach(() => {
     },
   );
   ipc.agentDiscardChange.mockResolvedValue(undefined);
+});
+
+it("仅有引用的草稿可找回，选区与文件引用共享数量和摘录预算", () => {
+  const directory = createAgentWorkspace("work").area("manuscript");
+  const conversation = directory.getState().active;
+  const { store } = conversation;
+  const selection: MessageAttachment = {
+    path: firstPath, name: "@原稿", extension: "md", kind: "selection",
+    hash: "", size_bytes: 0, excerpt: "甲".repeat(4100),
+  };
+  addReference(store, { ...selection });
+  const state = store.getState();
+  expect(state.attachments[0]?.excerpt).toHaveLength(4000);
+  expect(state.attachmentError).toContain("4000");
+  directory.getState().start();
+  expect(directory.getState().history).toContain(conversation);
+  expect(directory.getState().active.store.getState().attachments).toEqual([]);
+  for (const text of ["乙", "丙", "丁"]) {
+    addReference(store, { ...selection, excerpt: text.repeat(4000) });
+  }
+  expect(store.getState().attachments).toHaveLength(3);
+  expect(store.getState().attachmentError).toContain("12000");
+  for (let index = 0; index < 6; index++) {
+    addReference(store, { ...selection, name: String(index), kind: "reference", excerpt: "" });
+  }
+  expect(store.getState().attachments).toHaveLength(8);
+  expect(store.getState().attachmentError).toContain("8");
 });
 
 it("新会话落库期间仍能并发启动同区和跨区的会话，刷新历史时保留唯一运行实例", async () => {

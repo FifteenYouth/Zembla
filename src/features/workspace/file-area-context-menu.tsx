@@ -13,6 +13,7 @@ export function FileAreaContextMenu({
   x,
   y,
   trigger,
+  above = false,
   label,
   actions,
   onClose,
@@ -20,6 +21,7 @@ export function FileAreaContextMenu({
   x: number;
   y: number;
   trigger: HTMLElement;
+  above?: boolean;
   label: string;
   actions: readonly MenuAction[];
   onClose: () => void;
@@ -31,11 +33,12 @@ export function FileAreaContextMenu({
     if (!menu) return;
     const { width, height } = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+    const top = above ? y - height - 6 : y;
+    menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
     menu
       .querySelector<HTMLButtonElement>('button[role="menuitem"]')
       ?.focus({ preventScroll: true });
-  }, [trigger, x, y]);
+  }, [above, trigger, x, y]);
 
   useEffect(() => {
     function dismissOutside(event: PointerEvent) {

@@ -71,6 +71,7 @@ const mocks = vi.hoisted(() => ({
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
   attachmentImport: vi.fn(),
+  attachmentPaste: vi.fn(),
   attachmentImageData: vi.fn(),
   skillTreeGet: vi.fn(),
   skillSaveRoot: vi.fn(),
@@ -169,6 +170,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentListMaterials: mocks.agentListMaterials,
   agentExtractMaterial: mocks.agentExtractMaterial,
   attachmentImport: mocks.attachmentImport,
+  attachmentPaste: mocks.attachmentPaste,
   attachmentImageData: mocks.attachmentImageData,
   skillTreeGet: mocks.skillTreeGet,
   skillSaveRoot: mocks.skillSaveRoot,
@@ -200,6 +202,7 @@ import {
 import {
   registerEditorContentGetter,
   registerEditorLineRevealer,
+  registerEditorSelectionGetter,
   useEditorStore,
 } from "../features/editor/store";
 import { useForgeStore } from "../features/forge/store";
@@ -499,6 +502,7 @@ afterEach(async () => {
   await actAndFlush(() => root.unmount());
   registerEditorContentGetter(null);
   registerEditorLineRevealer(null);
+  registerEditorSelectionGetter(null);
   useEditorStore.getState().clearEditor();
   container.remove();
 });
@@ -508,6 +512,13 @@ async function actAndFlush(action: () => void) {
     action();
     await Promise.resolve();
   });
+}
+
+async function openAttachmentPicker() {
+  await click("添加附件或引用");
+  const item = document.querySelector<HTMLButtonElement>('button[role="menuitem"]');
+  expect(item?.textContent).toBe("上传附件");
+  await actAndFlush(() => item?.click());
 }
 
 async function click(label: string) {
@@ -3013,6 +3024,110 @@ describe("一级目录导航", () => {
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
+  it("剪贴板中的 Markdown 和截图按附件导入，普通文字保留原生粘贴", async () => {
+    mockAgentConversation();
+    await click("Quill");
+    await click("新对话");
+    const input = container.querySelector("#writing-assistant textarea");
+    if (!input) throw new Error("找不到输入框");
+    function paste(files: File[]) {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files } });
+      input?.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+    const screenshot = new File(["png"], "image.png", { type: "image/png" });
+    expect(paste([])).toBe(false);
+    await actAndFlush(() => expect(paste([screenshot])).toBe(true));
+    expect(mocks.attachmentPaste).not.toHaveBeenCalled();
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...deepSeek,
+      settings: { ...deepSeek.settings, advanced: { ...deepSeek.settings.advanced, supports_vision: true } },
+    }]);
+    await actAndFlush(() => window.dispatchEvent(new Event("zembla-agent-settings-changed")));
+    mocks.attachmentPaste.mockImplementation((_workId: string, name: string) =>
+      Promise.resolve({
+        name, path: "资料/附件/" + name, hash: "a".repeat(64), size_bytes: 3,
+        kind: name.endsWith(".png") ? "image" : "document",
+        extension: name.split(".").at(-1),
+      }),
+    );
+    await act(async () => {
+      expect(paste([new File(["# A"], "摘录.md"), screenshot])).toBe(true);
+      await vi.waitFor(() => expect(mocks.attachmentPaste).toHaveBeenCalledTimes(2));
+    });
+    expect(mocks.attachmentPaste).toHaveBeenCalledWith("1", "摘录.md", "IyBB");
+    expect(mocks.attachmentPaste).toHaveBeenCalledWith("1", "image.png", "cG5n");
+    const tray = container.querySelector('#writing-assistant form ul[aria-label="附件"]');
+    expect(tray?.textContent).toContain("摘录.md");
+    expect(tray?.querySelector('img[alt="image.png"]')?.getAttribute("src")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+    expect(tray?.textContent).not.toContain("image.png");
+    const remove = tray?.querySelector<HTMLButtonElement>('button[aria-label="移除附件 image.png"]');
+    await actAndFlush(() => remove?.click());
+    expect(tray?.querySelector("img")).toBeNull();
+    expect(tray?.textContent).toContain("摘录.md");
+  });
+
+  it("拖入正文后引用作品相对路径和摘录，保留草稿且不复制文件", async () => {
+    mockAgentConversation();
+    mocks.agentReadFile.mockResolvedValueOnce({ text: "雨夜访客", hash: "x", read_only: false });
+    mocks.agentComplete.mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "收到" }));
+    await click("After");
+    await click("正文/第一卷");
+    await click("Quill");
+    await click("新对话");
+    const file = container.querySelector('button[aria-label="' + firstDraft + '"]');
+    const input = container.querySelector("#writing-assistant textarea");
+    if (!file || !input) throw new Error("找不到拖放目标");
+    expect(file.getAttribute("draggable")).toBe("true");
+    const values = new Map<string, string>();
+    const transfer = {
+      setData: (type: string, data: string) => values.set(type, data),
+      getData: (type: string) => values.get(type),
+      get types() { return Array.from(values.keys()); },
+      files: [],
+    };
+    await actAndFlush(() => {
+      for (const type of ["dragstart", "dragover", "drop"]) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: transfer });
+        (type === "dragstart" ? file : input).dispatchEvent(event);
+      }
+    });
+    expect(container.querySelector("#writing-assistant form")?.textContent).toContain("@雨夜.md");
+    expect(mocks.attachmentImport).not.toHaveBeenCalled();
+    await sendAgentMessage("看看这篇");
+    const payload = String(mocks.agentComplete.mock.calls[0]?.[0]);
+    expect(payload).toContain(firstDraft);
+    expect(payload).toContain("雨夜访客");
+    expect(mocks.agentExtractMaterial).not.toHaveBeenCalled();
+  });
+
+  it("编辑器右键引用选中文本，打开会话后仍发送原始选区", async () => {
+    mockAgentConversation();
+    mocks.agentComplete.mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "收到" }));
+    await click("After");
+    await click("正文/第一卷");
+    await click(firstDraft);
+    const target = container.querySelector("main .ProseMirror p");
+    if (!target) throw new Error("找不到文稿编辑器");
+    registerEditorSelectionGetter(() => ({
+      selection_text: "原来的正文", selection_start_line: 2, selection_end_line: 2, surrounding_context: null,
+    }));
+    await actAndFlush(() => target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    registerEditorSelectionGetter(null);
+    const quote = document.querySelector<HTMLButtonElement>('button[role="menuitem"]');
+    expect(quote?.textContent).toContain("@ 引用选中文本");
+    await actAndFlush(() => quote?.click());
+    expect(container.querySelector("#writing-assistant form")?.textContent).toContain("@雨夜.md L2");
+    await sendAgentMessage("帮我修改");
+    expect(String(mocks.agentComplete.mock.calls[0]?.[0])).toContain("用户选中的文本");
+    expect(String(mocks.agentComplete.mock.calls[0]?.[0])).toContain("原来的正文");
+    expect(mocks.agentReadFile).not.toHaveBeenCalled();
+  });
+
   it("输入框上传文档附件后发送摘录并展示附件胶囊", async () => {
     mockAgentConversation();
     mocks.select.mockResolvedValueOnce(["C:\\tmp\\资料.pdf"]);
@@ -3045,7 +3160,7 @@ describe("一级目录导航", () => {
     );
     await click("Quill");
     await click("新对话");
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(mocks.select).toHaveBeenCalledWith(
       expect.objectContaining({ multiple: true }),
     );
@@ -3083,7 +3198,7 @@ describe("一级目录导航", () => {
     await click("Quill");
     await click("新对话");
     mocks.select.mockResolvedValueOnce(["C:\\tmp\\人物.png"]);
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(mocks.attachmentImport).not.toHaveBeenCalled();
     expect(container.textContent).toContain("支持图片输入");
 
@@ -3117,8 +3232,9 @@ describe("一级目录导航", () => {
     mocks.agentComplete.mockResolvedValueOnce(
       JSON.stringify({ role: "assistant", content: "看到了。" }),
     );
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(mocks.attachmentImport).toHaveBeenCalledWith("1", ["C:\\tmp\\人物.png"]);
+    expect(container.querySelector('#writing-assistant form img[alt="人物.png"]')).not.toBeNull();
     await sendAgentMessage("看看这张图");
     await actAndFlush(() => {});
     expect(mocks.attachmentImageData).toHaveBeenCalledWith("1", "资料/附件/人物.png");
@@ -3134,9 +3250,11 @@ describe("一级目录导航", () => {
       type: "image_url",
       image_url: { url: "data:image/png;base64,AAAA" },
     });
-    expect(
-      container.querySelector("#writing-assistant article ul[aria-label='附件']")?.textContent,
-    ).toContain("人物.png");
+    const sent = container.querySelector("#writing-assistant article ul[aria-label='附件']");
+    expect(sent?.querySelector('img[alt="人物.png"]')?.getAttribute("src")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+    expect(sent?.textContent).not.toContain("人物.png");
   });
 
   it("加载历史会话时显示消息附件胶囊", async () => {
@@ -3152,6 +3270,14 @@ describe("一级目录导航", () => {
           role: "user",
           content: "旧附件消息",
           attachments: [
+            {
+              path: "资料/附件/旧截图.png",
+              name: "旧截图.png",
+              kind: "image",
+              extension: "png",
+              size_bytes: 1024,
+              hash: "e".repeat(64),
+            },
             {
               path: "资料/附件/旧稿.pdf",
               name: "旧稿.pdf",
@@ -3179,6 +3305,11 @@ describe("一级目录导航", () => {
     expect(
       assistant?.querySelector('article ul[aria-label="附件"]')?.textContent,
     ).toContain("旧稿.pdf");
+    const image = assistant?.querySelector('article img[alt="旧截图.png"]');
+    expect(image?.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    await actAndFlush(() => image?.dispatchEvent(new Event("error")));
+    expect(assistant?.textContent).toContain("图片预览不可用");
+    expect(assistant?.textContent).toContain("旧稿.pdf");
   });
 
   it("附件托盘支持取消、拒绝提示、超限与移除", async () => {
@@ -3186,10 +3317,10 @@ describe("一级目录导航", () => {
     await click("Quill");
     await click("新对话");
     const form = () => container.querySelector("#writing-assistant form");
-    expect(form()?.querySelector('button[aria-label="上传附件"]')).not.toBeNull();
+    expect(form()?.querySelector('button[aria-label="添加附件或引用"]')).not.toBeNull();
 
     mocks.select.mockResolvedValueOnce(null);
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(mocks.attachmentImport).not.toHaveBeenCalled();
 
     mocks.select.mockResolvedValueOnce(["C:\\tmp\\坏.txt"]);
@@ -3197,7 +3328,7 @@ describe("一级目录导航", () => {
       imported: [],
       rejected: [{ name: "坏.txt", message: "不支持的文件类型" }],
     });
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(container.textContent).toContain("不支持的文件类型");
     expect(form()?.querySelector('ul[aria-label="附件"]')).toBeNull();
 
@@ -3216,7 +3347,7 @@ describe("一级目录导航", () => {
         rejected: [],
       }),
     );
-    await click("上传附件");
+    await openAttachmentPicker();
     expect(mocks.attachmentImport).toHaveBeenLastCalledWith("1", paths.slice(0, 8));
     expect(container.textContent).toContain("单条消息最多添加 8 个附件");
     const tray = () => form()?.querySelector('ul[aria-label="附件"]');
@@ -3241,7 +3372,7 @@ describe("一级目录导航", () => {
       }),
     );
     mocks.select.mockResolvedValueOnce(["C:\\tmp\\资料.pdf"]);
-    await click("上传附件");
+    await openAttachmentPicker();
     const input = container.querySelector<HTMLTextAreaElement>(
       "#writing-assistant textarea",
     );

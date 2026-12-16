@@ -1,3 +1,4 @@
+import { workFileDrag } from "./file-drag";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Ellipsis, Plus, Trash2 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
@@ -158,6 +159,7 @@ export function EntryLibrary({
                     type="button"
                     onClick={() => onOpen(card.path)}
                     title={card.path}
+                    {...(workFileDrag(card.path))}
                     className="entry-paper relative flex h-full min-h-36 w-full flex-col overflow-hidden rounded-md border border-line bg-panel/45 px-4 pt-3 pb-4 text-left transition-colors hover:border-accent/50 hover:bg-panel"
                   >
                     <span

@@ -1,3 +1,4 @@
+import { workFileDrag } from "../workspace/file-drag";
 import {
   ArrowUpRight,
   BookOpen,
@@ -123,6 +124,7 @@ export function SkillTreeSidebar({
             aria-label={node.name}
             aria-current={isSelected ? "page" : undefined}
             onClick={() => select(node.id)}
+            {...(node.on_disk && workFileDrag(node.file_path))}
             className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[12.5px]"
           >
             <span
@@ -210,6 +212,7 @@ export function SkillTreeSidebar({
             aria-label={meta.title}
             aria-current={isSelected ? "page" : undefined}
             onClick={() => select(branchNode.id)}
+            {...(branchNode.on_disk && workFileDrag(branchNode.file_path))}
             className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
           >
             <span className={isSelected ? "text-accent" : "text-ink-soft"}>
