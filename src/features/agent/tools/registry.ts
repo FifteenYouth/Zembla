@@ -19,7 +19,8 @@ const frontmatterValueSchema = z.union([
   z.array(z.string().min(1).max(1024)).max(50),
 ]);
 
-const writableAreas = ["manuscript", "outline", "entry", "material", "guide"] as const;
+const markdownWritableAreas = ["manuscript", "outline", "entry", "material", "guide"] as const;
+const writableAreas = ["manuscript", "outline", "entry", "material", "guide", "board"] as const;
 const guideDelegateAreas = [
   "preference",
   "manuscript",
@@ -328,7 +329,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "read_only",
     areas: nonPreferenceAreas,
     description:
-      "Read a Markdown document by full work-relative path. Supports optional 1-based start_line and end_line for large files (up to 2 MiB). Always returns full-file base_hash and frontmatter entry_refs.",
+      "Read a Markdown document (or a Forge workbench file under 工作台/, such as .forge.json, forge.json, data.json, view.html, or .board.json) by full work-relative path. Supports optional 1-based start_line and end_line for large files (up to 2 MiB). Always returns full-file base_hash and frontmatter entry_refs.",
   },
   search_text: {
     name: "search_text",
@@ -417,7 +418,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   propose_frontmatter_edit: {
     name: "propose_frontmatter_edit",
     risk: "workspace_write",
-    areas: writableAreas,
+    areas: markdownWritableAreas,
     description:
       "Safely set or remove YAML frontmatter fields (title, status, aliases, characters, places, pov, etc.) on an editable Markdown file in the active area without touching the body text.",
   },
@@ -426,7 +427,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "workspace_write",
     areas: writableAreas,
     description:
-      "Propose a new Markdown file inside the active area's folder (manuscript, outline, entry, material, or guide). Give a filename ending in .md and initial content; omit directory for the area root.",
+      "Propose a new file inside the active area's folder: Markdown (.md) for manuscript/outline/entry/material/guide, or Forge workbench files (.forge.json, forge.json, data.json, view.html, .board.json) inside 工作台/. Give the filename and initial content; omit directory for the area root.",
   },
   propose_rename_or_move: {
     name: "propose_rename_or_move",

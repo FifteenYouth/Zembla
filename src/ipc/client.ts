@@ -1235,3 +1235,79 @@ export const updateAgentMemory = async (
       ),
     ),
   );
+
+export const forgeViewKindSchema = z.enum(["file", "bundle"]);
+export type ForgeViewKind = z.infer<typeof forgeViewKindSchema>;
+
+export const forgeTemplateKindSchema = z.enum(["graph", "timeline", "matrix", "sandbox_html"]);
+export type ForgeTemplateKind = z.infer<typeof forgeTemplateKindSchema>;
+
+export const forgeViewSummarySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  renderer: z.string(),
+  kind: forgeViewKindSchema,
+  manifest_path: z.string(),
+  data_path: z.string().nullable(),
+  html_path: z.string().nullable(),
+  valid: z.boolean(),
+  error: z.string().nullable(),
+});
+export type ForgeViewSummary = z.infer<typeof forgeViewSummarySchema>;
+
+export const forgeViewDetailSchema = z.object({
+  summary: forgeViewSummarySchema,
+  manifest_raw: z.string(),
+  manifest_hash: z.string(),
+  data_raw: z.string(),
+  data_hash: z.string(),
+  html_raw: z.string().nullable(),
+  html_hash: z.string().nullable(),
+});
+export type ForgeViewDetail = z.infer<typeof forgeViewDetailSchema>;
+
+export const forgeListViews = async (workId: string) =>
+  z.array(forgeViewSummarySchema).parse(await call(() => commands.forgeListViews(workId)));
+
+export const forgeLoadView = async (workId: string, viewId: string) =>
+  forgeViewDetailSchema.parse(await call(() => commands.forgeLoadView(workId, viewId)));
+
+export const forgeCreateView = async (
+  workId: string,
+  title: string,
+  template: ForgeTemplateKind,
+  description?: string | null,
+) =>
+  forgeViewDetailSchema.parse(
+    await call(() =>
+      commands.forgeCreateView(
+        workId,
+        title,
+        forgeTemplateKindSchema.parse(template),
+        description ?? null,
+      ),
+    ),
+  );
+
+export const forgeSaveData = async (
+  workId: string,
+  viewId: string,
+  dataJson: string,
+  baseHash: string,
+) =>
+  forgeViewDetailSchema.parse(
+    await call(() => commands.forgeSaveData(workId, viewId, dataJson, baseHash)),
+  );
+
+export const forgeSaveSource = async (
+  workId: string,
+  path: string,
+  content: string,
+  baseHash: string,
+) =>
+  z.string().parse(await call(() => commands.forgeSaveSource(workId, path, content, baseHash)));
+
+export const forgeTrashView = async (workId: string, viewId: string) => {
+  await call(() => commands.forgeTrashView(workId, viewId));
+};

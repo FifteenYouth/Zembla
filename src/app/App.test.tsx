@@ -76,6 +76,12 @@ const mocks = vi.hoisted(() => ({
   skillCreateChild: vi.fn(),
   skillDeleteNode: vi.fn(),
   skillInitDefaults: vi.fn(),
+  forgeListViews: vi.fn(),
+  forgeLoadView: vi.fn(),
+  forgeCreateView: vi.fn(),
+  forgeSaveData: vi.fn(),
+  forgeSaveSource: vi.fn(),
+  forgeTrashView: vi.fn(),
   openFile: vi.fn(),
   saveFile: vi.fn(),
   select: vi.fn(),
@@ -166,6 +172,12 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   skillCreateChild: mocks.skillCreateChild,
   skillDeleteNode: mocks.skillDeleteNode,
   skillInitDefaults: mocks.skillInitDefaults,
+  forgeListViews: mocks.forgeListViews,
+  forgeLoadView: mocks.forgeLoadView,
+  forgeCreateView: mocks.forgeCreateView,
+  forgeSaveData: mocks.forgeSaveData,
+  forgeSaveSource: mocks.forgeSaveSource,
+  forgeTrashView: mocks.forgeTrashView,
   openFile: mocks.openFile,
   saveFile: mocks.saveFile,
 }));
@@ -186,6 +198,7 @@ import {
   registerEditorLineRevealer,
   useEditorStore,
 } from "../features/editor/store";
+import { useForgeStore } from "../features/forge/store";
 
 const firstDraft = "正文/第一卷/雨夜.md";
 const secondDraft = "正文/第二卷/雨夜.md";
@@ -400,6 +413,8 @@ beforeEach(async () => {
   mocks.getTheme.mockResolvedValue("apricot");
   await useThemeStore.getState().initialize();
   useEditorStore.getState().clearEditor();
+  useForgeStore.getState().reset();
+  mocks.forgeListViews.mockResolvedValue([]);
   mocks.recentWorks.mockResolvedValue([]);
   mocks.listEntryCards.mockResolvedValue([
     { path: "设定/林晚.md", title: "林晚", summary: "雨城译者" },
@@ -2889,5 +2904,86 @@ describe("一级目录导航", () => {
       if (origCloseDesc) Object.defineProperty(HTMLDialogElement.prototype, "close", origCloseDesc);
       else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
     }
+  });
+
+  it("工作台支持创建结构视图与沙箱 HTML 视图，点击 ref 可跳转至关联文稿，并严格保持沙箱隔离", async () => {
+    const graphDetail: client.ForgeViewDetail = {
+      summary: {
+        id: "工作台/关系图谱.forge.json",
+        title: "关系图谱",
+        description: "人物关联",
+        renderer: "builtin:graph",
+        kind: "file",
+        manifest_path: "工作台/关系图谱.forge.json",
+        data_path: "工作台/关系图谱.forge.json",
+        html_path: null,
+        valid: true,
+        error: null,
+      },
+      manifest_raw: "{}",
+      manifest_hash: "a".repeat(64),
+      data_raw: JSON.stringify({
+        nodes: [
+          {
+            id: "n1",
+            label: "雨夜开篇",
+            group: "主线",
+            ref: firstDraft,
+            note: "开篇场景",
+          },
+        ],
+        edges: [],
+      }),
+      data_hash: "a".repeat(64),
+      html_raw: null,
+      html_hash: null,
+    };
+    const sandboxDetail: client.ForgeViewDetail = {
+      summary: {
+        id: "工作台/物品流转",
+        title: "物品流转",
+        description: "沙箱交互视图",
+        renderer: "sandbox:html",
+        kind: "bundle",
+        manifest_path: "工作台/物品流转/forge.json",
+        data_path: "工作台/物品流转/data.json",
+        html_path: "工作台/物品流转/view.html",
+        valid: true,
+        error: null,
+      },
+      manifest_raw: "{}",
+      manifest_hash: "b".repeat(64),
+      data_raw: JSON.stringify({ items: [{ id: "i1", title: "青铜钥匙" }] }),
+      data_hash: "c".repeat(64),
+      html_raw: "<!doctype html><html><body><div>Sandbox</div></body></html>",
+      html_hash: "d".repeat(64),
+    };
+
+    mocks.forgeCreateView.mockResolvedValue(graphDetail);
+    mocks.forgeListViews.mockResolvedValue([graphDetail.summary, sandboxDetail.summary]);
+    mocks.forgeLoadView.mockImplementation((_workId: string, viewId: string) =>
+      Promise.resolve(viewId === sandboxDetail.summary.id ? sandboxDetail : graphDetail),
+    );
+
+    await click("Forge");
+    await actAndFlush(() => {});
+    expect(container.querySelector("main h1")?.textContent).toBe("工作台");
+
+    await click("关系图谱");
+    await actAndFlush(() => {});
+    expect(mocks.forgeCreateView).toHaveBeenCalledWith("1", "关系图谱", "graph", undefined);
+    expect(container.querySelector("main h1")?.textContent).toBe("关系图谱");
+
+    await click("打开关联文稿");
+    await actAndFlush(() => {});
+    expect(mocks.openFile).toHaveBeenCalledWith(firstDraft);
+
+    await click("Forge");
+    await actAndFlush(() => {});
+    await click("物品流转");
+    await actAndFlush(() => {});
+    const iframe = container.querySelector("main iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 });

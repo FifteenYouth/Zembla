@@ -211,7 +211,7 @@ pub fn classify_file(path: &crate::path::WorkPath, groups: &Groups) -> FileKind 
     let rel = path.as_str();
     let file_name = rel.rsplit('/').next().unwrap_or(rel);
     let is_md = ends_with_ascii_ci(file_name, ".md");
-    let is_board = ends_with_ascii_ci(file_name, ".board.json");
+    let is_board = crate::forge::is_workbench_file_name(file_name);
 
     if is_md {
         if is_under_group(rel, &groups.outline) {
@@ -340,6 +340,10 @@ mod tests {
             ("指南/克制的文风/SKILL.md", FileKind::Guide),
             ("工作台/人物关系.board.json", FileKind::Board),
             ("工作台/人物关系.BOARD.JSON", FileKind::Board),
+            ("工作台/物品流转.forge.json", FileKind::Board),
+            ("工作台/时间线/forge.json", FileKind::Board),
+            ("工作台/时间线/data.json", FileKind::Board),
+            ("工作台/时间线/view.html", FileKind::Board),
             ("zembla.json", FileKind::Other),
             ("大纲/示意图.png", FileKind::Other),
             ("大纲扩展/误判.md", FileKind::Other),

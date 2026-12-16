@@ -15,6 +15,7 @@ pub mod db;
 pub mod encoding;
 pub mod error;
 pub mod file_io;
+pub mod forge;
 pub mod fs_ops;
 pub mod index;
 pub mod lock;

@@ -12,6 +12,7 @@
 pub mod agent_profile;
 pub mod entry;
 pub mod error;
+pub mod forge;
 pub mod links;
 pub mod naming;
 pub mod outline;

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkFileEntry, WorkFolderId } from "../../ipc/client";
+import { ForgeSidebar } from "../forge/ForgeSidebar";
 import { PreferenceSidebar } from "../preference/PreferenceSidebar";
 import { SkillTreeSidebar } from "../skills/SkillTreeSidebar";
 import { ActivityRailView } from "../tree/ActivityRail";
@@ -97,6 +98,7 @@ interface FolderNavigationProps {
   onCreate: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
   onCreateFolder: (folder: WorkFolderId, title: string, parent: string | null) => Promise<void>;
   onTrash: (folder: WorkFolderId, path: string, entries: WorkFileEntry[]) => Promise<void>;
+  onAskAtlas?: (prompt: string) => void;
 }
 
 export function FolderNavigation({
@@ -121,6 +123,7 @@ export function FolderNavigation({
   onCreate,
   onCreateFolder,
   onTrash,
+  onAskAtlas,
 }: FolderNavigationProps) {
   const [collapsed, setCollapsed] = useState<Partial<Record<WorkFolderId, boolean>>>({});
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
@@ -196,6 +199,12 @@ export function FolderNavigation({
                 workId={workId}
                 readOnly={readOnly}
                 onJumpToPreference={onJumpToPreference}
+              />
+            ) : selected === "board" ? (
+              <ForgeSidebar
+                workId={workId}
+                readOnly={readOnly}
+                onAskAtlas={onAskAtlas ?? (() => {})}
               />
             ) : (
               error ? (

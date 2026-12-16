@@ -77,7 +77,8 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     toolTier: "domain",
     displayName: DEFAULT_AGENT_NAMES.board,
     branchName: "工作台",
-    summary: "负责 Forge 工作台关系与线索分析，遵守全书总纲、工作台指南及卷下专项技能。",
+    summary:
+      "负责 Forge 工作台视图构建与线索分析，可跨区读取并仅在 工作台/ 维护 zembla.forge/v1 结构或沙箱 HTML 视图，遵守全书总纲、工作台指南及卷下专项技能。",
     childrenAreas: ["guide"],
   },
   guide: {

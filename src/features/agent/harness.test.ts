@@ -965,6 +965,13 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
       true,
     );
   }
+  const boardToolNames = new Set(toolsForArea("board").map((item) => item.function.name));
+  expect(boardToolNames.has("propose_create_file")).toBe(true);
+  expect(boardToolNames.has("propose_edit")).toBe(true);
+  expect(boardToolNames.has("propose_patch")).toBe(true);
+  expect(boardToolNames.has("propose_create_directory")).toBe(true);
+  expect(boardToolNames.has("propose_frontmatter_edit")).toBe(false);
+  expect(boardToolNames.has("propose_trash_file")).toBe(false);
 
   const onPlan = vi.fn();
   const onNavigate = vi.fn().mockResolvedValue({ opened: true, area: "manuscript" });

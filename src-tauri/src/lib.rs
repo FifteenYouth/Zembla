@@ -302,7 +302,13 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::file::file_create_manuscript,
             commands::file::file_convert_to_utf8,
             commands::file::file_resolve_conflict,
-            commands::file::app_confirm_close
+            commands::file::app_confirm_close,
+            commands::forge::forge_list_views,
+            commands::forge::forge_load_view,
+            commands::forge::forge_create_view,
+            commands::forge::forge_save_data,
+            commands::forge::forge_save_source,
+            commands::forge::forge_trash_view
         ])
         .events(tauri_specta::collect_events![])
 }

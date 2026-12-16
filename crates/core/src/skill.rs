@@ -494,6 +494,10 @@ pub fn default_branch_skill(branch: SkillBranch) -> DefaultSkillTemplate {
                 "",
                 "- 梳理人物关系、剧情线索与结构矛盾时，给出可定位到具体章节或设定卡的依据。",
                 "- 结论以清晰列表或表格呈现，方便作者进一步调整大纲或设定。",
+                "",
+                "## 工作台底层文件规范（zembla.forge/v1）",
+                "- 通用图表：`工作台/<视图名>.forge.json`，含 `schema: \"zembla.forge/v1\"`、`title`、`renderer`（`builtin:graph` / `builtin:timeline` / `builtin:matrix`）与结构化 `data`；节点可带 `ref`（如 `设定/人物/林晚.md` 或 `正文/01-抵达.md#L12`）实现点击直达。",
+                "- 自定义 HTML 沙箱视图：`工作台/<视图名>/` 目录包，拆分为 `forge.json`（`renderer: \"sandbox:html\"`、`data_file: \"data.json\"`、`html_file: \"view.html\"`）、纯数据 `data.json` 与自包含界面 `view.html`；`view.html` 通过 `window.ZemblaForge`（`onInit`、`onData`、`navigate`、`proposeDataUpdate`、`askAtlas`）和 `--zembla-*` CSS 变量与微火主题和编辑器联动。",
             ]
             .join("\n"),
         },

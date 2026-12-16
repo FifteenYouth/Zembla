@@ -136,6 +136,12 @@ export const commands = {
 	fileResolveConflict: (path: string, content: string, resolution: ConflictResolutionChoice, options?: InvokeOptions) => __TAURI_INVOKE<FileConflictResolveResult_Serialize>("file_resolve_conflict", { path, content, resolution }, options),
 	/**  前端完成关闭前保存（或用户确认放弃保存）后放行关闭主窗口。 */
 	appConfirmClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_confirm_close", undefined, options),
+	forgeListViews: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewSummaryDto_Serialize[]>("forge_list_views", { workId }, options),
+	forgeLoadView: (workId: string, viewId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_load_view", { workId, viewId }, options),
+	forgeCreateView: (workId: string, title: string, template: ForgeTemplateKindDto, description: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_create_view", { workId, title, template, description }, options),
+	forgeSaveData: (workId: string, viewId: string, dataJson: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_save_data", { workId, viewId, dataJson, baseHash }, options),
+	forgeSaveSource: (workId: string, path: string, content: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("forge_save_source", { workId, path, content, baseHash }, options),
+	forgeTrashView: (workId: string, viewId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forge_trash_view", { workId, viewId }, options),
 };
 
 /* Types */
@@ -1091,6 +1097,60 @@ export type FileSaveResult = {
 	bytes_written: boolean,
 	snapshot_created: boolean,
 	saved_at: string,
+};
+
+export type ForgeTemplateKindDto = "graph" | "timeline" | "matrix" | "sandbox_html";
+
+export type ForgeViewDetailDto = ForgeViewDetailDto_Serialize | ForgeViewDetailDto_Deserialize;
+
+export type ForgeViewDetailDto_Deserialize = {
+	summary: ForgeViewSummaryDto_Deserialize,
+	manifest_raw: string,
+	manifest_hash: string,
+	data_raw: string,
+	data_hash: string,
+	html_raw?: string | null,
+	html_hash?: string | null,
+};
+
+export type ForgeViewDetailDto_Serialize = {
+	summary: ForgeViewSummaryDto_Serialize,
+	manifest_raw: string,
+	manifest_hash: string,
+	data_raw: string,
+	data_hash: string,
+	html_raw: string | null,
+	html_hash: string | null,
+};
+
+export type ForgeViewKindDto = "file" | "bundle";
+
+export type ForgeViewSummaryDto = ForgeViewSummaryDto_Serialize | ForgeViewSummaryDto_Deserialize;
+
+export type ForgeViewSummaryDto_Deserialize = {
+	id: string,
+	title: string,
+	description: string,
+	renderer: string,
+	kind: ForgeViewKindDto,
+	manifest_path: string,
+	data_path?: string | null,
+	html_path?: string | null,
+	valid: boolean,
+	error?: string | null,
+};
+
+export type ForgeViewSummaryDto_Serialize = {
+	id: string,
+	title: string,
+	description: string,
+	renderer: string,
+	kind: ForgeViewKindDto,
+	manifest_path: string,
+	data_path: string | null,
+	html_path: string | null,
+	valid: boolean,
+	error: string | null,
 };
 
 export type ImpactPreviewInfo = {

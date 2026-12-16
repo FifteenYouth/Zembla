@@ -36,6 +36,8 @@ import type { AgentPermission, NavigateResult } from "../features/agent/harness"
 import { findSkillNodeById } from "../features/agent/skills-context";
 import type { WorkInfo } from "../ipc/bindings";
 import { WorkPreferenceView } from "../features/preference/WorkPreferenceView";
+import { ForgeWorkspaceView } from "../features/forge/ForgeWorkspaceView";
+import { useForgeStore } from "../features/forge/store";
 import { SkillEditorPane } from "../features/skills/SkillEditorPane";
 import {
   GUIDE_COLLECTION_VIEW_ID,
@@ -137,6 +139,13 @@ export function App({
   useEffect(() => {
     void useAgentNames.getState().loadWork(work?.id ?? null);
   }, [work?.id]);
+  useEffect(() => {
+    if (work?.id) {
+      void useForgeStore.getState().loadViews(work.id);
+    } else {
+      useForgeStore.getState().reset();
+    }
+  }, [work?.id]);
   useReadingPosition(work?.id, work?.path, selectFolder, setDraftNotice);
   const inHome = selectedFolder === "home";
   const canOpenAgent = !inHome && selectedFolder !== "preference";
@@ -226,6 +235,9 @@ export function App({
           const parsed = fsChangedPayloadSchema.safeParse(event.payload);
           if (!parsed.success) return;
           void handleExternalFileChanged(parsed.data.path, parsed.data.kind);
+          if (parsed.data.path.toLowerCase().startsWith(`${tf.folders.board.toLowerCase()}/`)) {
+            void useForgeStore.getState().refreshIfLoaded(work.id);
+          }
           setFolderRevision((revision) => revision + 1);
         }),
         listen("fs:renamed", (event) => {
@@ -340,6 +352,7 @@ export function App({
         return;
       }
       clearEditor();
+      useForgeStore.getState().reset();
       resetFolder();
       setEntryDirectory(null);
       setMaterialShelf(null);
@@ -489,6 +502,15 @@ export function App({
     );
   }
 
+  function askForgeAtlas(prompt: string) {
+    setAgentView({ area: "board", panel: "chat" });
+    window.dispatchEvent(
+      new CustomEvent(agentPrefillEvent, {
+        detail: { area: "board", text: prompt },
+      }),
+    );
+  }
+
   async function onCreateDraft(folder: WorkFolderId, title: string, parent: string | null) {
     if (!canEditFiles || folder !== selectedFolder || !beginFileAction()) {
       throw new Error(tf.createFailed);
@@ -589,6 +611,16 @@ export function App({
           await loadSkillTree(work.id, { silent: true });
           window.dispatchEvent(new CustomEvent(skillsChangedEvent));
         }
+        const boardDir =
+          folderState.folders?.find((folder) => folder.id === "board")?.directory ?? tf.folders.board;
+        const boardPrefix = `${boardDir.toLowerCase()}/`;
+        if (
+          area === "board" ||
+          proposal.path.toLowerCase().startsWith(boardPrefix) ||
+          path.toLowerCase().startsWith(boardPrefix)
+        ) {
+          await useForgeStore.getState().refreshIfLoaded(work.id);
+        }
         const latest = useEditorStore.getState();
         if (current && affectsCurrent && latest.activePath === current) {
           if (proposal.kind === "trash") {
@@ -666,6 +698,7 @@ export function App({
             onCreate={onCreateDraft}
             onCreateFolder={onCreateFolder}
             onTrash={onTrash}
+            onAskAtlas={askForgeAtlas}
           />
           <main className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)] bg-bg">
             <div
@@ -874,16 +907,14 @@ export function App({
                   readOnly={work.read_only || closing}
                   onOpenPreference={() => void jumpToPreference()}
                 />
-              ) : selectedFolder === "home" ? null : !canEditFiles ? (
-                <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
-                  <div className="w-full max-w-[68ch]">
-                    <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
-                      {tf.areas[selectedFolder].cn}
-                    </h1>
-                    <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
-                  </div>
-                </div>
-              ) : selectedPath ? (
+              ) : selectedFolder === "board" ? (
+                <ForgeWorkspaceView
+                  workId={work.id}
+                  readOnly={work.read_only || closing}
+                  onNavigate={(targetPath, line) => void navigateToTarget(targetPath, line)}
+                  onAskAtlas={askForgeAtlas}
+                />
+              ) : selectedFolder === "home" ? null : canEditFiles && selectedPath ? (
                 <div
                   inert={closing || applyingAgentChange}
                   className="flex min-h-0 flex-1 flex-col"

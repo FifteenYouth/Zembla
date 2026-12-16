@@ -96,10 +96,18 @@ pub fn entry_references(
 }
 
 pub(crate) fn readable(path: &WorkPath, manifest: &Manifest) -> bool {
-    path.to_relative_path_buf()
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        && classify_file(path, &manifest.groups) != FileKind::Other
+    match classify_file(path, &manifest.groups) {
+        FileKind::Board => path
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(zembla_core::forge::is_workbench_file_name),
+        FileKind::Other => false,
+        _ => path
+            .to_relative_path_buf()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md")),
+    }
 }
 
 pub fn list_markdown(
@@ -618,7 +626,8 @@ pub fn writable_kinds_for_area(area: conversations::Area) -> &'static [FileKind]
         conversations::Area::Entry => &[FileKind::Entry, FileKind::Material],
         conversations::Area::Material => &[FileKind::Material, FileKind::Entry],
         conversations::Area::Guide => &[FileKind::Guide],
-        conversations::Area::Board | conversations::Area::Preference => &[],
+        conversations::Area::Board => &[FileKind::Board],
+        conversations::Area::Preference => &[],
     }
 }
 
@@ -629,6 +638,7 @@ pub fn area_directory(groups: &Groups, kind: FileKind) -> Result<WorkPath> {
         FileKind::Entry => &groups.entries,
         FileKind::Material => &groups.materials,
         FileKind::Guide => &groups.guides,
+        FileKind::Board => &groups.workbench,
         _ => return Err(Error::InvalidPath("当前区域不支持写入内容文件。".into())),
     };
     Ok(WorkPath::new(normalize_dir(raw))?)
@@ -689,11 +699,26 @@ pub fn require_area_document(
     }
     let actual = classify_file(path, &manifest.groups);
     if !allowed.contains(&actual) {
-        return Err(Error::InvalidPath(
-            "当前区域只能变更所属分区内的 Markdown 文件。".into(),
-        ));
+        let message = if area == conversations::Area::Board {
+            "工作台区域只能创建或修改 .forge.json、forge.json、data.json、view.html 或 .board.json 文件。"
+        } else {
+            "当前区域只能变更所属分区内的 Markdown 文件。"
+        };
+        return Err(Error::InvalidPath(message.into()));
     }
     validate_area_target(&manifest.groups, actual, path)?;
+    if actual == FileKind::Board
+        && !path
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(zembla_core::forge::is_workbench_file_name)
+    {
+        return Err(Error::InvalidPath(
+            "工作台只允许 .forge.json、forge.json、data.json、view.html 或 .board.json 文件。"
+                .into(),
+        ));
+    }
     Ok(actual)
 }
 
@@ -704,17 +729,21 @@ pub fn area_destination(
     name: &str,
 ) -> Result<WorkPath> {
     if name.contains('/') || name.contains('\\') {
-        return Err(Error::InvalidPath("请输入独立的 Markdown 文件名。".into()));
+        return Err(Error::InvalidPath("请输入独立的文件名。".into()));
     }
     let trimmed = name.trim();
-    if trimmed.len() <= 3
-        || !trimmed.is_char_boundary(trimmed.len() - 3)
-        || !trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md")
-    {
-        return Err(Error::InvalidPath("新文件必须以 .md 结尾。".into()));
+    if area == conversations::Area::Board {
+        zembla_core::forge::validate_workbench_file_name(trimmed)?;
+    } else {
+        if trimmed.len() <= 3
+            || !trimmed.is_char_boundary(trimmed.len() - 3)
+            || !trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md")
+        {
+            return Err(Error::InvalidPath("新文件必须以 .md 结尾。".into()));
+        }
+        let stem = &trimmed[..trimmed.len() - 3];
+        zembla_core::naming::validate_display_name(stem)?;
     }
-    let stem = &trimmed[..trimmed.len() - 3];
-    zembla_core::naming::validate_display_name(stem)?;
     let default_kind = writable_kinds_for_area(area)
         .first()
         .copied()
@@ -772,7 +801,12 @@ pub fn verify_frontmatter_edit(
     set: &[(String, zembla_core::tree::FrontmatterValue)],
     remove: &[String],
 ) -> Result<(Document, String)> {
-    require_area_document(manifest, area, path)?;
+    let kind = require_area_document(manifest, area, path)?;
+    if kind == FileKind::Board {
+        return Err(Error::InvalidPath(
+            "工作台视图文件不支持修改 frontmatter。".into(),
+        ));
+    }
     let current = verify_base(root, manifest, path, hash)?;
     if current.read_only {
         return Err(Error::InvalidPath("当前文稿需要先转换为 UTF-8。".into()));
@@ -832,7 +866,7 @@ pub fn verify_create_in_area(
         .ok_or_else(|| Error::InvalidPath("新文件必须位于当前分区目录中。".into()))?;
     let parent_wp = WorkPath::new(parent)?;
     let home = area_directory(&manifest.groups, kind)?;
-    if kind == FileKind::Guide {
+    if matches!(kind, FileKind::Guide | FileKind::Board) {
         ensure_guide_parent_ready(root, &parent_wp)?;
     } else {
         ensure_parent_ready(root, &home, &parent_wp)?;
@@ -861,7 +895,7 @@ pub fn create_document_in_area(
     ) {
         root.create_dir_all(&home)?;
     }
-    if kind == FileKind::Guide
+    if matches!(kind, FileKind::Guide | FileKind::Board)
         && let Some((parent, _)) = path.as_str().rsplit_once('/')
     {
         let parent_wp = WorkPath::new(parent)?;
@@ -1627,5 +1661,74 @@ mod tests {
         )
         .unwrap();
         assert!(root.exists_exact_case(&note_wp).unwrap());
+    }
+
+    #[test]
+    fn board_area_allows_workbench_files_and_bundles_but_blocks_other_areas() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(temp.path(), "工作台测试", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let manifest = crate::work::read_manifest(&dir).unwrap();
+
+        let view_path = area_destination(
+            &manifest,
+            conversations::Area::Board,
+            None,
+            "物品流转.forge.json",
+        )
+        .unwrap();
+        let json_body = serde_json::json!({
+            "schema": "zembla.forge/v1",
+            "title": "物品流转",
+            "renderer": "builtin:graph",
+            "data": { "nodes": [], "edges": [] }
+        })
+        .to_string();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Board,
+            &view_path,
+            &json_body,
+        )
+        .unwrap();
+        assert!(readable(&view_path, &manifest));
+
+        let bundle_dir = WorkPath::new("工作台/自定义视图").unwrap();
+        create_directory_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Board,
+            &bundle_dir,
+        )
+        .unwrap();
+        let html_path = area_destination(
+            &manifest,
+            conversations::Area::Board,
+            Some(&bundle_dir),
+            "view.html",
+        )
+        .unwrap();
+        create_document_in_area(
+            &root,
+            &db,
+            &manifest,
+            conversations::Area::Board,
+            &html_path,
+            "<!doctype html><html><body>Forge</body></html>",
+        )
+        .unwrap();
+        assert!(readable(&html_path, &manifest));
+
+        let invalid_md = WorkPath::new("工作台/笔记.md").unwrap();
+        assert!(require_area_document(&manifest, conversations::Area::Board, &invalid_md).is_err());
+        assert!(area_destination(&manifest, conversations::Area::Board, None, "笔记.md").is_err());
+        let manuscript_path = WorkPath::new("正文/第01章.md").unwrap();
+        assert!(
+            require_area_document(&manifest, conversations::Area::Board, &manuscript_path).is_err()
+        );
     }
 }
