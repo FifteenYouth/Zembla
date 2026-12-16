@@ -1317,6 +1317,48 @@ it("在接近上下文上限时触发自动压缩并向主循环注入摘要", a
   expect(mainPayload.messages.some((m) => m.content.includes("[早期对话摘要]"))).toBe(true);
 });
 
+it("自动压缩期间停止会话，忽略迟到结果且不再发起主模型请求", async () => {
+  const controller = new AbortController();
+  const onCompacted = vi.fn();
+  const onNotice = vi.fn();
+  let resolveCompression: ((reply: string) => void) | undefined;
+  commands.agentComplete.mockImplementationOnce(
+    () =>
+      new Promise<string>((resolve) => {
+        resolveCompression = resolve;
+      }),
+  );
+  const history = Array.from({ length: 8 }, (_, index) => ({
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content: "雨夜灯影与人物对话细节。".repeat(220),
+  }));
+  const result = runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    contextWindowTokens: 4096,
+    autoCompactThreshold: 55,
+    history,
+    isCurrent: () => true,
+    signal: controller.signal,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+    onCompacted,
+  });
+  await vi.waitFor(() => expect(commands.agentComplete).toHaveBeenCalledTimes(1));
+  controller.abort();
+  await expect(result).resolves.toBeNull();
+  resolveCompression?.(JSON.stringify({ role: "assistant", content: "迟到的摘要" }));
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.stopped);
+  expect(onCompacted).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenCalledTimes(1);
+});
+
 test("runHarness 分发流式思考增量、步骤间思考与最终回复思考", async () => {
   const onReasoning = vi.fn();
   const onStepThinking = vi.fn();

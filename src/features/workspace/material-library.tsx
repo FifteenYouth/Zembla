@@ -56,7 +56,7 @@ export function MaterialLibrary({
 
   const markdownFiles =
     folder?.files.filter(
-      (path) => shelf === null || materialShelfName(path, folder.directory) === shelf,
+      (path) => /\.md$/i.test(path) && (shelf === null || materialShelfName(path, folder.directory) === shelf),
     ) ?? [];
   const markdownSet = new Set(markdownFiles.map((path) => path.toLowerCase()));
   const extraMaterials = nonMarkdownItems.filter(
@@ -176,7 +176,7 @@ export function MaterialLibrary({
   );
 }
 
-function MaterialPreviewDialog({
+export function MaterialPreviewDialog({
   workId,
   item,
   onClose,

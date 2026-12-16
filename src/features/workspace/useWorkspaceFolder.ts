@@ -3,29 +3,36 @@ import { useEditorStore } from "../editor/store";
 import { listWorkFolders, type WorkFolderId } from "../../ipc/client";
 
 export type WorkspaceArea = WorkFolderId | "preference";
+export type WorkspaceView = WorkspaceArea | "home";
 
-export function isWritingFolder(folder: WorkspaceArea): folder is "outline" | "manuscript" {
+export function isWritingFolder(folder: WorkspaceView): folder is "outline" | "manuscript" {
   return folder === "outline" || folder === "manuscript";
 }
 
 export function useWorkspaceFolder() {
   const switchingFile = useRef(false);
-  const [selectedFolder, setSelectedFolder] = useState<WorkspaceArea>("manuscript");
+  const [selectedFolder, setSelectedFolder] = useState<WorkspaceView>("manuscript");
+  const currentFolder = useRef<WorkspaceView>("manuscript");
+  const getSelectedFolder = useCallback(() => currentFolder.current, []);
+  const updateSelectedFolder = useCallback((folder: WorkspaceView) => {
+    currentFolder.current = folder;
+    setSelectedFolder(folder);
+  }, []);
 
   const selectFolder = useCallback(
-    async (folder: WorkspaceArea) => {
-      if (switchingFile.current || folder === selectedFolder) return false;
+    async (folder: WorkspaceView) => {
+      if (switchingFile.current || folder === currentFolder.current) return false;
       switchingFile.current = true;
       try {
         await useEditorStore.getState().openTargetFile(null);
         if (useEditorStore.getState().activePath !== null) return false;
-        setSelectedFolder(folder);
+        updateSelectedFolder(folder);
         return true;
       } finally {
         switchingFile.current = false;
       }
     },
-    [selectedFolder],
+    [updateSelectedFolder],
   );
 
   const followRenamedFile = useCallback(
@@ -42,14 +49,14 @@ export function useWorkspaceFolder() {
         const folder = folders.find((item) => item.files.includes(to))?.id;
         const destination: WorkspaceArea | undefined = folder;
         if (destination && isWritingFolder(destination)) {
-          setSelectedFolder(destination);
+          updateSelectedFolder(destination);
           return;
         }
         switchingFile.current = true;
         try {
           await useEditorStore.getState().openTargetFile(null);
           if (destination && isWorkOpen() && useEditorStore.getState().activePath === null) {
-            setSelectedFolder(destination);
+            updateSelectedFolder(destination);
           }
         } finally {
           switchingFile.current = false;
@@ -58,7 +65,7 @@ export function useWorkspaceFolder() {
         // Keep the live document available if its new folder could not be read.
       }
     },
-    [],
+    [updateSelectedFolder],
   );
 
   return {
@@ -71,8 +78,9 @@ export function useWorkspaceFolder() {
       switchingFile.current = false;
     },
     selectedFolder,
+    getSelectedFolder,
     selectFolder,
     followRenamedFile,
-    resetFolder: () => setSelectedFolder("manuscript"),
+    resetFolder: () => updateSelectedFolder("manuscript"),
   };
 }

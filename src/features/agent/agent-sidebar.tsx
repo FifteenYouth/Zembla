@@ -9,14 +9,16 @@ import {
   HelpCircle,
   ListChecks,
   LoaderCircle,
+  Maximize2,
   MessageSquare,
   Minus,
+  Minimize2,
   Plus,
   ShieldCheck,
   Square,
   X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -24,7 +26,6 @@ import {
   skillTreeGet,
   type AgentApproval,
   type AgentChange,
-  type AgentEffort,
   type AgentMessage,
   type AgentSettingsStatus,
   type WorkFolder,
@@ -34,7 +35,6 @@ import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { ComposerOptions } from "./composer-options";
 import {
   computeContextBreakdown,
-  emptyTelemetry,
   formatCompactTokens,
   sliceAfterLatestCompaction,
 } from "./context";
@@ -42,19 +42,20 @@ import { ContextWindowPopover } from "./context-window-popover";
 import type {
   AgentPermission,
   AgentPlan,
+  ApplyChange,
   NavigateResult,
   ToolName,
-  UserQuestionAnswer,
-  UserQuestionRequest,
 } from "./harness";
 import { MessageMarkdown } from "./message-markdown";
 import { PermissionSelect } from "./permission-select";
+import { collectAreaSkills, parseSlashCommand, type ScopedSkillItem } from "./skills-context";
 import {
-  collectAreaSkills,
-  parseSlashCommand,
-  type ScopedSkillItem,
-} from "./skills-context";
-import { agentSettingsChanged, createAgentStore, providerModels } from "./store";
+  agentSettingsChanged,
+  createAgentWorkspace,
+  providerModels,
+  type AgentConversation,
+  type PendingUserQuestion,
+} from "./store";
 import { StepNote, ThinkingBlock, ToolActivity } from "./tool-process";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
 
@@ -70,6 +71,7 @@ const historyTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
 });
+const emptySkills: ScopedSkillItem[] = [];
 type Panel = "history" | "chat";
 
 export function AgentSidebar({
@@ -86,6 +88,8 @@ export function AgentSidebar({
   onPanelChange,
   onApply,
   onClose,
+  expanded = false,
+  onToggleExpanded,
 }: {
   workId: string;
   area: WorkspaceArea;
@@ -98,16 +102,25 @@ export function AgentSidebar({
   permission: AgentPermission;
   onPermissionChange: (permission: AgentPermission) => void;
   onPanelChange: (panel: Panel) => void;
-  onApply: (proposal: AgentChange, approval: AgentApproval) => Promise<void>;
+  onApply: ApplyChange;
   onClose: () => void;
+  expanded?: boolean;
+  onToggleExpanded?: (() => void) | undefined;
 }) {
   const title = t.titles[area];
-  const [store] = useState(() => createAgentStore(workId, area));
+  const [workspace] = useState(() => createAgentWorkspace(workId));
+  const directory = workspace.area(area);
+  const { active, history, initialized, error: historyError } = useStore(directory);
+  const { store } = active;
   const {
     session,
-    sessions,
-    proposals,
-    plans,
+    summary,
+    draft: message,
+    pendingTitle,
+    modelChoice,
+    effortChoice,
+    proposals: sessionProposals,
+    plan: sessionPlan,
     telemetry,
     progress,
     streaming,
@@ -118,7 +131,7 @@ export function AgentSidebar({
     compacting,
     approvalRequest,
     userQuestion,
-    initialized,
+    running,
     busy,
     error,
   } = useStore(store);
@@ -129,35 +142,44 @@ export function AgentSidebar({
   const references = { lookup, onOpen: onOpenReference };
   const [providers, setProviders] = useState<AgentSettingsStatus[]>([]);
   const [configError, setConfigError] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [modelChoice, setModelChoice] = useState<{ providerId: string; model: string }>();
-  const [effortChoice, setEffortChoice] = useState<AgentEffort>("default");
-  const [slashSkills, setSlashSkills] = useState<ScopedSkillItem[]>([]);
-  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
-  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const [areaSkills, setAreaSkills] = useState<{
+    area: WorkspaceArea;
+    skills: ScopedSkillItem[];
+  }>();
+  const [slashSelection, setSlashSelection] = useState({ key: "", index: 0 });
+  const [slashDismissedFor, setSlashDismissedFor] = useState<{ key: string; message: string }>();
+  const headerButton = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const output = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
-  const sessionId = session?.summary.id ?? "";
-  const sessionProposals = proposals[sessionId] ?? [];
-  const sessionPlan = plans[sessionId];
+  const viewKey = `${area}:${active.key}`;
   const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
-  const message = drafts[sessionId] ?? "";
   const preferences = session?.preferences;
   const messages = [...(session?.messages ?? []), ...progress];
   const visible = panel !== "closed";
+  const currentView = useRef<{
+    active: AgentConversation;
+    panel: typeof panel;
+    onNavigate: typeof onNavigate;
+  } | null>(null);
+  const fillWorkspace = expanded && !onToggleExpanded;
+  const sessionTitle = summary?.title ?? (pendingTitle || (fillWorkspace ? title : t.fresh));
+  const loadingSession = !!summary && !session;
 
-  useEffect(() => store.getState().reset, [store]);
+  useEffect(() => () => workspace.reset(), [workspace]);
+  useLayoutEffect(() => {
+    currentView.current = { active, panel, onNavigate };
+    return () => {
+      currentView.current = null;
+    };
+  }, [active, panel, onNavigate]);
   useEffect(() => {
-    // 有待审批的命令或待回答追问时，重新打开侧栏应直接回到对话界面。
-    if ((approvalRequest || userQuestion) && panel === "history") onPanelChange("chat");
-  }, [approvalRequest, userQuestion, panel, onPanelChange]);
+    if (visible) void directory.getState().refresh();
+  }, [directory, visible]);
   useEffect(() => {
     if (!visible) return;
-    void store.getState().initialize();
     let request = 0;
     function refresh() {
       const current = ++request;
@@ -180,24 +202,26 @@ export function AgentSidebar({
       request++;
       window.removeEventListener(agentSettingsChanged, refresh);
     };
-  }, [store, visible]);
+  }, [visible]);
 
   useEffect(() => {
     if (!visible || typeof skillTreeGet !== "function") return;
-    let active = true;
+    let request = 0;
     function refreshSkills() {
+      const current = ++request;
       void skillTreeGet(workId)
         .then((tree) => {
-          if (active) setSlashSkills(collectAreaSkills(tree, area).slashSkills);
+          if (current === request)
+            setAreaSkills({ area, skills: collectAreaSkills(tree, area).slashSkills });
         })
         .catch(() => {
-          if (active) setSlashSkills([]);
+          if (current === request) setAreaSkills({ area, skills: [] });
         });
     }
     refreshSkills();
     window.addEventListener(skillsChangedEvent, refreshSkills);
     return () => {
-      active = false;
+      request++;
       window.removeEventListener(skillsChangedEvent, refreshSkills);
     };
   }, [workId, area, visible]);
@@ -206,23 +230,21 @@ export function AgentSidebar({
     function handlePrefill(event: Event) {
       const detail = (event as CustomEvent<{ area?: WorkspaceArea; text?: string }>).detail;
       if (!detail?.text || (detail.area && detail.area !== area)) return;
-      setModelChoice(undefined);
-      store.getState().start();
-      setDrafts((previous) => ({ ...previous, "": detail.text ?? "" }));
+      directory.getState().start(detail.text);
       onPanelChange("chat");
       requestAnimationFrame(() => composer.current?.focus());
     }
     window.addEventListener(agentPrefillEvent, handlePrefill);
     return () => window.removeEventListener(agentPrefillEvent, handlePrefill);
-  }, [area, onPanelChange, store]);
+  }, [area, onPanelChange, directory]);
 
   useEffect(() => {
     followOutput.current = true;
-  }, [sessionId, panel]);
+  }, [active, panel]);
   useEffect(() => {
-    if (panel === "history" || (panel === "chat" && readOnly)) closeButton.current?.focus();
+    if (panel === "history" || (panel === "chat" && readOnly)) headerButton.current?.focus();
     else if (panel === "chat") composer.current?.focus();
-  }, [panel, readOnly]);
+  }, [active, panel, readOnly]);
   useEffect(() => {
     const area = output.current;
     if (area && (approvalRequest || followOutput.current)) area.scrollTop = area.scrollHeight;
@@ -233,7 +255,7 @@ export function AgentSidebar({
     streamingReasoning,
     activeTool,
     approvalRequest,
-    userQuestion,
+    userQuestion?.request,
     sessionProposals.length,
     busy,
     error,
@@ -276,10 +298,12 @@ export function AgentSidebar({
     ready &&
     !readOnly &&
     !busy &&
+    !loadingSession &&
     !hasProposals &&
     !userQuestion &&
     !!model &&
     !!message.trim();
+  const slashSkills = areaSkills?.area === area ? areaSkills.skills : emptySkills;
   const slashEntries = useMemo(
     () => [
       {
@@ -313,7 +337,10 @@ export function AgentSidebar({
     );
   }, [slashEntries, slashQuery]);
   const slashMenuOpen =
-    slashQuery !== null && slashDismissedFor !== message && filteredSlashEntries.length > 0;
+    slashQuery !== null &&
+    !(slashDismissedFor?.key === viewKey && slashDismissedFor.message === message) &&
+    filteredSlashEntries.length > 0;
+  const slashSelectedIdx = slashSelection.key === viewKey ? slashSelection.index : 0;
   const safeSlashIdx =
     filteredSlashEntries.length > 0 ? Math.min(slashSelectedIdx, filteredSlashEntries.length - 1) : 0;
   const activeSlashSkill = useMemo(() => {
@@ -323,12 +350,11 @@ export function AgentSidebar({
 
   function applySlashCompletion(command: string) {
     const nextValue = command === "compact" ? "/compact" : `/${command} `;
-    setDrafts((previous) => ({ ...previous, [sessionId]: nextValue }));
-    setSlashDismissedFor(null);
-    setSlashSelectedIdx(0);
+    store.getState().setDraft(nextValue);
+    setSlashDismissedFor(undefined);
+    setSlashSelection({ key: viewKey, index: 0 });
     composer.current?.focus();
   }
-  const sessionTelemetry = telemetry[sessionId] ?? emptyTelemetry();
   const { compactionCount, activeMessages } = sliceAfterLatestCompaction(messages);
   const canCompact =
     !readOnly &&
@@ -343,14 +369,14 @@ export function AgentSidebar({
         messages: session?.messages ?? [],
         pendingProgress: progress,
         streaming,
-        telemetry: sessionTelemetry,
+        telemetry,
       }),
-    [model, selected, session?.messages, progress, streaming, sessionTelemetry],
+    [model, selected, session?.messages, progress, streaming, telemetry],
   );
 
-  async function readSession(id: string) {
-    await store.getState().select(id);
-    if (store.getState().session?.summary.id === id) onPanelChange("chat");
+  function readSession(conversation: AgentConversation) {
+    directory.getState().select(conversation);
+    onPanelChange("chat");
   }
 
   return (
@@ -371,16 +397,16 @@ export function AgentSidebar({
         event.preventDefault();
         onClose();
       }}
-      className={`min-h-0 w-[clamp(300px,31vw,420px)] shrink-0 flex-col border-l border-line bg-bg text-ink ${visible ? "flex" : "hidden"}`}
+      className={`min-h-0 flex-col bg-bg text-ink ${expanded ? "min-w-0 flex-1" : "w-[clamp(320px,31vw,420px)] shrink-0 border-l border-line"} ${visible ? "flex" : "hidden"}`}
     >
       <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-line bg-panel/60 px-3">
         {panel === "chat" && (
           <button
+            ref={fillWorkspace ? headerButton : undefined}
             type="button"
             aria-label={t.backToHistory}
             title={t.backToHistory}
             className={iconButton}
-            disabled={Boolean(approvalRequest) || Boolean(userQuestion)}
             onClick={() => onPanelChange("history")}
           >
             <ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />
@@ -388,20 +414,49 @@ export function AgentSidebar({
         )}
         <h2
           className="min-w-0 flex-1 truncate pl-1 font-serif text-[16px] font-semibold"
-          title={panel === "chat" ? (session?.summary.title ?? t.fresh) : title}
+          title={panel === "chat" ? sessionTitle : title}
         >
-          {panel === "chat" ? (session?.summary.title ?? t.fresh) : title}
+          {panel === "chat" ? sessionTitle : title}
         </h2>
-        <button
-          ref={closeButton}
-          type="button"
-          aria-label={t.close(title)}
-          title={t.close(title)}
-          className={iconButton}
-          onClick={onClose}
-        >
-          <X size={16} strokeWidth={1.6} aria-hidden="true" />
-        </button>
+        {fillWorkspace && panel === "history" && (
+          <button
+            ref={headerButton}
+            type="button"
+            aria-label={t.backToChat}
+            title={t.backToChat}
+            className={iconButton}
+            onClick={() => readSession(active)}
+          >
+            <MessageSquare size={16} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
+        {onToggleExpanded && (
+          <button
+            type="button"
+            aria-label={expanded ? t.collapsePanel : t.expandPanel}
+            title={expanded ? t.collapsePanel : t.expandPanel}
+            className={iconButton}
+            onClick={onToggleExpanded}
+          >
+            {expanded ? (
+              <Minimize2 size={16} strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={16} strokeWidth={1.6} aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {!fillWorkspace && (
+          <button
+            ref={headerButton}
+            type="button"
+            aria-label={t.close(title)}
+            title={t.close(title)}
+            className={iconButton}
+            onClick={onClose}
+          >
+            <X size={16} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
       </header>
 
       {panel === "history" && (
@@ -410,11 +465,10 @@ export function AgentSidebar({
             <h3 className="text-[12px] font-semibold text-ink-soft">{t.history}</h3>
             <button
               type="button"
-              disabled={busy || readOnly}
+              disabled={readOnly}
               className={`${button} border-transparent bg-accent-soft text-accent`}
               onClick={() => {
-                setModelChoice(undefined);
-                store.getState().start();
+                directory.getState().start();
                 onPanelChange("chat");
               }}
             >
@@ -422,68 +476,35 @@ export function AgentSidebar({
               {t.fresh}
             </button>
           </div>
-          {!initialized && !error && (
+          {!initialized && !historyError && (
             <p role="status" className="px-1 text-[12px] text-ink-soft">
               {t.historyLoading}
             </p>
           )}
-          {initialized && !sessions.length && (
+          {initialized && !history.length && (
             <p className="mt-6 border-t border-line px-2 py-6 text-center text-[12px] text-ink-soft">
               {t.historyEmpty}
             </p>
           )}
           <ul className="divide-y divide-line">
-            {sessions.map(({ id, title, updated_at }) => {
-              const date = new Date(updated_at);
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void readSession(id)}
-                    className="flex w-full items-center gap-2.5 rounded-sm px-2 py-2.5 text-left text-ink hover:bg-bg-subtle focus-visible:bg-bg-subtle disabled:opacity-60"
-                  >
-                    <MessageSquare
-                      size={15}
-                      strokeWidth={1.5}
-                      className="shrink-0 text-ink-soft"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span
-                        className="block truncate text-[13px] font-medium"
-                        title={title ?? t.untitled}
-                      >
-                        {title ?? t.untitled}
-                      </span>
-                      <time
-                        dateTime={updated_at}
-                        className="mt-0.5 block text-[11px] text-ink-soft"
-                      >
-                        {Number.isNaN(date.getTime()) ? updated_at : historyTime.format(date)}
-                      </time>
-                    </span>
-                    <ChevronRight
-                      size={14}
-                      strokeWidth={1.5}
-                      className="shrink-0 text-ink-soft"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </li>
-              );
-            })}
+            {history.map((conversation) => (
+              <HistoryItem
+                key={`${area}:${conversation.key}`}
+                conversation={conversation}
+                onSelect={() => readSession(conversation)}
+              />
+            ))}
           </ul>
-          {error && (
+          {historyError && (
             <p role="alert" className="mt-2 text-[12px] text-danger">
-              {error}
+              {historyError}
             </p>
           )}
-          {!initialized && error && (
+          {historyError && (
             <button
               type="button"
               className={`${button} mt-2`}
-              onClick={() => void store.getState().initialize()}
+              onClick={() => void directory.getState().refresh()}
             >
               {t.retryHistory}
             </button>
@@ -494,6 +515,7 @@ export function AgentSidebar({
       {panel === "chat" && (
         <>
           <div
+            key={viewKey}
             ref={output}
             onScroll={(event) => {
               const area = event.currentTarget;
@@ -502,7 +524,7 @@ export function AgentSidebar({
             className="selectable min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5"
           >
             <div role="log" aria-label={t.output} aria-busy={busy} className="space-y-5">
-              {!messages.length && !busy && (
+              {!messages.length && !busy && !loadingSession && (
                 <div className="px-1 py-6">
                   <p className="mb-2 flex items-center gap-2 text-[12px] font-semibold text-accent">
                     <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" />
@@ -513,7 +535,7 @@ export function AgentSidebar({
                     <button
                       type="button"
                       onClick={() => {
-                        setDrafts((previous) => ({ ...previous, [sessionId]: t.prompts[area] }));
+                        store.getState().setDraft(t.prompts[area]);
                         composer.current?.focus();
                       }}
                       className="mt-4 w-full rounded-lg border border-line bg-bg-subtle px-3 py-2.5 text-left text-[13px] leading-5 text-ink-soft hover:border-accent/50 hover:text-accent"
@@ -603,9 +625,8 @@ export function AgentSidebar({
             {userQuestion && (
               <UserQuestionCard
                 key={userQuestion.request.question}
-                request={userQuestion.request}
+                question={userQuestion}
                 disabled={readOnly}
-                onRespond={userQuestion.respond}
               />
             )}
             {sessionProposals.length === 1 && sessionProposals[0] && (
@@ -664,34 +685,36 @@ export function AgentSidebar({
                 {error}
               </p>
             )}
+            {loadingSession && error && (
+              <button type="button" className={button} onClick={() => void store.getState().load()}>
+                {t.retryHistory}
+              </button>
+            )}
           </div>
 
           <form
+            key={`composer:${viewKey}`}
             className="shrink-0 space-y-2 border-t border-line bg-bg-subtle/55 px-3 pt-3 pb-2"
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;
               followOutput.current = true;
-              void store
-                .getState()
-                .send(
-                  message,
-                  activePath,
-                  { provider_id: providerId, endpoint, model, effort },
-                  permission,
-                  onApply,
-                  onNavigate,
-                )
-                .then((messageSaved) => {
-                  if (messageSaved) return;
-                  const current = store.getState();
-                  // 会话创建或追加失败时保留原输入，不覆盖用户已经开始写的下一条。
-                  const id = current.session?.summary.id ?? sessionId;
-                  setDrafts((previous) =>
-                    previous[id] ? previous : { ...previous, [id]: message },
-                  );
-                });
-              setDrafts((previous) => ({ ...previous, [sessionId]: "" }));
+              void store.getState().send(
+                message,
+                activePath,
+                { provider_id: providerId, endpoint, model, effort },
+                permission,
+                onApply,
+                onNavigate
+                  ? async (path, line) => {
+                      const view = currentView.current;
+                      if (view?.active !== active || view.panel !== "chat" || !view.onNavigate) {
+                        return { opened: false, error: t.backgroundNavigation };
+                      }
+                      return view.onNavigate(path, line);
+                    }
+                  : undefined,
+              );
             }}
           >
             {(readOnly || !ready) && (
@@ -773,20 +796,26 @@ export function AgentSidebar({
                   if (slashMenuOpen) {
                     if (event.key === "ArrowDown") {
                       event.preventDefault();
-                      setSlashSelectedIdx((idx) => (idx + 1) % filteredSlashEntries.length);
+                      setSlashSelection({
+                        key: viewKey,
+                        index: (safeSlashIdx + 1) % filteredSlashEntries.length,
+                      });
                       return;
                     }
                     if (event.key === "ArrowUp") {
                       event.preventDefault();
-                      setSlashSelectedIdx(
-                        (idx) => (idx - 1 + filteredSlashEntries.length) % filteredSlashEntries.length,
-                      );
+                      setSlashSelection({
+                        key: viewKey,
+                        index:
+                          (safeSlashIdx - 1 + filteredSlashEntries.length) %
+                          filteredSlashEntries.length,
+                      });
                       return;
                     }
                     if (event.key === "Escape") {
                       event.preventDefault();
                       event.stopPropagation();
-                      setSlashDismissedFor(message);
+                      setSlashDismissedFor({ key: viewKey, message });
                       return;
                     }
                     if ((event.key === "Enter" && !event.ctrlKey) || event.key === "Tab") {
@@ -808,12 +837,11 @@ export function AgentSidebar({
                 value={message}
                 maxLength={16000}
                 rows={2}
-                disabled={readOnly}
+                disabled={readOnly || loadingSession}
                 onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDrafts((previous) => ({ ...previous, [sessionId]: value }));
-                  setSlashDismissedFor(null);
-                  setSlashSelectedIdx(0);
+                  store.getState().setDraft(event.currentTarget.value);
+                  setSlashDismissedFor(undefined);
+                  setSlashSelection({ key: viewKey, index: 0 });
                 }}
                 title={area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
                 className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
@@ -824,14 +852,14 @@ export function AgentSidebar({
                   providerId={providerId}
                   model={model}
                   effort={effort}
-                  disabled={busy || readOnly}
+                  disabled={busy || readOnly || loadingSession}
                   onModel={(id, name) => {
                     if (session) void store.getState().options(name, effort);
-                    else setModelChoice({ providerId: id, model: name });
+                    else store.getState().setModelChoice(id, name);
                   }}
                   onEffort={(value) => {
                     if (session) void store.getState().options(model, value);
-                    else setEffortChoice(value);
+                    else store.getState().setEffortChoice(value);
                   }}
                 />
                 <PermissionSelect
@@ -842,7 +870,7 @@ export function AgentSidebar({
                 <ContextWindowPopover
                   model={model}
                   breakdown={contextBreakdown}
-                  telemetry={sessionTelemetry}
+                  telemetry={telemetry}
                   compactionCount={compactionCount}
                   compacting={compacting}
                   canCompact={canCompact}
@@ -854,7 +882,7 @@ export function AgentSidebar({
                       .compact({ provider_id: providerId, endpoint, model, effort });
                   }}
                 />
-                {busy && !approvalRequest && !userQuestion ? (
+                {running ? (
                   <button
                     type="button"
                     aria-label={t.stop}
@@ -890,6 +918,60 @@ export function AgentSidebar({
         </>
       )}
     </aside>
+  );
+}
+
+function HistoryItem({
+  conversation,
+  onSelect,
+}: {
+  conversation: AgentConversation;
+  onSelect: () => void;
+}) {
+  const { store } = conversation;
+  const summary = useStore(store, (state) => state.summary);
+  const title = useStore(store, (state) => state.pendingTitle || state.draft.slice(0, 60));
+  const status = useStore(store, (state) => {
+    if (state.approvalRequest || state.userQuestion || (!state.running && state.proposals.length)) {
+      return t.sessionWaiting;
+    }
+    return state.running ? t.sessionRunning : null;
+  });
+  const label = summary?.title ?? (title || t.untitled);
+  const updatedAt = summary?.updated_at;
+  const date = updatedAt ? new Date(updatedAt) : null;
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex w-full items-center gap-2.5 rounded-sm px-2 py-2.5 text-left text-ink hover:bg-bg-subtle focus-visible:bg-bg-subtle"
+      >
+        <MessageSquare
+          size={15}
+          strokeWidth={1.5}
+          className="shrink-0 text-ink-soft"
+          aria-hidden="true"
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium" title={label}>
+            {label}
+          </span>
+          {date && (
+            <time dateTime={updatedAt} className="mt-0.5 block text-[11px] text-ink-soft">
+              {Number.isNaN(date.getTime()) ? updatedAt : historyTime.format(date)}
+            </time>
+          )}
+        </span>
+        {status && <span className="shrink-0 text-[11px] text-accent">{status}</span>}
+        <ChevronRight
+          size={14}
+          strokeWidth={1.5}
+          className="shrink-0 text-ink-soft"
+          aria-hidden="true"
+        />
+      </button>
+    </li>
   );
 }
 
@@ -1110,26 +1192,23 @@ function formatProposalPath(
 }
 
 function UserQuestionCard({
-  request,
+  question,
   disabled,
-  onRespond,
 }: {
-  request: UserQuestionRequest;
+  question: PendingUserQuestion;
   disabled: boolean;
-  onRespond: (answer: UserQuestionAnswer) => void;
 }) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const [customText, setCustomText] = useState("");
+  const { request, draft: { selected, customText }, setDraft, respond } = question;
   const trimmed = customText.trim();
   const canSubmit = !disabled && (selected.length > 0 || trimmed.length > 0);
 
   function toggleOption(label: string) {
     if (request.multi_select) {
-      setSelected((prev) =>
-        prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
-      );
+      setDraft({
+        selected: selected.includes(label) ? selected.filter((item) => item !== label) : [...selected, label],
+      });
     } else {
-      setSelected((prev) => (prev[0] === label && prev.length === 1 ? [] : [label]));
+      setDraft({ selected: selected[0] === label ? [] : [label] });
     }
   }
 
@@ -1178,7 +1257,7 @@ function UserQuestionCard({
           type="text"
           value={customText}
           disabled={disabled}
-          onChange={(event) => setCustomText(event.currentTarget.value)}
+          onChange={(event) => setDraft({ customText: event.currentTarget.value })}
           placeholder={t.customAnswerPlaceholder}
           className="w-full rounded-sm border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
         />
@@ -1187,7 +1266,7 @@ function UserQuestionCard({
         <button
           type="button"
           className={button}
-          onClick={() => onRespond({ answered: false, skipped: true })}
+          onClick={() => respond({ answered: false, skipped: true })}
         >
           {t.skipQuestion}
         </button>
@@ -1196,7 +1275,7 @@ function UserQuestionCard({
           disabled={!canSubmit}
           className="h-8 rounded-sm bg-accent px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
           onClick={() =>
-            onRespond({
+            respond({
               answered: true,
               ...(selected.length ? { selected } : {}),
               ...(trimmed ? { text: trimmed } : {}),

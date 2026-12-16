@@ -15,6 +15,7 @@ import {
   type AgentSession,
   type AgentSessionSummary,
 } from "../../ipc/client";
+import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { compactConversation } from "./compaction";
 import {
@@ -44,12 +45,24 @@ export const providerModels = {
 } as const;
 type Preferences = AgentSession["preferences"];
 
+type QuestionDraft = { selected: string[]; customText: string };
+export interface PendingUserQuestion {
+  request: UserQuestionRequest;
+  draft: QuestionDraft;
+  setDraft: (update: Partial<QuestionDraft>) => void;
+  respond: (answer: UserQuestionAnswer) => void;
+}
+
 interface AgentState {
-  sessions: AgentSessionSummary[];
+  summary: AgentSessionSummary | null;
   session: AgentSession | null;
-  proposals: Record<string, AgentChange[]>;
-  plans: Record<string, AgentPlan>;
-  telemetry: Record<string, SessionTelemetry>;
+  draft: string;
+  modelChoice: { providerId: string; model: string } | undefined;
+  effortChoice: AgentEffort;
+  pendingTitle: string;
+  proposals: AgentChange[];
+  plan: AgentPlan | null;
+  telemetry: SessionTelemetry;
   progress: AgentMessage[];
   streaming: string;
   streamingReasoning: string;
@@ -63,16 +76,14 @@ interface AgentState {
     fallback: ApprovalFallback | undefined;
     decide: (allow: boolean) => void;
   } | null;
-  userQuestion: {
-    request: UserQuestionRequest;
-    respond: (answer: UserQuestionAnswer) => void;
-  } | null;
-  initialized: boolean;
+  userQuestion: PendingUserQuestion | null;
+  running: boolean;
   busy: boolean;
   error: string;
-  initialize: () => Promise<void>;
-  select: (id: string) => Promise<void>;
-  start: () => void;
+  load: () => Promise<void>;
+  setDraft: (value: string) => void;
+  setModelChoice: (providerId: string, model: string) => void;
+  setEffortChoice: (effort: AgentEffort) => void;
   stop: () => void;
   options: (model: string, effort: AgentEffort) => Promise<void>;
   compact: (preferences: Preferences) => Promise<boolean>;
@@ -89,15 +100,25 @@ interface AgentState {
   reset: () => void;
 }
 
-export function createAgentStore(workId: string, area: WorkspaceArea) {
+function createAgentSessionStore(
+  workId: string,
+  area: WorkspaceArea,
+  summary: AgentSessionSummary | null,
+  onActivity: () => void,
+  onSettled: () => void,
+) {
   let generation = 0;
   let activeController: AbortController | null = null;
   const initial = {
-    sessions: [],
+    summary,
     session: null,
-    proposals: {} as Record<string, AgentChange[]>,
-    plans: {} as Record<string, AgentPlan>,
-    telemetry: {} as Record<string, SessionTelemetry>,
+    draft: "",
+    modelChoice: undefined,
+    effortChoice: "default" as const,
+    pendingTitle: "",
+    proposals: [],
+    plan: null,
+    telemetry: emptyTelemetry(),
     progress: [],
     streaming: "",
     streamingReasoning: "",
@@ -107,19 +128,14 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
     compacting: false,
     approvalRequest: null,
     userQuestion: null,
-    initialized: false,
+    running: false,
     busy: false,
     error: "",
   };
   return createStore<AgentState>((set, get) => {
     const setSession = (session: AgentSession, moveToFront = false) => {
-      const sessions = get().sessions;
-      set({
-        session,
-        sessions: moveToFront
-          ? [session.summary, ...sessions.filter(({ id }) => id !== session.summary.id)]
-          : sessions.map((item) => (item.id === session.summary.id ? session.summary : item)),
-      });
+      set({ session, summary: session.summary });
+      if (moveToFront) onActivity();
     };
     async function perform(task: (isCurrent: () => boolean) => Promise<void>, fallback: string) {
       if (get().busy) return;
@@ -149,25 +165,17 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
 
     return {
       ...initial,
-      initialize: async () => {
-        if (get().initialized) return;
+      load: async () => {
+        const { summary, session } = get();
+        if (!summary || session) return;
         await perform(async (isCurrent) => {
-          const sessions = await agentListSessions(workId, area);
-          if (isCurrent()) set({ sessions, initialized: true });
-        }, t.historyFailed);
-      },
-      select: async (id) => {
-        if (get().session?.summary.id === id) return;
-        await perform(async (isCurrent) => {
-          const session = await agentLoadSession(workId, area, id);
+          const session = await agentLoadSession(workId, area, summary.id);
           if (isCurrent()) setSession(session);
         }, t.historyFailed);
       },
-      start: () => {
-        if (!get().busy) {
-          set({ session: null, error: "", progress: [], streaming: "", streamingReasoning: "" });
-        }
-      },
+      setDraft: (draft) => set({ draft }),
+      setModelChoice: (providerId, model) => set({ modelChoice: { providerId, model } }),
+      setEffortChoice: (effortChoice) => set({ effortChoice }),
       stop: () => {
         activeController?.abort();
         get().approvalRequest?.decide(false);
@@ -197,46 +205,42 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
         }
         const id = session.summary.id;
         let compacted = false;
-        set({ compacting: true });
-        try {
-          await perform(async (isCurrent) => {
-            const controller = new AbortController();
-            activeController = controller;
-            try {
-              const notice = await compactConversation({
-                messages: session.messages,
-                preferences,
-                keepRecentTurns: 2,
-                mode: "manual",
-                signal: controller.signal,
-              });
-              if (!isCurrent()) return;
-              const updated = await append(id, [notice]);
-              if (isCurrent()) {
-                setSession(updated, true);
-                compacted = true;
-              }
-            } finally {
-              if (activeController === controller) activeController = null;
+        await perform(async (isCurrent) => {
+          const controller = new AbortController();
+          activeController = controller;
+          set({ compacting: true, running: true });
+          try {
+            const notice = await compactConversation({
+              messages: session.messages,
+              preferences,
+              keepRecentTurns: 2,
+              mode: "manual",
+              signal: controller.signal,
+            });
+            if (!isCurrent() || controller.signal.aborted) return;
+            const updated = await append(id, [notice]);
+            if (isCurrent()) {
+              setSession(updated, true);
+              compacted = true;
             }
-          }, t.contextWindow.compactFailed);
-        } finally {
-          set({ compacting: false });
-        }
+          } catch (err) {
+            if (!controller.signal.aborted) throw err;
+          } finally {
+            if (activeController === controller) activeController = null;
+            if (isCurrent()) set({ compacting: false, running: false });
+          }
+        }, t.contextWindow.compactFailed);
         return compacted;
       },
       send: async (text, activePath, preferences, permission, apply, onNavigate) => {
+        if (get().busy || get().userQuestion || get().proposals.length) return false;
         if (text.trim().toLowerCase() === "/compact") {
-          return get().compact(preferences);
+          const compacted = await get().compact(preferences);
+          if (compacted && get().draft === text) set({ draft: "" });
+          return compacted;
         }
-        const previous = get().session;
-        if (
-          !text.trim() ||
-          get().userQuestion ||
-          (previous && (get().proposals[previous.summary.id]?.length ?? 0) > 0)
-        ) {
-          return false;
-        }
+        const { session: previous, summary } = get();
+        if (!text.trim() || (summary && !previous)) return false;
         if (
           previous &&
           (previous.preferences.endpoint !== preferences.endpoint ||
@@ -246,36 +250,56 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
           set({ error: t.endpointChanged });
           return false;
         }
+        const context = getEditorContextSnapshot();
+        const editorContext =
+          activePath && context.active_path === activePath
+            ? context
+            : {
+                ...context,
+                active_path: null,
+                dirty: false,
+                selection_text: null,
+                selection_start_line: null,
+                selection_end_line: null,
+                surrounding_context: null,
+              };
         let messageSaved = false;
         await perform(async (isCurrent) => {
-          const allSettings =
-            typeof getAgentSettings === "function"
-              ? await getAgentSettings().catch(() => [])
-              : [];
-          const activeAdvanced = allSettings.find(
-            (item) =>
-              item.settings.id === (preferences.provider_id ?? "legacy") ||
-              item.endpoint === preferences.endpoint,
-          )?.settings.advanced;
-          const session = previous ?? (await agentCreateSession(workId, area, preferences));
-          if (!isCurrent()) return;
-          setSession(session, true);
-          const id = session.summary.id;
-          const saved = await append(id, [{ role: "user", content: text.trim() }]);
-          if (!isCurrent()) return;
-          messageSaved = true;
-          setSession(saved, true);
-          const history = buildCompactedHistoryPayload(saved.messages);
-          const skillTree =
-            typeof skillTreeGet === "function"
-              ? await skillTreeGet(workId).catch(() => null)
-              : null;
-          if (!isCurrent()) return;
-          let modelContext: unknown[] | undefined;
-          let finalReasoning: string | undefined;
           const controller = new AbortController();
           activeController = controller;
+          const startDraft = get().draft;
+          set({ running: true, pendingTitle: text.trim().slice(0, 60), draft: "" });
+          onActivity();
+          let id: string | undefined;
           try {
+            const allSettings =
+              typeof getAgentSettings === "function"
+                ? await getAgentSettings().catch(() => [])
+                : [];
+            const activeAdvanced = allSettings.find(
+              (item) =>
+                item.settings.id === (preferences.provider_id ?? "legacy") ||
+                item.endpoint === preferences.endpoint,
+            )?.settings.advanced;
+            if (!isCurrent() || controller.signal.aborted) return;
+            const session = previous ?? (await agentCreateSession(workId, area, preferences));
+            if (!isCurrent()) return;
+            setSession(session, true);
+            if (controller.signal.aborted) return;
+            id = session.summary.id;
+            const saved = await append(id, [{ role: "user", content: text.trim() }]);
+            if (!isCurrent()) return;
+            messageSaved = true;
+            setSession(saved, true);
+            if (controller.signal.aborted) return;
+            const history = buildCompactedHistoryPayload(saved.messages);
+            const skillTree =
+              typeof skillTreeGet === "function"
+                ? await skillTreeGet(workId).catch(() => null)
+                : null;
+            if (!isCurrent() || controller.signal.aborted) return;
+            let modelContext: unknown[] | undefined;
+            let finalReasoning: string | undefined;
             const reply = await runHarness({
               workId,
               area,
@@ -283,31 +307,32 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               preferences: saved.preferences,
               history,
               activePath,
+              editorContext,
               skillTree,
               allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,
               signal: controller.signal,
-              onApply: apply,
-              onPlan: (plan) => {
-                set({ plans: { ...get().plans, [id]: plan } });
-              },
+              onApply: (proposal, approval) => apply(proposal, approval, controller.signal),
+              onPlan: (plan) => set({ plan }),
               ...(onNavigate ? { onNavigate } : {}),
               onMetrics: (metrics, visibleText) => {
-                const current = get().telemetry[id] ?? emptyTelemetry();
-                set({
-                  telemetry: {
-                    ...get().telemetry,
-                    [id]: recordStepMetrics(current, metrics, visibleText),
-                  },
-                });
+                set({ telemetry: recordStepMetrics(get().telemetry, metrics, visibleText) });
               },
               onCompacted: (notice) => {
-                set({ progress: [...get().progress, notice], streaming: "", streamingReasoning: "" });
+                set({
+                  progress: [...get().progress, notice],
+                  streaming: "",
+                  streamingReasoning: "",
+                });
               },
               onApproval: (tool, target, fallback) =>
                 new Promise<boolean>((resolve) => {
+                  if (!isCurrent() || controller.signal.aborted) {
+                    resolve(false);
+                    return;
+                  }
                   const decide = (allow: boolean) => {
                     if (get().approvalRequest?.decide !== decide) return;
                     set({ approvalRequest: null });
@@ -321,20 +346,32 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                 }),
               onAskUser: (request) =>
                 new Promise<UserQuestionAnswer>((resolve) => {
+                  if (!isCurrent() || controller.signal.aborted) {
+                    resolve({ answered: false, skipped: true });
+                    return;
+                  }
                   const respond = (answer: UserQuestionAnswer) => {
                     if (get().userQuestion?.respond !== respond) return;
                     set({ userQuestion: null });
                     resolve(answer);
                   };
+                  const setDraft = (update: Partial<QuestionDraft>) => {
+                    const pending = get().userQuestion;
+                    if (pending?.respond !== respond) return;
+                    set({ userQuestion: { ...pending, draft: { ...pending.draft, ...update } } });
+                  };
                   set({
-                    userQuestion: { request, respond },
+                    userQuestion: { request, respond, setDraft, draft: { selected: [], customText: "" } },
                     streaming: "",
                     streamingReasoning: "",
                   });
                 }),
               onProposal: (proposal) => {
-                const existing = get().proposals[id] ?? [];
-                set({ proposals: { ...get().proposals, [id]: [...existing, proposal] } });
+                if (!isCurrent() || controller.signal.aborted) {
+                  void agentDiscardChange(proposal.id).catch(() => undefined);
+                  return;
+                }
+                set({ proposals: [...get().proposals, proposal] });
               },
               onContext: (context) => {
                 modelContext = context;
@@ -362,7 +399,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
                   streamingReasoning: "",
                 }),
             });
-            if (reply !== null && isCurrent()) {
+            if (reply !== null && isCurrent() && !controller.signal.aborted) {
               set({
                 progress: [
                   ...get().progress,
@@ -378,13 +415,21 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
               });
             }
           } finally {
-            if (activeController === controller) activeController = null;
-            const { progress } = get();
-            if (isCurrent() && progress.length) {
-              const updated = await append(id, progress);
+            try {
+              const { progress } = get();
+              if (isCurrent() && id && progress.length) {
+                const updated = await append(id, progress);
+                if (isCurrent()) {
+                  setSession(updated, true);
+                  set({ progress: [] });
+                }
+              }
+            } finally {
+              if (activeController === controller) activeController = null;
               if (isCurrent()) {
-                setSession(updated, true);
-                set({ progress: [] });
+                if (!messageSaved && !get().draft) set({ draft: startDraft || text });
+                set({ running: false, streaming: "", streamingReasoning: "" });
+                onSettled();
               }
             }
           }
@@ -394,18 +439,14 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       decide: async (changeId, apply) => {
         const id = get().session?.summary.id;
         if (!id) return;
-        const list = get().proposals[id] ?? [];
+        const list = get().proposals;
         const proposal = changeId ? list.find((item) => item.id === changeId) : list[0];
         if (!proposal) return;
         await perform(async (isCurrent) => {
           if (apply) await apply(proposal);
           else await agentDiscardChange(proposal.id);
           if (!isCurrent()) return;
-          const remaining = (get().proposals[id] ?? []).filter((item) => item.id !== proposal.id);
-          const proposals = { ...get().proposals };
-          if (remaining.length) proposals[id] = remaining;
-          else delete proposals[id];
-          set({ proposals });
+          set({ proposals: get().proposals.filter((item) => item.id !== proposal.id) });
           const content = apply
             ? `${proposal.path} · ${t.applied[proposal.kind]}`
             : `${proposal.path} · ${t.discarded}`;
@@ -420,7 +461,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
       decideAll: async (apply) => {
         const id = get().session?.summary.id;
         if (!id) return;
-        const list = get().proposals[id] ?? [];
+        const list = get().proposals;
         if (!list.length) return;
         await perform(async (isCurrent) => {
           const targets = apply ? list.filter((item) => item.kind !== "trash") : list;
@@ -446,13 +487,7 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
             }
           } finally {
             if (isCurrent() && processedIds.size > 0) {
-              const remaining = (get().proposals[id] ?? []).filter(
-                (item) => !processedIds.has(item.id),
-              );
-              const proposals = { ...get().proposals };
-              if (remaining.length) proposals[id] = remaining;
-              else delete proposals[id];
-              set({ proposals });
+              set({ proposals: get().proposals.filter((item) => !processedIds.has(item.id)) });
               if (notices.length) {
                 const updated = await append(id, notices).catch(() => null);
                 if (updated && isCurrent()) {
@@ -469,11 +504,150 @@ export function createAgentStore(workId: string, area: WorkspaceArea) {
         activeController = null;
         get().approvalRequest?.decide(false);
         get().userQuestion?.respond({ answered: false, skipped: true });
-        for (const proposal of Object.values(get().proposals).flat()) {
+        for (const proposal of get().proposals) {
           void agentDiscardChange(proposal.id).catch(() => undefined);
         }
         set(initial);
       },
     };
   });
+}
+
+export interface AgentConversation {
+  key: number;
+  store: ReturnType<typeof createAgentSessionStore>;
+}
+
+interface AgentAreaState {
+  active: AgentConversation;
+  history: AgentConversation[];
+  initialized: boolean;
+  error: string;
+  refresh: () => Promise<void>;
+  start: (draft?: string) => void;
+  select: (conversation: AgentConversation) => void;
+  reset: () => void;
+}
+
+function createAgentAreaStore(workId: string, area: WorkspaceArea) {
+  let nextKey = 0;
+  let revision = 0;
+  let refreshing = false;
+  let latestSummaries: AgentSessionSummary[] | null = null;
+
+  return createStore<AgentAreaState>((set, get) => {
+    function promote(conversation: AgentConversation) {
+      const { history } = get();
+      if (history[0] === conversation) return;
+      set({ history: [conversation, ...history.filter((item) => item !== conversation)] });
+    }
+
+    function mergeHistory() {
+      if (!latestSummaries) return;
+      const { history } = get();
+      const byId = new Map<string, AgentConversation>();
+      for (const conversation of history) {
+        const { summary, running } = conversation.store.getState();
+        // 创建已在数据库提交、IPC 还未返回时，先保留唯一的临时条目。
+        if (!summary && running) return;
+        if (summary) byId.set(summary.id, conversation);
+      }
+      const added = latestSummaries.flatMap((summary) => {
+        const existing = byId.get(summary.id);
+        if (!existing) return [createConversation(summary)];
+        if (!existing.store.getState().session) existing.store.setState({ summary });
+        return [];
+      });
+      if (added.length) set({ history: [...history, ...added] });
+    }
+
+    function createConversation(summary: AgentSessionSummary | null = null): AgentConversation {
+      const key = nextKey++;
+      const conversation = {
+        key,
+        store: createAgentSessionStore(
+          workId,
+          area,
+          summary,
+          () => {
+            promote(conversation);
+            mergeHistory();
+          },
+          mergeHistory,
+        ),
+      };
+      return conversation;
+    }
+
+    function keepDraft(conversation: AgentConversation) {
+      const { draft } = conversation.store.getState();
+      if (draft.trim() && !get().history.includes(conversation)) promote(conversation);
+    }
+
+    return {
+      active: createConversation(),
+      history: [],
+      initialized: false,
+      error: "",
+      refresh: async () => {
+        if (refreshing) return;
+        refreshing = true;
+        const current = ++revision;
+        set({ error: "" });
+        try {
+          const summaries = await agentListSessions(workId, area);
+          if (current !== revision) return;
+          latestSummaries = summaries;
+          mergeHistory();
+          set({ initialized: true });
+        } catch (err) {
+          if (current === revision) {
+            set({ error: err instanceof Error ? err.message : t.historyFailed });
+          }
+        } finally {
+          if (current === revision) refreshing = false;
+        }
+      },
+      start: (draft = "") => {
+        keepDraft(get().active);
+        const active = createConversation();
+        active.store.getState().setDraft(draft);
+        set({ active });
+      },
+      select: (active) => {
+        if (active !== get().active) {
+          keepDraft(get().active);
+          set({ active });
+        }
+        void active.store.getState().load();
+      },
+      reset: () => {
+        revision++;
+        refreshing = false;
+        latestSummaries = null;
+        const { active, history } = get();
+        for (const conversation of new Set([active, ...history])) {
+          conversation.store.getState().reset();
+        }
+        set({ active: createConversation(), history: [], initialized: false, error: "" });
+      },
+    };
+  });
+}
+
+export function createAgentWorkspace(workId: string) {
+  const areas = new Map<WorkspaceArea, ReturnType<typeof createAgentAreaStore>>();
+  return {
+    area(area: WorkspaceArea) {
+      let store = areas.get(area);
+      if (!store) {
+        store = createAgentAreaStore(workId, area);
+        areas.set(area, store);
+      }
+      return store;
+    },
+    reset() {
+      for (const store of areas.values()) store.getState().reset();
+    },
+  };
 }

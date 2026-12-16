@@ -1,0 +1,300 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { AgentChange, AgentMessage, AgentSession } from "../../ipc/client";
+import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
+import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { compactConversation } from "./compaction";
+import { runHarness } from "./harness";
+import { createAgentWorkspace } from "./store";
+
+const ipc = vi.hoisted(() => ({
+  agentCreateSession: vi.fn(),
+  agentDiscardChange: vi.fn(),
+  agentListSessions: vi.fn(),
+  agentLoadSession: vi.fn(),
+  agentUpdateSession: vi.fn(),
+  getAgentSettings: vi.fn(),
+  skillTreeGet: vi.fn(),
+}));
+vi.mock("../../ipc/client", () => ipc);
+vi.mock("./harness", () => ({ runHarness: vi.fn() }));
+vi.mock("./compaction", () => ({ compactConversation: vi.fn() }));
+
+const harness = vi.mocked(runHarness);
+const compact = vi.mocked(compactConversation);
+const preferences = {
+  endpoint: "https://example.com/v1/chat/completions",
+  model: "demo",
+  effort: "default",
+} as const;
+const firstPath = "正文/第一章.md";
+const secondPath = "大纲/第二章.md";
+const apply = vi.fn();
+const sessions = new Map<string, { area: WorkspaceArea; session: AgentSession }>();
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function saveSession(area: WorkspaceArea) {
+  const id = `session-${sessions.size + 1}`;
+  const session: AgentSession = {
+    summary: { id, title: null, updated_at: "2026-12-16T00:00:00Z" },
+    preferences,
+    messages: [],
+  };
+  sessions.set(id, { area, session });
+  return session;
+}
+
+function runFor(message: string) {
+  const call = harness.mock.calls.find(([input]) =>
+    input.history.some((entry) => entry.role === "user" && entry.content === message),
+  );
+  if (!call) throw new Error(`未找到会话请求 ${message}`);
+  return call[0];
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sessions.clear();
+  useEditorStore.setState({ activePath: null, dirty: false });
+  registerEditorSelectionGetter(null);
+  ipc.getAgentSettings.mockResolvedValue([]);
+  ipc.skillTreeGet.mockResolvedValue(null);
+  ipc.agentCreateSession.mockImplementation((_workId, area: WorkspaceArea) =>
+    Promise.resolve(saveSession(area)),
+  );
+  ipc.agentListSessions.mockImplementation((_workId, area: WorkspaceArea) =>
+    Promise.resolve(
+      Array.from(sessions.values())
+        .filter((entry) => entry.area === area)
+        .map(({ session }) => session.summary),
+    ),
+  );
+  ipc.agentLoadSession.mockImplementation((_workId, _area, id: string) =>
+    Promise.resolve(sessions.get(id)?.session),
+  );
+  ipc.agentUpdateSession.mockImplementation(
+    (_workId, area: WorkspaceArea, id: string, update: { messages: AgentMessage[] }) => {
+      const entry = sessions.get(id);
+      if (!entry || entry.area !== area) throw new Error("会话已切区");
+      const messages = [...entry.session.messages, ...update.messages];
+      entry.session = {
+        ...entry.session,
+        messages,
+        summary: {
+          ...entry.session.summary,
+          title: messages.find(({ role }) => role === "user")?.content ?? null,
+        },
+      };
+      return Promise.resolve(entry.session);
+    },
+  );
+  ipc.agentDiscardChange.mockResolvedValue(undefined);
+});
+
+it("新会话落库期间仍能并发启动同区和跨区的会话，刷新历史时保留唯一运行实例", async () => {
+  const workspace = createAgentWorkspace("work");
+  const manuscript = workspace.area("manuscript").getState();
+  const outline = workspace.area("outline").getState();
+  const first = manuscript.active;
+  const created = deferred<AgentSession>();
+  let savedFirst: AgentSession | undefined;
+  ipc.agentCreateSession.mockImplementationOnce((_workId, area: WorkspaceArea) => {
+    savedFirst = saveSession(area);
+    return created.promise;
+  });
+  const finished = deferred<string>();
+  harness.mockReturnValue(finished.promise);
+
+  const sendFirst = first.store.getState().send("第一轮", firstPath, preferences, "strict", apply);
+  await vi.waitFor(() => expect(savedFirst).toBeDefined());
+  expect(
+    await first.store.getState().send("误重复发送", firstPath, preferences, "strict", apply),
+  ).toBe(false);
+  await manuscript.refresh();
+  expect(workspace.area("manuscript").getState().history).toEqual([first]);
+
+  manuscript.start();
+  const second = workspace.area("manuscript").getState().active;
+  const sendSecond = second.store
+    .getState()
+    .send("同工作区", firstPath, preferences, "strict", apply);
+  const sendOutline = outline.active.store
+    .getState()
+    .send("跨工作区", secondPath, preferences, "full", apply);
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(2));
+  expect(first.store.getState().running).toBe(true);
+  expect(workspace.area("manuscript").getState().history).toEqual([second, first]);
+  expect(runFor("同工作区").area).toBe("manuscript");
+  expect(runFor("跨工作区").area).toBe("outline");
+
+  if (!savedFirst) throw new Error("新会话未落库");
+  created.resolve(savedFirst);
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(3));
+  await manuscript.refresh();
+  expect(workspace.area("manuscript").getState().history).toHaveLength(2);
+  expect(workspace.area("manuscript").getState().active).toBe(second);
+  expect(ipc.agentCreateSession).toHaveBeenCalledTimes(3);
+  expect(ipc.agentLoadSession).not.toHaveBeenCalled();
+
+  runFor("第一轮").onText("仅第一轮可见");
+  runFor("同工作区").onReasoning?.("仅第二轮思考");
+  runFor("跨工作区").onPlan?.({ steps: [{ title: "独立计划", status: "pending" }] });
+  expect(first.store.getState().streaming).toBe("仅第一轮可见");
+  expect(second.store.getState().streaming).toBe("");
+  expect(second.store.getState().streamingReasoning).toBe("仅第二轮思考");
+  expect(first.store.getState().streamingReasoning).toBe("");
+  expect(outline.active.store.getState().plan?.steps[0]?.title).toBe("独立计划");
+  expect(first.store.getState().plan).toBeNull();
+
+  finished.resolve("回复已保存");
+  expect(await Promise.all([sendFirst, sendSecond, sendOutline])).toEqual([true, true, true]);
+  for (const conversation of [first, second, outline.active]) {
+    const messages = conversation.store.getState().session?.messages ?? [];
+    expect(messages.map(({ role }) => role)).toEqual(["user", "assistant"]);
+  }
+});
+
+it("会话的审批、追问、草稿、提案、压缩和停止互不影响", async () => {
+  const workspace = createAgentWorkspace("work");
+  const areaStore = workspace.area("manuscript");
+  const first = areaStore.getState().active;
+  const question = {
+    question: "谁先出场？",
+    options: [],
+    multi_select: false,
+    allow_custom: true,
+  };
+  const proposal: AgentChange = {
+    id: "change-first",
+    kind: "edit",
+    path: firstPath,
+    before: "原稿",
+    after: "提案",
+  };
+  harness
+    .mockImplementationOnce(async (input) => {
+      if (await input.onApproval("list_files", "正文")) input.onProposal(proposal);
+      return null;
+    })
+    .mockImplementationOnce(async (input) => {
+      await input.onAskUser?.(question);
+      return input.signal?.aborted ? null : "已回答";
+    });
+  const firstSend = first.store
+    .getState()
+    .send("请求审批", firstPath, preferences, "strict", apply);
+  await vi.waitFor(() => expect(first.store.getState().approvalRequest?.target).toBe("正文"));
+  first.store.getState().setDraft("正文会话后续草稿");
+  areaStore.getState().start("独立草稿");
+  const second = areaStore.getState().active;
+  const secondSend = second.store
+    .getState()
+    .send("请求追问", firstPath, preferences, "strict", apply);
+  await vi.waitFor(() => expect(second.store.getState().userQuestion?.request).toEqual(question));
+  second.store.getState().userQuestion?.setDraft({ customText: "作者的回答草稿" });
+
+  areaStore.getState().select(first);
+  expect(first.store.getState().draft).toBe("正文会话后续草稿");
+  expect(first.store.getState().userQuestion).toBeNull();
+  expect(second.store.getState().approvalRequest).toBeNull();
+  expect(second.store.getState().userQuestion?.draft.customText).toBe("作者的回答草稿");
+  first.store.getState().approvalRequest?.decide(true);
+  await firstSend;
+  expect(first.store.getState().proposals).toEqual([proposal]);
+  expect(second.store.getState().proposals).toEqual([]);
+  expect(second.store.getState().userQuestion).not.toBeNull();
+  second.store.getState().stop();
+  await secondSend;
+  expect(runFor("请求审批").signal?.aborted).toBe(false);
+  expect(runFor("请求追问").signal?.aborted).toBe(true);
+  expect(second.store.getState().userQuestion).toBeNull();
+  await first.store.getState().decide(proposal.id);
+  expect(ipc.agentDiscardChange).toHaveBeenCalledWith(proposal.id);
+
+  const summary = deferred<AgentMessage>();
+  compact.mockReturnValue(summary.promise);
+  const compress = first.store.getState().compact(preferences);
+  expect(first.store.getState().compacting).toBe(true);
+  expect(second.store.getState().compacting).toBe(false);
+  harness.mockRejectedValueOnce(new Error("第二段会话超时"));
+  await second.store.getState().send("继续请求", firstPath, preferences, "strict", apply);
+  expect(second.store.getState().error).toBe("第二段会话超时");
+  expect(first.store.getState().error).toBe("");
+  summary.resolve({ role: "notice", content: "第一段会话已压缩" });
+  expect(await compress).toBe(true);
+  expect(first.store.getState().session?.messages.at(-1)?.content).toBe("第一段会话已压缩");
+  expect(second.store.getState().session?.messages.at(-1)?.content).toBe("继续请求");
+});
+
+it("只在工作区释放时取消所有会话，失效的审批回调不能继续操作", async () => {
+  const workspace = createAgentWorkspace("work");
+  const manuscript = workspace.area("manuscript").getState().active;
+  const outline = workspace.area("outline").getState().active;
+  harness.mockImplementation(async (input) => {
+    if (await input.onApproval("list_files", input.area)) {
+      await input.onApply(
+        { id: "unexpected", kind: "edit", path: firstPath, before: "", after: "" },
+        { kind: "write" },
+      );
+    }
+    return null;
+  });
+  const requests = [
+    manuscript.store.getState().send("正文任务", firstPath, preferences, "strict", apply),
+    outline.store.getState().send("大纲任务", secondPath, preferences, "strict", apply),
+  ];
+  await vi.waitFor(() => expect(outline.store.getState().approvalRequest).not.toBeNull());
+  const approval = manuscript.store.getState().approvalRequest;
+  workspace.reset();
+  approval?.decide(true);
+  await Promise.all(requests);
+  expect(apply).not.toHaveBeenCalled();
+  expect(runFor("正文任务").signal?.aborted).toBe(true);
+  expect(runFor("大纲任务").signal?.aborted).toBe(true);
+  expect(workspace.area("manuscript").getState().history).toEqual([]);
+  expect(workspace.area("outline").getState().history).toEqual([]);
+});
+
+it("准备 IPC 挂起期间切换文稿仍使用发起时的选区，发送失败后回到原草稿", async () => {
+  const workspace = createAgentWorkspace("work");
+  const manuscript = workspace.area("manuscript").getState().active;
+  const prepare = deferred<[]>();
+  ipc.getAgentSettings.mockReturnValueOnce(prepare.promise);
+  harness.mockResolvedValueOnce(null);
+  useEditorStore.setState({ activePath: firstPath, dirty: true });
+  registerEditorSelectionGetter(() => ({
+    selection_text: "开场",
+    selection_start_line: 2,
+    selection_end_line: 2,
+    surrounding_context: "开场剧情",
+  }));
+  const send = manuscript.store
+    .getState()
+    .send("修改选区", firstPath, preferences, "strict", apply);
+  useEditorStore.setState({ activePath: secondPath, dirty: false });
+  registerEditorSelectionGetter(null);
+  prepare.resolve([]);
+  await send;
+  expect(runFor("修改选区").editorContext).toMatchObject({
+    active_path: firstPath,
+    selection_text: "开场",
+    dirty: true,
+  });
+
+  const outline = workspace.area("outline").getState().active;
+  outline.store.getState().setDraft("没有发出去的输入");
+  ipc.agentCreateSession.mockRejectedValueOnce(new Error("写入暂不可用"));
+  expect(
+    await outline.store.getState().send("没有发出去的输入", null, preferences, "strict", apply),
+  ).toBe(false);
+  expect(outline.store.getState().draft).toBe("没有发出去的输入");
+  expect(manuscript.store.getState().draft).toBe("");
+  expect(outline.store.getState().error).toBe("写入暂不可用");
+  expect(manuscript.store.getState().error).toBe("");
+});

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
 import { agentComplete, type AgentSession } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { waitForModel } from "./model-request";
 import type { ToolName } from "./tools/registry";
 
 const t = zhCN.agent;
@@ -55,6 +56,7 @@ export async function reviewOperation(
     before: string | undefined;
     shell?: string;
   },
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (!operation.goal.trim()) return t.reviewFailed;
   const messages = [
@@ -62,7 +64,10 @@ export async function reviewOperation(
     { role: "user", content: JSON.stringify(operation) },
   ];
   try {
-    const raw = await agentComplete(JSON.stringify({ messages, tools: [] }), preferences, () => {});
+    const raw = await waitForModel(
+      agentComplete(JSON.stringify({ messages, tools: [] }), preferences, () => {}),
+      signal,
+    );
     const reply = response.parse(JSON.parse(raw));
     const content = reply.content.trim();
     const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(content);

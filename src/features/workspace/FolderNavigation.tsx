@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  House,
   LayoutGrid,
   Paperclip,
   PenLine,
@@ -18,10 +19,11 @@ import { PreferenceSidebar } from "../preference/PreferenceSidebar";
 import { SkillTreeSidebar } from "../skills/SkillTreeSidebar";
 import { ActivityRailView } from "../tree/ActivityRail";
 import { clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "../tree/store";
-import type { WorkspaceArea } from "./useWorkspaceFolder";
+import type { WorkspaceArea, WorkspaceView } from "./useWorkspaceFolder";
 import type { useWorkFolders } from "./use-work-folders";
 import { WritingFileTree } from "./writing-file-tree";
 import { MaterialShelf } from "./material-shelf";
+import { HomeFileTree } from "./home-file-tree";
 
 const t = zhCN.workFolders;
 const tt = zhCN.tree;
@@ -43,6 +45,7 @@ function VagueIcon() {
 }
 
 const railItems = [
+  { id: "home", ...t.areas.home, icon: <House size={20} strokeWidth={1.5} /> },
   { id: "manuscript", ...t.areas.manuscript, icon: <BookOpen size={20} strokeWidth={1.5} /> },
   { id: "outline", ...t.areas.outline, icon: <VagueIcon /> },
   { id: "entry", ...t.areas.entry, icon: <Archive size={20} strokeWidth={1.5} /> },
@@ -76,8 +79,8 @@ const sectionIcons = {
 
 interface FolderNavigationProps {
   workId: string;
-  selected: WorkspaceArea;
-  onSelect: (folder: WorkspaceArea) => Promise<boolean>;
+  selected: WorkspaceView;
+  onSelect: (folder: WorkspaceView) => Promise<boolean>;
   onJumpToSkill: (skillId?: string) => void;
   onJumpToPreference: () => void;
   activePath: string | null;
@@ -160,6 +163,7 @@ export function FolderNavigation({
       <aside
         aria-label={area.en}
         aria-hidden={!visible}
+        inert={!visible}
         style={{ width: visible ? sidebarWidth : 0 }}
         className={`h-full overflow-hidden bg-panel ${resizing ? "" : "transition-[width] duration-160 ease-out motion-reduce:transition-none"} ${visible ? "border-r border-line" : "border-r-0"}`}
       >
@@ -209,6 +213,8 @@ export function FolderNavigation({
                 </div>
               ) : !folders ? (
                 <p className="px-2 py-2 text-[12px] text-ink-faint">{t.loading}</p>
+              ) : selected === "home" ? (
+                <HomeFileTree folders={folders} onOpen={onOpen} />
               ) : (
                 areaFolders[selected].map((id) => {
                   const folder = folders.find((folder) => folder.id === id);

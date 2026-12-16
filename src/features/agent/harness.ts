@@ -41,7 +41,8 @@ import {
   type SkillTree,
 } from "../../ipc/client";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
-import { getEditorContextSnapshot } from "../editor/store";
+import { getEditorContextSnapshot, type EditorContextSnapshot } from "../editor/store";
+import { waitForModel } from "./model-request";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { formatAgentTreeSummary } from "./agent-tree";
 import { compactConversation } from "./compaction";
@@ -151,7 +152,11 @@ export type ApprovalFallback = {
     target_path?: string | null;
   };
 };
-export type ApplyChange = (proposal: AgentChange, approval: AgentApproval) => Promise<void>;
+export type ApplyChange = (
+  proposal: AgentChange,
+  approval: AgentApproval,
+  signal?: AbortSignal,
+) => Promise<void>;
 
 class OperationStopped extends Error {
   constructor(message?: string) {
@@ -617,6 +622,7 @@ export async function runHarness({
   preferences,
   history,
   activePath,
+  editorContext,
   skillTree,
   allowShell = false,
   contextWindowTokens,
@@ -645,6 +651,7 @@ export async function runHarness({
   preferences: AgentSession["preferences"];
   history: ChatMessage[];
   activePath: string | null;
+  editorContext?: EditorContextSnapshot;
   allowShell?: boolean;
   skillTree?: SkillTree | null | undefined;
   contextWindowTokens?: number | null;
@@ -744,15 +751,19 @@ export async function runHarness({
       allowed = await onApproval(tool, target);
     } else if (permission === "auto") {
       onTool?.(tool, true, target);
-      const reason = await reviewOperation(preferences, {
-        goal: last?.role === "user" ? last.content : "",
-        area: reviewArea,
-        activePath,
-        tool,
-        args,
-        before,
-        ...(tool === "run_command" && shellInfo ? { shell: shellInfo.display_name } : {}),
-      });
+      const reason = await reviewOperation(
+        preferences,
+        {
+          goal: last?.role === "user" ? last.content : "",
+          area: reviewArea,
+          activePath,
+          tool,
+          args,
+          before,
+          ...(tool === "run_command" && shellInfo ? { shell: shellInfo.display_name } : {}),
+        },
+        signal,
+      );
       if (signal?.aborted) throw new OperationStopped(t.stopped);
       if (!isCurrent()) throw new OperationStopped();
       if (reason) {
@@ -1026,7 +1037,7 @@ export async function runHarness({
       }
       case "get_editor_context": {
         toolArgs.get_editor_context.parse(args);
-        const ctx = getEditorContextSnapshot();
+        const ctx = editorContext ?? getEditorContextSnapshot();
         const target = ctx.active_path ?? t.wholeWork;
         meta.target = target;
         await authorize(name, target, {});
@@ -1515,7 +1526,10 @@ export async function runHarness({
             mode: "auto",
             ...(signal ? { signal } : {}),
           });
-          if (!active()) return null;
+          if (!active()) {
+            if (signal?.aborted && isCurrent()) onNotice(t.stopped);
+            return null;
+          }
           onCompacted(compactNotice);
           const preservedTail = messages.slice(Math.max(1, messages.length - 4));
           messages.splice(
@@ -1534,6 +1548,10 @@ export async function runHarness({
       }
     }
 
+    if (!active()) {
+      if (signal?.aborted && isCurrent()) onNotice(t.stopped);
+      return null;
+    }
     let receiving = true;
     const completePromise = onReasoning
       ? agentComplete(
@@ -1546,16 +1564,19 @@ export async function runHarness({
             if (receiving && active()) onReasoning(reasoning);
           },
         )
-      : agentComplete(
-          JSON.stringify({ messages, tools: availableTools }),
-          preferences,
-          (text) => {
-            if (receiving && active()) onText(text);
-          },
-        );
-    const raw = await completePromise.finally(() => {
+      : agentComplete(JSON.stringify({ messages, tools: availableTools }), preferences, (text) => {
+          if (receiving && active()) onText(text);
+        });
+    let raw: string;
+    try {
+      raw = await waitForModel(completePromise, signal);
+    } catch (err) {
+      if (!signal?.aborted) throw err;
+      if (isCurrent()) onNotice(t.stopped);
+      return null;
+    } finally {
       receiving = false;
-    });
+    }
     if (signal?.aborted) {
       if (isCurrent()) onNotice(t.stopped);
       return null;

@@ -1159,7 +1159,6 @@ describe("一级目录导航", () => {
       ["全部资料", "material", "资料助手"],
       ["Forge", "board", "工作台助手"],
       ["Tutorial", "guide", "指南助手"],
-      ["Preference", "preference", "总领助手"],
       ["After", "manuscript", "写作助手"],
     ] as const) {
       await click(tab);
@@ -1172,6 +1171,242 @@ describe("一级目录导航", () => {
     }
   });
 
+  it("Home 直接进入总领助手并沿用旧历史，Preference 只保留作品偏好与角色说明", async () => {
+    mocks.agentListSessions.mockResolvedValue([
+      { id: "coordinator", title: "全书进度", updated_at: "2026-11-24T12:00:00Z" },
+    ]);
+    await click("Home");
+    const home = container.querySelector('aside[aria-label="总领助手"]:not([hidden])');
+    expect(home?.querySelector("textarea")).toBeTruthy();
+    expect(home?.querySelector('[aria-label="展开助手"]')).toBeNull();
+    expect(mocks.agentListSessions).toHaveBeenCalledExactlyOnceWith("1", "preference");
+    await click("返回会话历史");
+    expect(home?.textContent).toContain("全书进度");
+    await click("Preference");
+    expect(container.querySelector('button[aria-label="总领助手"]')).toBeNull();
+    expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
+    expect(container.textContent).toContain("作品概况与总纲");
+  });
+
+  it("Home 目录能跨区打开同名文稿，保存失败时不能离开编辑器", async () => {
+    await click("Home");
+    const tree = container.querySelector('aside[aria-label="Home"] nav');
+    expect(tree?.querySelectorAll("section")).toHaveLength(6);
+    await click("正文/第二卷");
+    await click(secondDraft);
+    expect(useEditorStore.getState().activePath).toBe(secondDraft);
+    expect(
+      container.querySelector('button[title="After · 正文"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    registerEditorContentGetter(() => "正在修改第二卷");
+    await actAndFlush(() => useEditorStore.getState().markDirtyFromEditor());
+    mocks.saveFile.mockRejectedValue(new Error("磁盘忙"));
+    await click("Home");
+    expect(useEditorStore.getState()).toMatchObject({ activePath: secondDraft, dirty: true });
+    expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
+  });
+
+  it("展开再收回助手时保持文稿挂载、未保存状态和对话草稿", async () => {
+    await click("正文/第一卷");
+    await click(firstDraft);
+    await click("写作助手");
+    await click("新对话");
+    const input = container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea")!;
+    registerEditorContentGetter(() => "暂未保存的段落");
+    await actAndFlush(() => {
+      useEditorStore.getState().markDirtyFromEditor();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "尚未发送",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("展开助手");
+    expect(container.querySelector('nav[aria-label="工作区分类"]')).toBeTruthy();
+    await click("收回助手");
+    expect(container.querySelector("#writing-assistant textarea")).toBe(input);
+    expect(input.value).toBe("尚未发送");
+    expect(useEditorStore.getState()).toMatchObject({ activePath: firstDraft, dirty: true });
+    expect(mocks.openFile).toHaveBeenCalledTimes(1);
+    expect(mocks.saveFile).not.toHaveBeenCalled();
+  });
+
+  it("同区会话与 Home 可同时生成，关闭面板和切区后回复仍按原会话写回", async () => {
+    const sessions = new Map<string, client.AgentSession>();
+    const finish: ((content: string) => void)[] = [];
+    mocks.agentCreateSession.mockImplementation(
+      (_work, area: string, preferences: client.AgentSession["preferences"]) => {
+        const id = area + "-" + sessions.size;
+        const summary = { id, title: id, updated_at: "2026-11-24T12:00:00Z" };
+        const session = { summary, preferences, messages: [] };
+        sessions.set(id, session);
+        return Promise.resolve(session);
+      },
+    );
+    mocks.agentListSessions.mockImplementation((_work, area: string) =>
+      Promise.resolve(
+        [...sessions.values()].filter((s) => s.summary.id.startsWith(area)).map((s) => s.summary),
+      ),
+    );
+    mocks.agentLoadSession.mockImplementation((_work, _area, id: string) =>
+      Promise.resolve(sessions.get(id)),
+    );
+    mocks.agentUpdateSession.mockImplementation(
+      (_work, area: string, id: string, update: { messages: client.AgentMessage[] }) => {
+        const session = sessions.get(id)!;
+        if (!id.startsWith(area)) throw new Error("对话归属错误");
+        const next = { ...session, messages: [...session.messages, ...update.messages] };
+        sessions.set(id, next);
+        return Promise.resolve(next);
+      },
+    );
+    mocks.agentComplete.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          finish.push((content) => resolve(JSON.stringify({ role: "assistant", content })));
+        }),
+    );
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("第一章");
+    await click("返回会话历史");
+    await click("新对话");
+    await sendAgentMessage("第二章");
+    await click("关闭写作助手");
+    await click("Home");
+    await sendAgentMessage("全书");
+    expect(finish).toHaveLength(3);
+    await actAndFlush(() => finish[1]!("第二章反馈"));
+    await actAndFlush(() => finish[0]!("第一章反馈"));
+    expect(container.querySelector("#writing-assistant")?.textContent).not.toContain("章反馈");
+    await click("After");
+    await actAndFlush(() => finish[2]!("全书反馈"));
+    const transcripts = [...sessions.values()].map((session) =>
+      session.messages.map((m) => m.content),
+    );
+    expect(transcripts).toEqual([
+      ["第一章", "第一章反馈"],
+      ["第二章", "第二章反馈"],
+      ["全书", "全书反馈"],
+    ]);
+    await click("写作助手");
+    const first = container.querySelector<HTMLButtonElement>(
+      '#writing-assistant li button:has(span[title="manuscript-0"])',
+    );
+    expect(first).toBeTruthy();
+    await actAndFlush(() => first?.click());
+    const log = container.querySelector('#writing-assistant [role="log"]');
+    expect(log?.textContent).toContain("第一章反馈");
+    expect(log?.textContent).not.toContain("第二章反馈");
+  });
+
+  it("后台会话的写入按顺序执行，并保留各自发起时的分区", async () => {
+    const sessions = new Map<string, client.AgentSession>();
+    mocks.agentCreateSession.mockImplementation(
+      (_work, area: string, preferences: client.AgentSession["preferences"]) => {
+        const session = {
+          summary: { id: area, title: null, updated_at: "2026-11-24T12:00:00Z" },
+          preferences,
+          messages: [],
+        };
+        sessions.set(area, session);
+        return Promise.resolve(session);
+      },
+    );
+    mocks.agentUpdateSession.mockImplementation(
+      (_work, _area, id: string, update: { messages: client.AgentMessage[] }) => {
+        const session = sessions.get(id);
+        if (!session) throw new Error("找不到测试会话");
+        const next = { ...session, messages: [...session.messages, ...update.messages] };
+        sessions.set(id, next);
+        return Promise.resolve(next);
+      },
+    );
+
+    const reply: ((content: string) => void)[] = [];
+    const holdReply = () => new Promise<string>((resolve) => reply.push(resolve));
+    mocks.agentComplete
+      .mockImplementationOnce(holdReply)
+      .mockImplementationOnce(holdReply)
+      .mockResolvedValue(JSON.stringify({ role: "assistant", content: "已完成。" }));
+    const manuscriptPath = "正文/新章节.md";
+    const outlinePath = "大纲/新计划.md";
+    mocks.agentProposeChange
+      .mockResolvedValueOnce({
+        id: "manuscript-change",
+        kind: "create",
+        path: manuscriptPath,
+        before: null,
+        after: "正文内容",
+      })
+      .mockResolvedValueOnce({
+        id: "outline-change",
+        kind: "create",
+        path: outlinePath,
+        before: null,
+        after: "大纲内容",
+      });
+    let completeFirstWrite!: (path: string) => void;
+    const firstWrite = new Promise<string>((resolve) => {
+      completeFirstWrite = resolve;
+    });
+    mocks.agentApplyChange.mockReturnValueOnce(firstWrite).mockResolvedValueOnce(outlinePath);
+
+    await click("写作助手");
+    await click("新对话");
+    await click("权限模式 · 严格模式");
+    await click("完全模式");
+    await sendAgentMessage("新建一章正文");
+    await click("Vague");
+    await click("剧情助手");
+    await click("新对话");
+    await sendAgentMessage("新建一篇大纲");
+    expect(reply).toHaveLength(2);
+
+    await actAndFlush(() =>
+      reply[0]?.(agentToolReply("propose_create_file", { name: "新章节.md", content: "正文内容" })),
+    );
+    await actAndFlush(() =>
+      reply[1]?.(agentToolReply("propose_create_file", { name: "新计划.md", content: "大纲内容" })),
+    );
+    expect(mocks.agentProposeChange).toHaveBeenCalledTimes(2);
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "manuscript", "manuscript-change", {
+      kind: "write",
+    });
+
+    await actAndFlush(() => completeFirstWrite(manuscriptPath));
+    expect(mocks.agentApplyChange.mock.calls).toEqual([
+      ["1", "manuscript", "manuscript-change", { kind: "write" }],
+      ["1", "outline", "outline-change", { kind: "write" }],
+    ]);
+  });
+
+  it("待审批的会话留在后台，返回后只执行明确允许的那项操作", async () => {
+    mockAgentConversation();
+    mocks.agentComplete
+      .mockResolvedValueOnce(agentToolReply("list_files", {}))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已完成目录核查" }));
+    mocks.agentListFiles.mockResolvedValue([firstDraft]);
+    await click("写作助手");
+    await click("新对话");
+    await sendAgentMessage("帮我查看正文目录");
+    await click("返回会话历史");
+    await click("新对话");
+    expect(container.querySelector("#writing-assistant")?.textContent).not.toContain("允许一次");
+    await click("Home");
+    await click("After");
+    await click("写作助手");
+    const pending = container.querySelector<HTMLButtonElement>("#writing-assistant li button");
+    expect(pending?.textContent).toContain("待处理");
+    expect(mocks.agentListFiles).not.toHaveBeenCalled();
+    await actAndFlush(() => pending?.click());
+    await click("允许一次");
+    expect(mocks.agentListFiles).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('#writing-assistant [role="log"]')?.textContent).toContain(
+      "已完成目录核查",
+    );
+  });
+
   it("就地展开同名旧稿并保存到所选原路径", async () => {
     const navigation = container.querySelector('nav[aria-label="工作区分类"]');
     expect(
@@ -1179,7 +1414,7 @@ describe("一级目录导航", () => {
         navigation?.querySelectorAll("button[aria-pressed]") ?? [],
         (item) => item.textContent,
       ),
-    ).toEqual(["After", "Vague", "Before", "Forge", "Tutorial", "Preference"]);
+    ).toEqual(["Home", "After", "Vague", "Before", "Forge", "Tutorial", "Preference"]);
     const outlineIcon = navigation?.querySelector('button[title="Vague · 大纲"] svg');
     const manuscriptIcon = navigation?.querySelector('button[title="After · 正文"] svg');
     expect(outlineIcon?.getAttribute("width")).toBe("20");

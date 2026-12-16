@@ -10,6 +10,7 @@ import {
   formatCompactTokens,
   sliceAfterLatestCompaction,
 } from "./context";
+import { waitForModel } from "./model-request";
 
 const tc = zhCN.agent.contextWindow;
 
@@ -75,7 +76,7 @@ export async function compactConversation({
     throw new Error(zhCN.agent.stopped);
   }
 
-  const raw = await agentComplete(
+  const request = agentComplete(
     JSON.stringify({
       messages: [
         { role: "system", content: compactSystemPrompt },
@@ -89,6 +90,7 @@ export async function compactConversation({
     preferences,
     () => {},
   );
+  const raw = await waitForModel(request, signal);
 
   if (signal?.aborted) {
     throw new Error(zhCN.agent.stopped);

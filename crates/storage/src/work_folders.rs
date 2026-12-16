@@ -58,11 +58,7 @@ pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec
                 .filter(|(key, _)| key.starts_with(&prefix))
                 .map(|(_, path)| path.clone())
                 .collect();
-            let directories = if matches!(
-                kind,
-                FileKind::Outline | FileKind::Manuscript | FileKind::Entry
-            ) && let Ok(path) = WorkPath::new(directory.as_str())
-            {
+            let directories = if let Ok(path) = WorkPath::new(directory.as_str()) {
                 match root.list_directory_entries(&path, false) {
                     Ok(entries) => entries
                         .into_iter()

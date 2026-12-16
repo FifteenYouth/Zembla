@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
@@ -18,15 +18,18 @@ import {
 import { zhCN } from "../i18n/zh-CN";
 import {
   agentApplyChange,
+  agentListMaterials,
   closeWork,
   createWorkDraft,
   createWorkFolder,
   listWorkFolders,
   trashWorkEntry,
   type WorkFileEntry,
+  type WorkFolder,
   type WorkFolderId,
   type AgentApproval,
   type AgentChange,
+  type AgentMaterialItem,
 } from "../ipc/client";
 import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
 import type { AgentPermission, NavigateResult } from "../features/agent/harness";
@@ -38,12 +41,14 @@ import { skillsChangedEvent, useSkillTreeStore } from "../features/skills/store"
 import { FolderNavigation } from "../features/workspace/FolderNavigation";
 import { EntryDialog, type EntryTarget } from "../features/workspace/entry-dialog";
 import { EntryLibrary } from "../features/workspace/entry-library";
-import { MaterialLibrary } from "../features/workspace/material-library";
+import { MaterialLibrary, MaterialPreviewDialog } from "../features/workspace/material-library";
+import { materialShelfName } from "../features/workspace/material-path";
 import { useWorkFolders } from "../features/workspace/use-work-folders";
 import {
   isWritingFolder,
   useWorkspaceFolder,
   type WorkspaceArea,
+  type WorkspaceView,
 } from "../features/workspace/useWorkspaceFolder";
 
 const tw = zhCN.workspace;
@@ -65,6 +70,8 @@ export function App({
   startupFailed = false,
 }: { initialWork?: WorkInfo | null; startupFailed?: boolean } = {}) {
   const [work, setWork] = useState<WorkInfo | null>(initialWork);
+  const [updatedTitle, setUpdatedTitle] = useState<string | null>(null);
+  const workTitle = updatedTitle ?? work?.title;
   useBackupTimer(work);
   const backupError = useBackup((s) => s.error);
   const indent = usePreferences((s) => s.prefs.indent);
@@ -72,8 +79,11 @@ export function App({
     useEditorStore.setState({ paragraphIndent: indent });
   }, [indent]);
   const workRef = useRef(work);
-  useEffect(() => {
+  useLayoutEffect(() => {
     workRef.current = work;
+    return () => {
+      workRef.current = null;
+    };
   }, [work]);
   const [closing, setClosing] = useState(false);
 
@@ -81,13 +91,17 @@ export function App({
   const [agentView, setAgentView] = useState<{
     area: WorkspaceArea;
     panel: "history" | "chat";
+    expanded?: boolean;
   } | null>(null);
+  const [homePanel, setHomePanel] = useState<"history" | "chat">("chat");
   const [agentPermission, setAgentPermission] = useState<AgentPermission>("strict");
   const [applyingAgentChange, setApplyingAgentChange] = useState(false);
+  const agentWriteQueue = useRef(Promise.resolve());
   const [folderRevision, setFolderRevision] = useState(0);
   const [selectedEntryDirectory, setEntryDirectory] = useState<string | null>(null);
   const [materialShelf, setMaterialShelf] = useState<string | null>(null);
   const [entryTarget, setEntryTarget] = useState<EntryTarget | null>(null);
+  const [materialPreview, setMaterialPreview] = useState<AgentMaterialItem | null>(null);
   const entryCloseRequest = useRef<(() => void) | null>(null);
   const folderState = useWorkFolders(work, folderRevision);
   const entryFolder = folderState.folders?.find((folder) => folder.id === "entry");
@@ -105,17 +119,36 @@ export function App({
     beginFileAction,
     endFileAction,
     selectedFolder,
+    getSelectedFolder,
     selectFolder,
     followRenamedFile,
     resetFolder,
   } = useWorkspaceFolder();
   useEffect(() => {
-    usePreferences.setState({ work, outline: selectedFolder === "outline" });
-  }, [work, selectedFolder]);
+    usePreferences.setState({
+      work: work && updatedTitle !== null ? { ...work, title: updatedTitle } : work,
+      outline: selectedFolder === "outline",
+    });
+  }, [work, selectedFolder, updatedTitle]);
   useReadingPosition(work?.id, work?.path, selectFolder, setDraftNotice);
-  const agentPanel = agentView?.area === selectedFolder ? agentView.panel : "closed";
+  const inHome = selectedFolder === "home";
+  const canOpenAgent = !inHome && selectedFolder !== "preference";
+  const agentArea: WorkspaceArea = inHome ? "preference" : selectedFolder;
+  const agentPanel = inHome
+    ? homePanel
+    : canOpenAgent && agentView?.area === agentArea
+      ? agentView.panel
+      : "closed";
   const assistantTrigger = useRef<HTMLButtonElement>(null);
   const agentVisible = agentPanel !== "closed";
+  const agentExpanded = inHome || (agentVisible && Boolean(agentView?.expanded));
+  const restoreAssistantFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!agentVisible && restoreAssistantFocus.current) {
+      restoreAssistantFocus.current = false;
+      assistantTrigger.current?.focus();
+    }
+  }, [agentVisible]);
   const canEditFiles = isWritingFolder(selectedFolder);
   const selectedPath = useEditorStore((s) => s.activePath);
   const selectedLabel = selectedPath?.split("/").at(-1) ?? null;
@@ -190,7 +223,9 @@ export function App({
           const { from, to } = parsed.data;
           setEntryDirectory((directory) => {
             if (directory === from) return to;
-            return directory?.startsWith(`${from}/`) ? to + directory.slice(from.length) : directory;
+            return directory?.startsWith(`${from}/`)
+              ? to + directory.slice(from.length)
+              : directory;
           });
           setFolderRevision((revision) => revision + 1);
         }),
@@ -222,7 +257,7 @@ export function App({
       if ((event.ctrlKey || event.metaKey) && event.key === "\\") {
         event.preventDefault();
         setSidebarVisible((visible) => !visible);
-      } else if (!canEditFiles || !selectedPath) {
+      } else if (!canEditFiles || !selectedPath || agentExpanded) {
         return;
       } else if ((event.ctrlKey || event.metaKey) && event.key === "/") {
         event.preventDefault();
@@ -244,7 +279,7 @@ export function App({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [work, canEditFiles, selectedPath, toggleEditorMode, openFindBar, saveCurrent]);
+  }, [work, canEditFiles, selectedPath, agentExpanded, toggleEditorMode, openFindBar, saveCurrent]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -296,8 +331,12 @@ export function App({
       resetFolder();
       setEntryDirectory(null);
       setMaterialShelf(null);
+      setMaterialPreview(null);
       setAgentView(null);
+      setHomePanel("chat");
       setDraftNotice("");
+      setUpdatedTitle(null);
+      workRef.current = null;
       setWork(null);
     } finally {
       endFileAction();
@@ -305,115 +344,118 @@ export function App({
     }
   }
 
-  async function onSelectFolder(folder: WorkspaceArea) {
+  async function onSelectFolder(folder: WorkspaceView) {
     const changed = await selectFolder(folder);
     if (changed) {
       setAgentView(null);
+      if (folder === "home") {
+        setHomePanel("chat");
+        setSidebarVisible(true);
+      }
       setDraftNotice("");
     }
     return changed;
   }
 
   async function onOpenFile(path: string) {
-    if (selectedFolder === "entry" || selectedFolder === "material") {
-      if (folderState.folders?.find((folder) => folder.id === selectedFolder)?.files.includes(path)) {
-        setEntryTarget({ kind: selectedFolder === "entry" ? "existing" : "material", path });
-      }
-      return;
-    }
-    if (!canEditFiles || !beginFileAction()) return;
-    setDraftNotice("");
-    try {
-      await openTargetFile(path);
-    } finally {
-      endFileAction();
-    }
+    const result = await navigateToTarget(path);
+    if (workRef.current === work && result.error) setDraftNotice(result.error);
   }
 
   async function navigateToTarget(targetPath: string, line?: number): Promise<NavigateResult> {
-    if (!work) return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
-    const folders = folderState.folders ?? (await listWorkFolders().catch(() => null));
+    const source = getSelectedFolder();
+    const blocked = { opened: false, error: tw.panelSwitchBlocked };
+    const unavailable = { opened: false, error: zhCN.editor.openFailed };
+    const stillInSource = () => workRef.current === work && getSelectedFolder() === source;
+    if (!work || !stillInSource() || entryCloseRequest.current || materialPreview) return blocked;
+
     const lower = targetPath.toLowerCase();
-    const matchedFolder = folders?.find((folder) =>
-      folder.files.some((file) => file.toLowerCase() === lower),
-    );
-    const resolvedPath =
-      matchedFolder?.files.find((file) => file.toLowerCase() === lower) ?? targetPath;
-    const rawId = matchedFolder?.id;
-    const targetArea: WorkspaceArea | undefined = rawId;
+    const matchesPath = (path: string) => path.toLowerCase() === lower;
+    const findFolder = (folders: WorkFolder[] | null) =>
+      folders?.find((folder) => folder.files.some(matchesPath));
+    const cachedFolders = folderState.folders;
+    const cachedMatch = findFolder(cachedFolders);
+    const folders = cachedMatch ? cachedFolders : await listWorkFolders().catch(() => null);
+    if (!stillInSource()) return blocked;
+    const folder = cachedMatch ?? findFolder(folders);
+    const materialFolder = folders?.find((item) => item.id === "material");
+    let preview: AgentMaterialItem | undefined;
+    if (
+      !isMarkdownPath(targetPath) &&
+      (folder?.id === "material" ||
+        (!folder &&
+          materialFolder &&
+          lower.startsWith(`${materialFolder.directory.toLowerCase()}/`)))
+    ) {
+      const items = await agentListMaterials(work.id).catch(() => []);
+      if (!stillInSource()) return blocked;
+      preview = items.find((item) => matchesPath(item.path));
+      if (!preview) return unavailable;
+    }
+    const targetArea = folder?.id ?? (preview ? "material" : undefined);
+    const resolvedPath = folder?.files.find(matchesPath) ?? preview?.path ?? targetPath;
+    if (!targetArea) return unavailable;
 
+    let destination: WorkspaceArea = targetArea;
+    let skillId: string | undefined;
     if (targetArea === "guide") {
-      if (selectedFolder !== "guide") {
-        const switched = await onSelectFolder("guide");
-        if (!switched) {
-          return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
-        }
+      let { tree } = useSkillTreeStore.getState();
+      let node = tree && findSkillNodeById(tree.root, resolvedPath);
+      if (!node) {
+        await loadSkillTree(work.id, { silent: true });
+        if (!stillInSource()) return blocked;
+        tree = useSkillTreeStore.getState().tree;
+        node = tree && findSkillNodeById(tree.root, resolvedPath);
       }
-      const tree = useSkillTreeStore.getState().tree;
-      const matchedNode = tree ? findSkillNodeById(tree.root, resolvedPath) : null;
-      if (matchedNode?.is_root) {
-        await onSelectFolder("preference");
-        return { opened: true, area: "preference" };
-      }
-      if (matchedNode) {
-        selectSkillNode(matchedNode.id);
-      }
-      return { opened: true, area: "guide" };
+      if (node?.is_root) destination = "preference";
+      else skillId = node?.id;
     }
 
-    if (targetArea === "entry" || targetArea === "material") {
-      setEntryTarget({
-        kind: targetArea === "entry" ? "existing" : "material",
-        path: resolvedPath,
-      });
-      return { opened: true, area: targetArea };
-    }
-
-    if (targetArea === "outline" || targetArea === "manuscript") {
-      if (selectedFolder !== targetArea) {
-        const switched = await onSelectFolder(targetArea);
-        if (!switched) {
-          return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
-        }
-      }
-      if (!beginFileAction()) {
-        return { opened: false, error: zhCN.workspace.panelSwitchBlocked };
-      }
-      setDraftNotice("");
+    if (source !== destination && !(await onSelectFolder(destination))) return blocked;
+    if (workRef.current !== work || getSelectedFolder() !== destination) return blocked;
+    setDraftNotice("");
+    if (isWritingFolder(destination)) {
+      if (!beginFileAction()) return blocked;
       try {
         await openTargetFile(resolvedPath);
-        if (useEditorStore.getState().activePath?.toLowerCase() !== lower) {
-          return { opened: false, error: zhCN.editor.openFailed };
-        }
-        if (line !== undefined) {
-          useEditorStore.getState().revealLine(line);
-        }
-        return { opened: true, area: targetArea };
+        const editor = useEditorStore.getState();
+        if (editor.activePath?.toLowerCase() !== lower) return blocked;
+        if (editor.error) return unavailable;
+        if (line !== undefined) editor.revealLine(line);
       } finally {
         endFileAction();
       }
+    } else if (destination === "entry") {
+      const parent = resolvedPath.slice(0, resolvedPath.lastIndexOf("/"));
+      setEntryDirectory(parent);
+      setEntryTarget({ kind: "existing", path: resolvedPath });
+    } else if (destination === "material") {
+      if (materialFolder)
+        setMaterialShelf(materialShelfName(resolvedPath, materialFolder.directory));
+      if (preview) setMaterialPreview(preview);
+      else setEntryTarget({ kind: "material", path: resolvedPath });
+    } else if (skillId) {
+      selectSkillNode(skillId);
+    } else if (destination === "board" || destination === "guide") {
+      setEntryTarget({ kind: "existing", path: resolvedPath });
     }
-
-    return {
-      opened: false,
-      ...(targetArea ? { area: targetArea } : {}),
-      error: zhCN.workspace.selectPrompt,
-    };
+    setAgentView((current) => (current?.expanded ? { ...current, expanded: false } : current));
+    return { opened: true, area: destination };
   }
 
   async function showEntryDirectory(directory: string | null) {
-    if (selectedFolder !== "entry" && !(await onSelectFolder("entry"))) return false;
+    if (getSelectedFolder() !== "entry" && !(await onSelectFolder("entry"))) return false;
     setEntryDirectory(directory);
     return true;
   }
 
   async function showMaterialShelf(shelf: string | null) {
-    if (selectedFolder === "material" || (await onSelectFolder("material")))
+    if (getSelectedFolder() === "material" || (await onSelectFolder("material")))
       setMaterialShelf(shelf);
   }
 
   async function jumpToSkill(skillId?: string) {
-    if (selectedFolder !== "guide") {
+    if (getSelectedFolder() !== "guide") {
       const switched = await onSelectFolder("guide");
       if (!switched) return;
     }
@@ -423,9 +465,18 @@ export function App({
   }
 
   async function jumpToPreference() {
-    if (selectedFolder !== "preference") {
+    if (getSelectedFolder() !== "preference") {
       await onSelectFolder("preference");
     }
+  }
+
+  function askMaterialAssistant(path: string) {
+    setAgentView({ area: "material", panel: "chat" });
+    window.dispatchEvent(
+      new CustomEvent(agentPrefillEvent, {
+        detail: { area: "material", text: zhCN.before.materialAssistantPrefill(path) },
+      }),
+    );
   }
 
   async function onCreateDraft(folder: WorkFolderId, title: string, parent: string | null) {
@@ -492,44 +543,69 @@ export function App({
 
   const canSwitchMode = isMarkdownPath(selectedPath);
 
-  async function applyAgentChange(proposal: AgentChange, approval: AgentApproval) {
-    if (!work || work.read_only || !beginFileAction()) throw new Error(zhCN.agent.applyFailed);
-    try {
+  function toggleAgentExpanded() {
+    setAgentView((current) => (current ? { ...current, expanded: !current.expanded } : current));
+  }
+
+  function applyAgentChange(
+    area: WorkspaceArea,
+    proposal: AgentChange,
+    approval: AgentApproval,
+    signal?: AbortSignal,
+  ) {
+    // 后台会话可以同时提交变更，同一作品的文件动作仍须依次进行。
+    const request = agentWriteQueue.current.then(async () => {
+      signal?.throwIfAborted();
+      if (!work || workRef.current !== work || work.read_only || !beginFileAction()) {
+        throw new Error(zhCN.agent.applyFailed);
+      }
       const editor = useEditorStore.getState();
       const current = editor.activePath;
-      if (
-        current?.toLowerCase() === proposal.path.toLowerCase() &&
-        (editor.dirty || editor.saving || editor.composing)
-      ) {
-        throw new Error(zhCN.agent.saveFirst);
-      }
-      setApplyingAgentChange(true);
-      const path = await agentApplyChange(work.id, selectedFolder, proposal.id, approval);
-      const guidesDir = (useSkillTreeStore.getState().tree?.guides_dir ?? "指南").toLowerCase();
-      const guidesPrefix = `${guidesDir}/`;
-      const isGuideChange =
-        proposal.path.toLowerCase().startsWith(guidesPrefix) ||
-        path.toLowerCase().startsWith(guidesPrefix);
-      if (isGuideChange) {
-        await loadSkillTree(work.id, { silent: true });
-        if (typeof window !== "undefined") {
+      const affectsCurrent = current?.toLowerCase() === proposal.path.toLowerCase();
+      let renamedTo: string | null = null;
+      try {
+        if (affectsCurrent && (editor.dirty || editor.saving || editor.composing)) {
+          throw new Error(zhCN.agent.saveFirst);
+        }
+        if (affectsCurrent) setApplyingAgentChange(true);
+        const path = await agentApplyChange(work.id, area, proposal.id, approval);
+        if (workRef.current !== work) return;
+        const guidesDir = useSkillTreeStore.getState().tree?.guides_dir ?? tf.folders.guide;
+        const guidesPrefix = `${guidesDir.toLowerCase()}/`;
+        if (
+          proposal.path.toLowerCase().startsWith(guidesPrefix) ||
+          path.toLowerCase().startsWith(guidesPrefix)
+        ) {
+          await loadSkillTree(work.id, { silent: true });
           window.dispatchEvent(new CustomEvent(skillsChangedEvent));
         }
-      }
-      if (current?.toLowerCase() === proposal.path.toLowerCase()) {
-        if (proposal.kind === "trash") clearEditor();
-        if (proposal.kind === "edit") await handleExternalFileChanged(current, "modified");
-        if (proposal.kind === "rename") {
-          await followRenamedFile(current, path, () => workRef.current?.id === work.id);
+        const latest = useEditorStore.getState();
+        if (current && affectsCurrent && latest.activePath === current) {
+          if (proposal.kind === "trash") {
+            if (latest.dirty || latest.saving || latest.composing) {
+              await handleExternalFileChanged(current, "removed");
+            } else {
+              clearEditor();
+            }
+          }
+          if (proposal.kind === "edit") await handleExternalFileChanged(current, "modified");
+          if (proposal.kind === "rename") renamedTo = path;
         }
+      } finally {
+        setFolderRevision((revision) => revision + 1);
+        if (affectsCurrent) setApplyingAgentChange(false);
+        endFileAction();
       }
-    } finally {
-      setFolderRevision((revision) => revision + 1);
-      setApplyingAgentChange(false);
-      endFileAction();
-    }
+      if (current && renamedTo) {
+        await followRenamedFile(current, renamedTo, () => workRef.current === work);
+      }
+    });
+    agentWriteQueue.current = request.catch(() => {});
+    return request;
   }
   const effectiveMode = canSwitchMode ? editorMode : "source";
+  const showEditorControls = canEditFiles && !agentExpanded;
+  const toolbarLabel = (agentExpanded ? null : selectedLabel) ?? workTitle;
 
   const saveIndicator = selectedPath
     ? saving
@@ -545,7 +621,7 @@ export function App({
 
   return (
     <div className="flex h-full flex-col">
-      <TitleBar workTitle={work?.title} activeLabel={selectedLabel} />
+      <TitleBar workTitle={workTitle} activeLabel={selectedLabel} />
 
       {work ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -558,7 +634,7 @@ export function App({
             activePath={selectedPath}
             visible={sidebarVisible}
             onCollapse={() => setSidebarVisible(false)}
-            workTitle={work.title}
+            workTitle={workTitle ?? work.title}
             folderState={folderState}
             readOnly={work.read_only || closing}
             canEditFiles={canEditFiles}
@@ -576,247 +652,294 @@ export function App({
             onCreateFolder={onCreateFolder}
             onTrash={onTrash}
           />
-          <main className="@container/document flex min-w-0 flex-1 flex-col bg-bg">
-            <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line px-2 py-1 text-[12px] whitespace-nowrap text-ink-soft @max-[240px]/document:px-1 @min-[560px]/document:px-4">
-              <div className="flex min-w-0 flex-1 items-center gap-2 @max-[320px]/document:basis-full">
-                <button
-                  type="button"
-                  title={tf.toggle}
-                  aria-label={tf.toggle}
-                  aria-pressed={sidebarVisible}
-                  onClick={() => setSidebarVisible((visible) => !visible)}
-                  className="flex size-6 shrink-0 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink"
-                >
-                  <PanelLeft size={15} strokeWidth={1.5} />
-                </button>
-                <span title={selectedLabel ?? work.title} className="truncate font-medium text-ink">{selectedLabel ?? work.title}</span>
-                {selectedLabel && canEditFiles && (
-                  <span className="hidden shrink-0 rounded-sm bg-bg-subtle px-1.5 @min-[650px]/document:inline py-0.5 text-[11px] text-ink-soft">
-                    {tf.areas[selectedFolder].cn}
-                  </span>
-                )}
-                {(selectedStatus === "draft" ||
-                  selectedStatus === "revising" ||
-                  selectedStatus === "done") && (
-                  <span className="hidden shrink-0 text-[11px] text-ink-soft @min-[720px]/document:inline">
-                    {zhCN.tree.statusLabels[selectedStatus]}
-                  </span>
-                )}
-                {work.read_only && <span className="text-[11px] text-accent">{tw.readonly}</span>}
-              </div>
-
-              <div className="ml-auto flex shrink-0 items-center gap-1 @min-[560px]/document:gap-2 @max-[240px]/document:gap-px @max-[240px]/document:[&>button]:w-[26px] @max-[240px]/document:[&>button]:justify-center @max-[240px]/document:[&>button]:px-0">
-                {saveIndicator && (
-                  <span className="hidden text-[11px] text-ink-soft @min-[720px]/document:inline">{saveIndicator}</span>
-                )}
-
-                {selectedPath && effectiveMode === "edit" && (
+          <main className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)] bg-bg">
+            <div
+              className={`@container/document row-start-1 min-w-0 ${agentExpanded ? "col-span-full" : "col-start-1"}`}
+            >
+              <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line px-2 py-1 text-[12px] whitespace-nowrap text-ink-soft @max-[240px]/document:px-1 @min-[560px]/document:px-4">
+                <div className="flex min-w-0 flex-1 items-center gap-2 @max-[320px]/document:basis-full">
                   <button
                     type="button"
-                    title={te.indentToggleTitle}
-                    aria-label={te.indentToggleLabel}
-                    aria-pressed={paragraphIndent}
-                    onClick={toggleParagraphIndent}
-                    className={`inline-flex h-7 items-center gap-1 rounded-sm px-2 text-[11.5px] transition-colors ${
-                      paragraphIndent
-                        ? "bg-accent-soft text-accent"
-                        : "text-ink-soft hover:bg-bg-muted hover:text-ink"
-                    }`}
+                    title={tf.toggle}
+                    aria-label={tf.toggle}
+                    aria-pressed={sidebarVisible}
+                    onClick={() => setSidebarVisible((visible) => !visible)}
+                    className="flex size-6 shrink-0 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink"
                   >
-                    <IndentIncrease size={13} strokeWidth={1.5} />
-                    <span className="hidden @min-[610px]/document:inline">{te.indentToggleLabel}</span>
+                    <PanelLeft size={15} strokeWidth={1.5} />
                   </button>
-                )}
+                  <span title={toolbarLabel} className="truncate font-medium text-ink">
+                    {toolbarLabel}
+                  </span>
+                  {selectedLabel && showEditorControls && (
+                    <span className="hidden shrink-0 rounded-sm bg-bg-subtle px-1.5 @min-[650px]/document:inline py-0.5 text-[11px] text-ink-soft">
+                      {tf.areas[selectedFolder].cn}
+                    </span>
+                  )}
+                  {showEditorControls &&
+                    (selectedStatus === "draft" ||
+                      selectedStatus === "revising" ||
+                      selectedStatus === "done") && (
+                      <span className="hidden shrink-0 text-[11px] text-ink-soft @min-[720px]/document:inline">
+                        {zhCN.tree.statusLabels[selectedStatus]}
+                      </span>
+                    )}
+                  {work.read_only && <span className="text-[11px] text-accent">{tw.readonly}</span>}
+                </div>
 
-                {selectedPath && canSwitchMode && (
-                  <div
-                    role="group"
-                    aria-label={te.modeToggleLabel}
-                    title={te.modeToggleLabel}
-                    className="inline-flex items-center rounded-[6px] bg-bg-muted/80 p-[2px]"
-                  >
+                <div className="ml-auto flex shrink-0 items-center gap-1 @min-[560px]/document:gap-2 @max-[240px]/document:gap-px @max-[240px]/document:[&>button]:w-[26px] @max-[240px]/document:[&>button]:justify-center @max-[240px]/document:[&>button]:px-0">
+                  {showEditorControls && saveIndicator && (
+                    <span className="hidden text-[11px] text-ink-soft @min-[720px]/document:inline">
+                      {saveIndicator}
+                    </span>
+                  )}
+
+                  {showEditorControls && selectedPath && effectiveMode === "edit" && (
                     <button
                       type="button"
-                      aria-pressed={editorMode === "edit"}
-                      onClick={() => setEditorMode("edit")}
-                      className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
-                        editorMode === "edit"
-                          ? "bg-bg font-medium text-ink"
-                          : "text-ink-soft hover:text-ink"
+                      title={te.indentToggleTitle}
+                      aria-label={te.indentToggleLabel}
+                      aria-pressed={paragraphIndent}
+                      onClick={toggleParagraphIndent}
+                      className={`inline-flex h-7 items-center gap-1 rounded-sm px-2 text-[11.5px] transition-colors ${
+                        paragraphIndent
+                          ? "bg-accent-soft text-accent"
+                          : "text-ink-soft hover:bg-bg-muted hover:text-ink"
                       }`}
                     >
-                      {te.editModeLabel}
+                      <IndentIncrease size={13} strokeWidth={1.5} />
+                      <span className="hidden @min-[610px]/document:inline">
+                        {te.indentToggleLabel}
+                      </span>
                     </button>
+                  )}
+
+                  {showEditorControls && selectedPath && canSwitchMode && (
+                    <div
+                      role="group"
+                      aria-label={te.modeToggleLabel}
+                      title={te.modeToggleLabel}
+                      className="inline-flex items-center rounded-[6px] bg-bg-muted/80 p-[2px]"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={editorMode === "edit"}
+                        onClick={() => setEditorMode("edit")}
+                        className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
+                          editorMode === "edit"
+                            ? "bg-bg font-medium text-ink"
+                            : "text-ink-soft hover:text-ink"
+                        }`}
+                      >
+                        {te.editModeLabel}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={editorMode === "source"}
+                        onClick={() => setEditorMode("source")}
+                        className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
+                          editorMode === "source"
+                            ? "bg-bg font-medium text-ink"
+                            : "text-ink-soft hover:text-ink"
+                        }`}
+                      >
+                        {te.sourceModeLabel}
+                      </button>
+                    </div>
+                  )}
+
+                  {showEditorControls && selectedPath && !fileReadOnly && !work.read_only && (
                     <button
                       type="button"
-                      aria-pressed={editorMode === "source"}
-                      onClick={() => setEditorMode("source")}
-                      className={`h-[24px] rounded-[5px] px-2 @max-[380px]/document:px-1.5 text-[11.5px] transition-colors ${
-                        editorMode === "source"
-                          ? "bg-bg font-medium text-ink"
-                          : "text-ink-soft hover:text-ink"
-                      }`}
+                      disabled={saving}
+                      onClick={() => void saveCurrent("manual")}
+                      aria-label={te.saveButton}
+                      title={te.saveButton}
+                      className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[540px]/document:px-2.5"
                     >
-                      {te.sourceModeLabel}
+                      <Save
+                        size={14}
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                        className="@min-[540px]/document:hidden"
+                      />
+                      <span className="hidden @min-[540px]/document:inline">{te.saveButton}</span>
                     </button>
-                  </div>
-                )}
-
-                {selectedPath && !fileReadOnly && !work.read_only && (
+                  )}
+                  {canOpenAgent && !agentExpanded && (
+                    <button
+                      type="button"
+                      ref={assistantTrigger}
+                      aria-label={zhCN.agent.titles[agentArea]}
+                      title={zhCN.agent.titles[agentArea]}
+                      aria-controls="writing-assistant"
+                      aria-pressed={agentVisible}
+                      onClick={() =>
+                        setAgentView(agentVisible ? null : { area: agentArea, panel: "history" })
+                      }
+                      className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[12px] hover:bg-bg-muted ${agentVisible ? "bg-accent-soft text-accent" : "bg-bg text-ink"}`}
+                    >
+                      <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
+                      <span className="hidden @min-[450px]/document:inline">
+                        {zhCN.agent.titles[agentArea]}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={saving}
-                    onClick={() => void saveCurrent("manual")}
-                    aria-label={te.saveButton}
-                    title={te.saveButton}
-                    className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[540px]/document:px-2.5"
+                    disabled={closing}
+                    onClick={() => void onCloseWork()}
+                    aria-label={tw.closeWork}
+                    title={tw.closeWork}
+                    className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[570px]/document:px-3"
                   >
-                    <Save size={14} strokeWidth={1.5} aria-hidden="true" className="@min-[540px]/document:hidden" />
-                    <span className="hidden @min-[540px]/document:inline">{te.saveButton}</span>
+                    <FolderClosed
+                      size={14}
+                      strokeWidth={1.5}
+                      className="@min-[570px]/document:hidden"
+                      aria-hidden="true"
+                    />
+                    <span className="hidden @min-[570px]/document:inline">{tw.closeWork}</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  ref={assistantTrigger}
-                  aria-label={zhCN.agent.titles[selectedFolder]}
-                  title={zhCN.agent.titles[selectedFolder]}
-                  aria-controls="writing-assistant"
-                  aria-pressed={agentVisible}
-                  onClick={() =>
-                    setAgentView(agentVisible ? null : { area: selectedFolder, panel: "history" })
-                  }
-                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[12px] hover:bg-bg-muted ${agentVisible ? "bg-accent-soft text-accent" : "bg-bg text-ink"}`}
-                >
-                  <MessageCircle size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span className="hidden @min-[450px]/document:inline">{zhCN.agent.titles[selectedFolder]}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={closing}
-                  onClick={() => void onCloseWork()}
-                  aria-label={tw.closeWork}
-                  title={tw.closeWork}
-                  className="inline-flex h-7 items-center justify-center rounded-sm border border-line bg-bg px-1.5 text-[12px] text-ink hover:bg-bg-muted disabled:opacity-50 @min-[570px]/document:px-3"
-                >
-                  <FolderClosed size={14} strokeWidth={1.5} className="@min-[570px]/document:hidden" aria-hidden="true" />
-                  <span className="hidden @min-[570px]/document:inline">{tw.closeWork}</span>
-                </button>
-              </div>
-            </div>
-
-            {backupError && (
-              <button
-                role="alert"
-                className="bg-panel px-4 py-2 text-xs text-danger"
-                onClick={() => useBackup.setState({ error: "" })}
-              >
-                {backupError} · {zhCN.settings.closeBackup}
-              </button>
-            )}
-            {draftNotice && (
-              <p
-                role="status"
-                className="shrink-0 border-b border-line px-6 py-2 text-[12px] text-ink-soft"
-              >
-                {draftNotice}
-              </p>
-            )}
-            {selectedFolder === "entry" ? (
-              <EntryLibrary
-                key={entryDirectory ?? ""}
-                directory={entryDirectory}
-                revision={folderRevision}
-                readOnly={work.read_only || closing}
-                onOpen={(path) => setEntryTarget({ kind: "existing", path })}
-                onCreate={() => setEntryTarget({ kind: "new", parent: entryDirectory })}
-                onTrash={(path, entries) => onTrash("entry", path, entries)}
-              />
-            ) : selectedFolder === "material" ? (
-              <MaterialLibrary
-                workId={work.id}
-                folder={folderState.folders?.find((folder) => folder.id === "material")}
-                shelf={materialShelf}
-                revision={folderRevision}
-                onOpen={(path) => void onOpenFile(path)}
-                onAskAssistant={(path) => {
-                  setAgentView({ area: "material", panel: "chat" });
-                  window.dispatchEvent(
-                    new CustomEvent(agentPrefillEvent, {
-                      detail: {
-                        area: "material",
-                        text: zhCN.before.materialAssistantPrefill(path),
-                      },
-                    }),
-                  );
-                }}
-              />
-            ) : selectedFolder === "preference" ? (
-              <WorkPreferenceView
-                workId={work.id}
-                readOnly={work.read_only || closing}
-                onTitleUpdated={(nextTitle) =>
-                  setWork((current) => (current ? { ...current, title: nextTitle } : current))
-                }
-                onOpenTutorial={(skillId) => void jumpToSkill(skillId)}
-              />
-            ) : selectedFolder === "guide" ? (
-              <SkillEditorPane
-                workId={work.id}
-                readOnly={work.read_only || closing}
-                onOpenPreference={() => void jumpToPreference()}
-              />
-            ) : !canEditFiles ? (
-              <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
-                <div className="w-full max-w-[68ch]">
-                  <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
-                    {tf.areas[selectedFolder].cn}
-                  </h1>
-                  <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
                 </div>
               </div>
-            ) : selectedPath ? (
-              <div inert={closing || applyingAgentChange} className="flex min-h-0 flex-1 flex-col">
-                <EditorPane workId={work.id} area={selectedFolder} />
-              </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
-                <p className="text-[13px] text-ink-soft">{tf.selectPrompt}</p>
-              </div>
-            )}
+
+              {backupError && (
+                <button
+                  role="alert"
+                  className="bg-panel px-4 py-2 text-xs text-danger"
+                  onClick={() => useBackup.setState({ error: "" })}
+                >
+                  {backupError} · {zhCN.settings.closeBackup}
+                </button>
+              )}
+              {draftNotice && (
+                <p
+                  role="status"
+                  className="shrink-0 border-b border-line px-6 py-2 text-[12px] text-ink-soft"
+                >
+                  {draftNotice}
+                </p>
+              )}
+            </div>
+            <div
+              className={`@container/document col-start-1 row-start-2 min-h-0 min-w-0 ${agentExpanded ? "hidden" : "flex flex-col"}`}
+            >
+              {selectedFolder === "entry" ? (
+                <EntryLibrary
+                  key={entryDirectory ?? ""}
+                  directory={entryDirectory}
+                  revision={folderRevision}
+                  readOnly={work.read_only || closing}
+                  onOpen={(path) => setEntryTarget({ kind: "existing", path })}
+                  onCreate={() => setEntryTarget({ kind: "new", parent: entryDirectory })}
+                  onTrash={(path, entries) => onTrash("entry", path, entries)}
+                />
+              ) : selectedFolder === "material" ? (
+                <MaterialLibrary
+                  workId={work.id}
+                  folder={folderState.folders?.find((folder) => folder.id === "material")}
+                  shelf={materialShelf}
+                  revision={folderRevision}
+                  onOpen={(path) => void onOpenFile(path)}
+                  onAskAssistant={askMaterialAssistant}
+                />
+              ) : selectedFolder === "preference" ? (
+                <WorkPreferenceView
+                  workId={work.id}
+                  readOnly={work.read_only || closing}
+                  onTitleUpdated={(nextTitle) => {
+                    if (workRef.current === work) setUpdatedTitle(nextTitle);
+                  }}
+                  onOpenTutorial={(skillId) => void jumpToSkill(skillId)}
+                />
+              ) : selectedFolder === "guide" ? (
+                <SkillEditorPane
+                  workId={work.id}
+                  readOnly={work.read_only || closing}
+                  onOpenPreference={() => void jumpToPreference()}
+                />
+              ) : selectedFolder === "home" ? null : !canEditFiles ? (
+                <div className="flex min-h-0 flex-1 justify-center overflow-auto px-8 py-12">
+                  <div className="w-full max-w-[68ch]">
+                    <h1 className="font-[family-name:var(--font-serif)] text-[26px] leading-snug font-semibold tracking-[0.02em] text-ink">
+                      {tf.areas[selectedFolder].cn}
+                    </h1>
+                    <p className="mt-2 text-[13px] text-ink-soft">{tf.panelPending}</p>
+                  </div>
+                </div>
+              ) : selectedPath ? (
+                <div
+                  inert={closing || applyingAgentChange}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <EditorPane workId={work.id} area={selectedFolder} />
+                </div>
+              ) : (
+                <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
+                  <p className="text-[13px] text-ink-soft">{tf.selectPrompt}</p>
+                </div>
+              )}
+            </div>
+            <div
+              className={`flex min-h-0 min-w-0 ${agentExpanded ? "col-span-full row-start-2" : "col-start-2 row-span-2 row-start-1"}`}
+            >
+              <AgentSidebar
+                key={work.id}
+                workId={work.id}
+                area={agentArea}
+                folders={folderState.folders}
+                onOpenReference={onOpenFile}
+                onNavigate={navigateToTarget}
+                panel={agentPanel}
+                expanded={agentExpanded}
+                {...(canOpenAgent ? { onToggleExpanded: toggleAgentExpanded } : {})}
+                activePath={canEditFiles ? selectedPath : null}
+                readOnly={work.read_only}
+                permission={agentPermission}
+                onPermissionChange={setAgentPermission}
+                onApply={(proposal, approval, signal) =>
+                  applyAgentChange(agentArea, proposal, approval, signal)
+                }
+                onPanelChange={(panel) => {
+                  if (inHome) setHomePanel(panel);
+                  else if (canOpenAgent) {
+                    setAgentView((current) =>
+                      current?.area === agentArea ? { ...current, panel } : current,
+                    );
+                  }
+                }}
+                onClose={() => {
+                  if (inHome) setHomePanel("history");
+                  else {
+                    restoreAssistantFocus.current = true;
+                    setAgentView(null);
+                  }
+                }}
+              />
+            </div>
           </main>
           {entryTarget && (
             <EntryDialog
               target={entryTarget}
               rootDirectory={entryFolder?.directory ?? tf.folders.entry}
-              readOnly={work.read_only}
+              readOnly={work.read_only || selectedFolder === "board" || selectedFolder === "guide"}
               closeRequestRef={entryCloseRequest}
               onClose={() => setEntryTarget(null)}
               onSaved={() => setFolderRevision((revision) => revision + 1)}
             />
           )}
-          <AgentSidebar
-            key={`${work.id}:${selectedFolder}`}
-            workId={work.id}
-            area={selectedFolder}
-            folders={folderState.folders}
-            onOpenReference={onOpenFile}
-            onNavigate={navigateToTarget}
-            panel={agentPanel}
-            activePath={canEditFiles ? selectedPath : null}
-            readOnly={work.read_only}
-            permission={agentPermission}
-            onPermissionChange={setAgentPermission}
-            onApply={applyAgentChange}
-            onPanelChange={(panel) =>
-              setAgentView((current) =>
-                current?.area === selectedFolder ? { area: selectedFolder, panel } : current,
-              )
-            }
-            onClose={() => {
-              setAgentView(null);
-              assistantTrigger.current?.focus();
-            }}
-          />
+          {materialPreview && (
+            <MaterialPreviewDialog
+              workId={work.id}
+              item={materialPreview}
+              onClose={() => setMaterialPreview(null)}
+              onAskAssistant={(path) => {
+                setMaterialPreview(null);
+                askMaterialAssistant(path);
+              }}
+            />
+          )}
         </div>
       ) : (
         <main className="relative min-h-0 flex-1 overflow-auto">
@@ -872,7 +995,7 @@ export function App({
         </div>
       )}
 
-      <StatusBar workTitle={work?.title} selectedPath={selectedPath} />
+      <StatusBar workTitle={workTitle} selectedPath={selectedPath} />
     </div>
   );
 }

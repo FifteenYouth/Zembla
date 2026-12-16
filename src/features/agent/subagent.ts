@@ -27,6 +27,7 @@ import {
   type SkillTree,
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import { waitForModel } from "./model-request";
 import { toolArgs, toolRegistry, type ToolName } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 
@@ -382,10 +383,9 @@ export async function runResearchSubagent({
       throw new Error(zhCN.agent.stopped);
     }
     stepsUsed = step + 1;
-    const raw = await agentComplete(
-      JSON.stringify({ messages, tools }),
-      preferences,
-      () => {},
+    const raw = await waitForModel(
+      agentComplete(JSON.stringify({ messages, tools }), preferences, () => {}),
+      signal,
     );
     if (signal?.aborted) {
       throw new Error(zhCN.agent.stopped);
@@ -602,10 +602,9 @@ export async function runGuideSubagent({
       throw new Error(zhCN.agent.stopped);
     }
     stepsUsed = step + 1;
-    const raw = await agentComplete(
-      JSON.stringify({ messages, tools }),
-      preferences,
-      () => {},
+    const raw = await waitForModel(
+      agentComplete(JSON.stringify({ messages, tools }), preferences, () => {}),
+      signal,
     );
     if (signal?.aborted || !isCurrent()) {
       throw new Error(zhCN.agent.stopped);

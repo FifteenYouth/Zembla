@@ -62,7 +62,7 @@ export function ActivityRailView<T extends string>({
       aria-label={t.sidebarTabsLabel}
       className="flex h-full w-[86px] shrink-0 flex-col items-center gap-2.5 border-r border-rail-line bg-rail pt-[19px] pb-[14px]"
     >
-      <div className="flex min-h-0 w-full flex-col items-center gap-[5px] overflow-y-auto">
+      <div className="flex min-h-0 w-full flex-col items-center gap-[5px] overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">
         <div className="mb-[11px] shrink-0 text-[10px] leading-none font-semibold tracking-[0.17em] text-ink-faint select-none">
           {t.railTitle}
         </div>
@@ -74,9 +74,9 @@ export function ActivityRailView<T extends string>({
             title={`${en} · ${cn}`}
             disabled={disabled}
             onClick={() => onSelect(id)}
-            className={`relative flex min-h-[67px] w-[66px] shrink-0 flex-col items-center justify-center gap-[6px] rounded-[9px] border-0 text-[11px] transition-colors duration-150 ${
+            className={`relative flex min-h-[67px] w-[66px] shrink-0 flex-col items-center justify-center gap-[6px] rounded-[9px] border-0 text-[11px] transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
               id === selected
-                ? "bg-bg text-accent shadow-[0_1px_3px_rgba(108,74,50,0.07)] before:absolute before:top-1/2 before:-left-[9px] before:h-[31px] before:w-[3px] before:-translate-y-1/2 before:rounded-r-[3px] before:bg-accent"
+                ? "bg-bg text-accent shadow-[0_1px_3px_rgba(108,74,50,0.07)] before:absolute before:top-1/2 before:-left-[6px] before:h-[31px] before:w-[3px] before:-translate-y-1/2 before:rounded-r-[3px] before:bg-accent"
                 : "text-ink-soft hover:bg-bg-muted/70 hover:text-ink"
             }`}
           >

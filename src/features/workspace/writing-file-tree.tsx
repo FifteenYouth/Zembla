@@ -23,6 +23,7 @@ import {
 import { zhCN } from "../../i18n/zh-CN";
 import { previewWorkTrash, type WorkFileEntry, type WorkFolder } from "../../ipc/client";
 import { FileAreaContextMenu } from "./file-area-context-menu";
+import { directoryKey, entryName, groupFileTreeEntries } from "./file-tree-paths";
 import { CategoryIcon } from "./entry-category-badge";
 import { WorkTrashDialog } from "./work-trash-dialog";
 import { SidebarSectionHeading } from "./sidebar-section-heading";
@@ -34,18 +35,6 @@ type CreateKind = "file" | "folder";
 type Creation = { kind: CreateKind; parent: string | null; title: string };
 type MenuTarget = { kind: "root" } | { kind: "folder" | "file"; path: string };
 type ContextMenu = { target: MenuTarget; x: number; y: number; trigger: HTMLElement };
-
-function parentKey(path: string) {
-  return directoryKey(path.slice(0, path.lastIndexOf("/")));
-}
-
-function directoryKey(path: string) {
-  return path.normalize("NFC").toLowerCase();
-}
-
-function entryName(path: string) {
-  return path.slice(path.lastIndexOf("/") + 1);
-}
 
 function EntryAction({
   label,
@@ -114,16 +103,7 @@ export function WritingFileTree({
   const deleteFolderLabel = entryView ? zhCN.before.deleteFolder : t.deleteFolder;
   const deleteFileLabel = entryView ? zhCN.before.deleteEntry : t.deleteFile;
 
-  const childrenByParent = new Map<string, WorkFileEntry[]>();
-  for (const entry of [
-    ...folder.directories.map((path) => ({ path, is_dir: true })),
-    ...folder.files.map((path) => ({ path, is_dir: false })),
-  ]) {
-    const key = parentKey(entry.path);
-    const children = childrenByParent.get(key) ?? [];
-    children.push(entry);
-    childrenByParent.set(key, children);
-  }
+  const childrenByParent = groupFileTreeEntries(folder);
 
   function startCreation(kind: CreateKind, parent: string | null) {
     setRootOpen(true);

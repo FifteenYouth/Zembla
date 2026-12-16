@@ -142,6 +142,45 @@ fn imports_existing_drafts_and_creates_missing_directory_only_when_requested() {
 }
 
 #[test]
+fn lists_empty_subfolders_and_non_markdown_files_in_custom_content_folders() {
+    let tmp = tempdir().unwrap();
+    let path = create_work(tmp.path(), "全书目录", vec![]).unwrap();
+    let root = WorkRoot::new(&path).unwrap();
+    let materials = "取材/史料";
+    let material_empty = WorkPath::new("取材/史料/待归档").unwrap();
+    let material_file = WorkPath::new("取材/史料/馆藏.pdf").unwrap();
+    let guide_empty = WorkPath::new("指南/题材/空目录").unwrap();
+    let board_empty = WorkPath::new("工作台/待整理").unwrap();
+    for directory in [&material_empty, &guide_empty, &board_empty] {
+        root.create_dir_all(directory).unwrap();
+    }
+    root.write(&material_file, b"%PDF-example").unwrap();
+
+    let settings = SettingsStore::new(tmp.path().join("settings.json"));
+    let mut manager = WorkManager::new();
+    open_work(&mut manager, &path, &settings).unwrap();
+    let session = manager.active().unwrap();
+    let mut groups = session.manifest().groups.clone();
+    groups.materials = materials.into();
+    let folders = list_folders(&root, session.db(), &groups).unwrap();
+
+    for (kind, path) in [
+        (FileKind::Material, material_empty),
+        (FileKind::Guide, guide_empty),
+        (FileKind::Board, board_empty),
+    ] {
+        let folder = folders.iter().find(|folder| folder.kind == kind).unwrap();
+        assert!(folder.directories.contains(&path));
+    }
+    let material_folder = folders
+        .iter()
+        .find(|folder| folder.kind == FileKind::Material)
+        .unwrap();
+    assert_eq!(material_folder.directory, materials);
+    assert_eq!(material_folder.files, [material_file]);
+}
+
+#[test]
 fn manages_nested_markdown_and_recycles_only_confirmed_entries() {
     let tmp = tempdir().unwrap();
     let path = create_work(tmp.path(), "文件树", vec![]).unwrap();
