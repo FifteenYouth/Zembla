@@ -1,7 +1,10 @@
 use crate::{Error, Result, agent::slice_text_lines, file_io::normalize_to_lf, work_fs::WorkRoot};
 use chardetng::EncodingDetector;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
-use quick_xml::{Reader, events::Event};
+use quick_xml::{
+    Reader,
+    events::{BytesStart, Event},
+};
 use std::{
     collections::HashMap,
     io::{ErrorKind, Read},
@@ -81,6 +84,7 @@ fn is_extractable_ext(ext: &str) -> bool {
             | "rtf"
             | "docx"
             | "pdf"
+            | "epub"
     )
 }
 
@@ -194,9 +198,10 @@ pub fn extract_material(
         "rtf" => (extract_rtf_text(&bytes)?, None),
         "docx" => (extract_docx_text(&bytes)?, None),
         "pdf" => extract_pdf_text(&bytes)?,
+        "epub" => extract_epub_text(&bytes)?,
         _ => {
             return Err(Error::InvalidPath(format!(
-                "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf。"
+                "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf / epub。"
             )));
         }
     };
@@ -273,12 +278,41 @@ fn extract_markup_text(raw: &str) -> String {
                 }
             }
             Ok(Event::Text(text)) if ignore_depth == 0 => {
-                if let Ok(unescaped) = text.xml_content() {
-                    out.push_str(&unescaped);
+                if let Ok(raw) = text.xml_content() {
+                    match quick_xml::escape::unescape(raw.as_ref()) {
+                        Ok(unescaped) => out.push_str(&unescaped),
+                        Err(_) => out.push_str(&raw),
+                    }
                 }
             }
             Ok(Event::CData(text)) if ignore_depth == 0 => {
                 out.push_str(&String::from_utf8_lossy(text.as_ref()));
+            }
+            Ok(Event::GeneralRef(reference)) if ignore_depth == 0 => {
+                if let Ok(Some(ch)) = reference.resolve_char_ref() {
+                    out.push(ch);
+                } else if let Ok(name) = reference.decode() {
+                    match name.as_ref() {
+                        "amp" => out.push('&'),
+                        "lt" => out.push('<'),
+                        "gt" => out.push('>'),
+                        "quot" => out.push('"'),
+                        "apos" => out.push('\''),
+                        "nbsp" => out.push(' '),
+                        "mdash" => out.push('—'),
+                        "ndash" => out.push('–'),
+                        "hellip" => out.push('…'),
+                        "ldquo" => out.push('“'),
+                        "rdquo" => out.push('”'),
+                        "lsquo" => out.push('‘'),
+                        "rsquo" => out.push('’'),
+                        _ => {
+                            out.push('&');
+                            out.push_str(&name);
+                            out.push(';');
+                        }
+                    }
+                }
             }
             Ok(Event::Eof) => break,
             Err(_) => {
@@ -486,78 +520,354 @@ fn read_u32_le(slice: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
+struct ZipItem {
+    name: String,
+    method: u16,
+    flags: u16,
+    compressed_size: usize,
+    local_offset: usize,
+}
+
 fn read_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Option<Vec<u8>>> {
-    let search_start = zip_bytes.len().saturating_sub(65_536 + 22);
-    let mut eocd_pos = None;
-    for pos in (search_start..=zip_bytes.len().saturating_sub(22)).rev() {
-        if zip_bytes.get(pos..pos + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]) {
-            eocd_pos = Some(pos);
-            break;
-        }
-    }
-    let eocd = eocd_pos.ok_or_else(|| Error::InvalidPath("DOCX 压缩包结构无效。".into()))?;
+    let items = zip_items(zip_bytes, "DOCX")?;
+    let Some(item) = items.iter().find(|item| item.name == target_name) else {
+        return Ok(None);
+    };
+    zip_item_bytes(zip_bytes, item, "DOCX").map(Some)
+}
+
+fn zip_items(zip_bytes: &[u8], label: &str) -> Result<Vec<ZipItem>> {
+    let start = zip_bytes.len().saturating_sub(65_536 + 22);
+    let end = zip_bytes
+        .len()
+        .checked_sub(22)
+        .ok_or_else(|| Error::InvalidPath(format!("{label} 压缩包结构无效。")))?;
+    let eocd = (start..=end)
+        .rev()
+        .find(|&pos| zip_bytes.get(pos..pos + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]))
+        .ok_or_else(|| Error::InvalidPath(format!("{label} 压缩包结构无效。")))?;
     let total_entries = read_u16_le(zip_bytes, eocd + 10)
-        .ok_or_else(|| Error::InvalidPath("DOCX 中央目录计数无效。".into()))?
+        .ok_or_else(|| Error::InvalidPath(format!("{label} 中央目录计数无效。")))?
         as usize;
     let cd_offset = read_u32_le(zip_bytes, eocd + 16)
-        .ok_or_else(|| Error::InvalidPath("DOCX 中央目录偏移无效。".into()))?
+        .ok_or_else(|| Error::InvalidPath(format!("{label} 中央目录偏移无效。")))?
         as usize;
-
+    let mut items = Vec::new();
     let mut cursor = cd_offset;
     for _ in 0..total_entries {
         if zip_bytes.get(cursor..cursor + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
-            break;
+            return Err(Error::InvalidPath(format!("{label} 中央目录损坏。")));
         }
-        let method = read_u16_le(zip_bytes, cursor + 10).unwrap_or(u16::MAX);
-        let compressed_size = read_u32_le(zip_bytes, cursor + 20).unwrap_or(0) as usize;
+        let method = read_u16_le(zip_bytes, cursor + 10)
+            .ok_or_else(|| Error::InvalidPath(format!("{label} 中央目录损坏。")))?;
+        let flags = read_u16_le(zip_bytes, cursor + 8).unwrap_or(0);
+        let compressed_size = read_u32_le(zip_bytes, cursor + 20)
+            .ok_or_else(|| Error::InvalidPath(format!("{label} 中央目录损坏。")))?
+            as usize;
         let name_len = read_u16_le(zip_bytes, cursor + 28).unwrap_or(0) as usize;
         let extra_len = read_u16_le(zip_bytes, cursor + 30).unwrap_or(0) as usize;
         let comment_len = read_u16_le(zip_bytes, cursor + 32).unwrap_or(0) as usize;
-        let local_offset = read_u32_le(zip_bytes, cursor + 42).unwrap_or(0) as usize;
-
+        let local_offset = read_u32_le(zip_bytes, cursor + 42)
+            .ok_or_else(|| Error::InvalidPath(format!("{label} 中央目录损坏。")))?
+            as usize;
         let name_start = cursor + 46;
         let name_bytes = zip_bytes
             .get(name_start..name_start + name_len)
-            .ok_or_else(|| Error::InvalidPath("DOCX 文件名读取越界。".into()))?;
-        let name = std::str::from_utf8(name_bytes).unwrap_or("");
+            .ok_or_else(|| Error::InvalidPath(format!("{label} 文件名读取越界。")))?;
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
         cursor = name_start + name_len + extra_len + comment_len;
+        items.push(ZipItem {
+            name,
+            method,
+            flags,
+            compressed_size,
+            local_offset,
+        });
+    }
+    Ok(items)
+}
 
-        if name != target_name {
+fn zip_item_bytes(zip_bytes: &[u8], item: &ZipItem, label: &str) -> Result<Vec<u8>> {
+    if zip_bytes.get(item.local_offset..item.local_offset + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
+        return Err(Error::InvalidPath(format!("{label} 本地文件头损坏。")));
+    }
+    let local_name_len = read_u16_le(zip_bytes, item.local_offset + 26).unwrap_or(0) as usize;
+    let local_extra_len = read_u16_le(zip_bytes, item.local_offset + 28).unwrap_or(0) as usize;
+    let data_start = item.local_offset + 30 + local_name_len + local_extra_len;
+    let compressed = zip_bytes
+        .get(data_start..data_start + item.compressed_size)
+        .ok_or_else(|| Error::InvalidPath(format!("{label} 压缩数据读取越界。")))?;
+    match item.method {
+        0 => Ok(compressed[..compressed.len().min(MAX_UNCOMPRESSED_BYTES)].to_vec()),
+        8 => {
+            let mut decoder =
+                DeflateDecoder::new(compressed).take((MAX_UNCOMPRESSED_BYTES + 1) as u64);
+            let mut out = Vec::new();
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|_| Error::InvalidPath(format!("无法解压 {label} 文档内容。")))?;
+            if out.len() > MAX_UNCOMPRESSED_BYTES {
+                out.truncate(MAX_UNCOMPRESSED_BYTES);
+            }
+            Ok(out)
+        }
+        method => Err(Error::InvalidPath(format!(
+            "{label} 使用了暂不支持的压缩方式（{method}）。"
+        ))),
+    }
+}
+
+fn extract_epub_text(bytes: &[u8]) -> Result<(String, Option<String>)> {
+    let items = zip_items(bytes, "EPUB")?;
+    if items.iter().any(|item| item.flags & 0x0001 != 0) {
+        return Err(Error::InvalidPath(
+            "EPUB 包含加密条目，暂时无法提取文本。".into(),
+        ));
+    }
+    let find_item = |name: &str| {
+        items.iter().find(|item| item.name == name).or_else(|| {
+            items
+                .iter()
+                .find(|item| item.name.eq_ignore_ascii_case(name))
+        })
+    };
+    let mut warning: Option<String> = None;
+    if let Some(encryption_item) = find_item("META-INF/encryption.xml") {
+        let encryption_xml = decode_text_bytes(&zip_item_bytes(bytes, encryption_item, "EPUB")?)?;
+        if encryption_xml.to_ascii_lowercase().contains("xhtml")
+            || encryption_xml.to_ascii_lowercase().contains("html")
+            || encryption_xml.to_ascii_lowercase().contains("aes")
+            || encryption_xml.to_ascii_lowercase().contains("cbc")
+        {
+            return Err(Error::InvalidPath(
+                "EPUB 已加密或受 DRM 保护，暂时无法提取文本。".into(),
+            ));
+        }
+        warning = Some("EPUB 的字体受混淆保护，正文仍可提取。".into());
+    }
+    let container_item = find_item("META-INF/container.xml")
+        .ok_or_else(|| Error::InvalidPath("EPUB 中未找到 META-INF/container.xml。".into()))?;
+    let container_xml = decode_text_bytes(&zip_item_bytes(bytes, container_item, "EPUB")?)?;
+    let opf_path = epub_opf_path(&container_xml)?;
+    let opf_item = find_item(&opf_path)
+        .ok_or_else(|| Error::InvalidPath(format!("EPUB 中未找到 OPF 清单：{opf_path}。")))?;
+    let opf_xml = decode_text_bytes(&zip_item_bytes(bytes, opf_item, "EPUB")?)?;
+    let package = parse_epub_package(&opf_xml)?;
+    if package.spine.is_empty() {
+        return Err(Error::InvalidPath(
+            "EPUB 的 OPF 缺少可用的 spine 章节。".into(),
+        ));
+    }
+    let mut out = String::new();
+    let mut extracted_any = false;
+    for idref in &package.spine {
+        let Some(href) = package.manifest.get(idref) else {
+            warning = Some(format!("EPUB 清单中缺少章节引用「{idref}」，已跳过。"));
+            continue;
+        };
+        let Some(chapter_path) = resolve_epub_path(&opf_path, href) else {
+            warning = Some(format!("EPUB 章节路径无效「{href}」，已跳过。"));
+            continue;
+        };
+        let Some(chapter_item) = find_item(&chapter_path) else {
+            warning = Some(format!("EPUB 中缺少章节文件「{chapter_path}」，已跳过。"));
+            continue;
+        };
+        let chapter_xml = decode_text_bytes(&zip_item_bytes(bytes, chapter_item, "EPUB")?)?;
+        let text = extract_markup_text(&chapter_xml);
+        if text.trim().is_empty() {
             continue;
         }
-        if zip_bytes.get(local_offset..local_offset + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
-            return Err(Error::InvalidPath("DOCX 本地文件头损坏。".into()));
+        extracted_any = true;
+        if !out.is_empty() {
+            out.push('\n');
+            out.push('\n');
         }
-        let local_name_len = read_u16_le(zip_bytes, local_offset + 26).unwrap_or(0) as usize;
-        let local_extra_len = read_u16_le(zip_bytes, local_offset + 28).unwrap_or(0) as usize;
-        let data_start = local_offset + 30 + local_name_len + local_extra_len;
-        let compressed = zip_bytes
-            .get(data_start..data_start + compressed_size)
-            .ok_or_else(|| Error::InvalidPath("DOCX 压缩数据读取越界。".into()))?;
-
-        return match method {
-            0 => Ok(Some(
-                compressed[..compressed.len().min(MAX_UNCOMPRESSED_BYTES)].to_vec(),
-            )),
-            8 => {
-                let mut decoder =
-                    DeflateDecoder::new(compressed).take((MAX_UNCOMPRESSED_BYTES + 1) as u64);
-                let mut out = Vec::new();
-                decoder
-                    .read_to_end(&mut out)
-                    .map_err(|_| Error::InvalidPath("无法解压 DOCX 文档内容。".into()))?;
-                if out.len() > MAX_UNCOMPRESSED_BYTES {
-                    out.truncate(MAX_UNCOMPRESSED_BYTES);
-                }
-                Ok(Some(out))
+        if out.len() + text.len() > MAX_UNCOMPRESSED_BYTES {
+            let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(out.len());
+            let mut cut = remaining.min(text.len());
+            while cut > 0 && !text.is_char_boundary(cut) {
+                cut -= 1;
             }
-            _ => Err(Error::InvalidPath(format!(
-                "DOCX 使用了暂不支持的压缩方式（{method}）。"
-            ))),
-        };
+            out.push_str(&text[..cut]);
+            warning = Some("EPUB 内容较长，已截断；请分章节阅读。".into());
+            break;
+        }
+        out.push_str(&text);
     }
+    if !extracted_any {
+        return Err(Error::InvalidPath(
+            "EPUB 中没有提取到可读的章节文本。".into(),
+        ));
+    }
+    Ok((out, warning))
+}
 
+fn local_name_str(raw: &[u8]) -> String {
+    let name = String::from_utf8_lossy(raw);
+    name.rsplit(':')
+        .next()
+        .unwrap_or(&name)
+        .to_ascii_lowercase()
+}
+
+fn epub_opf_path(xml: &str) -> Result<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) => {
+                if let Some(path) = rootfile_path(&tag)? {
+                    return Ok(path);
+                }
+            }
+            Ok(Event::Empty(tag)) => {
+                if let Some(path) = rootfile_path(&tag)? {
+                    return Ok(path);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => {
+                return Err(Error::InvalidPath(
+                    "EPUB 的 container.xml 解析失败。".into(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Err(Error::InvalidPath(
+        "EPUB 的 container.xml 中缺少 rootfile full-path。".into(),
+    ))
+}
+
+fn rootfile_path(tag: &BytesStart<'_>) -> Result<Option<String>> {
+    if local_name_str(tag.name().as_ref()) != "rootfile" {
+        return Ok(None);
+    }
+    for attr in tag.attributes() {
+        let attr =
+            attr.map_err(|_| Error::InvalidPath("EPUB 的 container.xml 属性解析失败。".into()))?;
+        if local_name_str(attr.key.as_ref()) == "full-path" {
+            let value = attr
+                .unescape_value()
+                .map_err(|_| Error::InvalidPath("EPUB 的 container.xml 属性解析失败。".into()))?;
+            let value = value.trim().to_owned();
+            if !value.is_empty() {
+                let decoded = percent_decode_path(&value).ok_or_else(|| {
+                    Error::InvalidPath("EPUB 的 container.xml 路径编码无效。".into())
+                })?;
+                return Ok(Some(decoded));
+            }
+        }
+    }
     Ok(None)
+}
+
+struct EpubPackage {
+    manifest: HashMap<String, String>,
+    spine: Vec<String>,
+}
+
+fn parse_epub_package(xml: &str) -> Result<EpubPackage> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut package = EpubPackage {
+        manifest: HashMap::new(),
+        spine: Vec::new(),
+    };
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) => parse_epub_package_tag(&tag, &mut package)?,
+            Ok(Event::Empty(tag)) => parse_epub_package_tag(&tag, &mut package)?,
+            Ok(Event::Eof) => break,
+            Err(_) => {
+                return Err(Error::InvalidPath("EPUB 的 OPF 清单解析失败。".into()));
+            }
+            _ => {}
+        }
+    }
+    Ok(package)
+}
+
+fn parse_epub_package_tag(tag: &BytesStart<'_>, package: &mut EpubPackage) -> Result<()> {
+    let name = local_name_str(tag.name().as_ref());
+    if name != "item" && name != "itemref" {
+        return Ok(());
+    }
+    let mut id = None;
+    let mut href = None;
+    let mut idref = None;
+    for attr in tag.attributes() {
+        let attr = attr.map_err(|_| Error::InvalidPath("EPUB 的 OPF 清单属性解析失败。".into()))?;
+        let key = local_name_str(attr.key.as_ref());
+        let value = attr
+            .unescape_value()
+            .map_err(|_| Error::InvalidPath("EPUB 的 OPF 清单属性解析失败。".into()))?
+            .into_owned();
+        match key.as_str() {
+            "id" => id = Some(value),
+            "href" => href = Some(value),
+            "idref" => idref = Some(value),
+            _ => {}
+        }
+    }
+    if name == "item" {
+        if let (Some(id), Some(href)) = (id, href) {
+            package.manifest.insert(id, href);
+        }
+    } else if let Some(idref) = idref {
+        package.spine.push(idref);
+    }
+    Ok(())
+}
+
+fn resolve_epub_path(opf_path: &str, href: &str) -> Option<String> {
+    let href = percent_decode_path(href.split('#').next().unwrap_or(href))?;
+    let href = href.split('?').next().unwrap_or(&href).to_owned();
+    if href.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = if href.starts_with('/') {
+        Vec::new()
+    } else {
+        let base = opf_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+        base.split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    for segment in href.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other.to_owned()),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn percent_decode_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = bytes.get(index + 1..index + 3)?;
+            let value = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+            out.push(value);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn extract_docx_text(bytes: &[u8]) -> Result<String> {
@@ -1097,6 +1407,342 @@ mod tests {
         out.extend_from_slice(&cd_offset.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out
+    }
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut offsets = Vec::new();
+        for (name, payload) in entries {
+            offsets.push(out.len() as u32);
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(payload);
+        }
+        let cd_offset = out.len() as u32;
+        for (index, (name, payload)) in entries.iter().enumerate() {
+            out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&offsets[index].to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+        }
+        let cd_size = (out.len() as u32) - cd_offset;
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn build_epub(
+        opf_path: &str,
+        manifest_items: &[(&str, &str)],
+        spine: &[&str],
+        chapters: &[(&str, &[u8])],
+    ) -> Vec<u8> {
+        let container = format!(
+            r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="{opf_path}" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+        );
+        let mut opf = String::from(r#"<package xmlns="http://www.idpf.org/2007/opf"><manifest>"#);
+        for (id, href) in manifest_items {
+            opf.push_str(&format!(
+                r#"<item id="{id}" href="{href}" media-type="application/xhtml+xml"/>"#
+            ));
+        }
+        opf.push_str("</manifest><spine>");
+        for idref in spine {
+            opf.push_str(&format!(r#"<itemref idref="{idref}"/>"#));
+        }
+        opf.push_str("</spine></package>");
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            ("META-INF/container.xml", container.as_bytes()),
+            (opf_path, opf.as_bytes()),
+        ];
+        entries.extend_from_slice(chapters);
+        build_zip(&entries)
+    }
+
+    #[test]
+    fn extracts_epub_chapters_in_spine_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "电子书", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let epub = build_epub(
+            "OEBPS/content.opf",
+            &[
+                ("chap1", "text/ch1.xhtml"),
+                ("chap2", "text/ch%202.xhtml"),
+                ("extra", "text/extra.xhtml"),
+            ],
+            &["chap2", "chap1"],
+            &[
+                (
+                    "OEBPS/text/ch1.xhtml",
+                    b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>\xe7\xac\xac\xe4\xb8\x80\xe7\xab\xa0</h1><p>\xe9\x9b\xa8\xe5\x9f\x8e&amp;\xe6\x97\xa7\xe4\xba\x8b</p></body></html>",
+                ),
+                (
+                    "OEBPS/text/ch 2.xhtml",
+                    b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>\xe7\xac\xac\xe4\xba\x8c\xe7\xab\xa0</h1><p>\xe7\xac\xac\xe4\xba\x8c\xe6\xae\xb5</p></body></html>",
+                ),
+                (
+                    "OEBPS/text/extra.xhtml",
+                    b"<html><body><p>\xe4\xb8\x8d\xe5\xba\x94\xe5\x87\xba\xe7\x8e\xb0</p></body></html>",
+                ),
+            ],
+        );
+        root.write(&WorkPath::new("资料/参考书.epub").unwrap(), &epub)
+            .unwrap();
+        let listed = list_materials(&root, &manifest, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].extractable);
+        assert_eq!(listed[0].extension, "epub");
+        let out = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/参考书.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        let second = out.text.find("第二章").expect("第二章");
+        let first = out.text.find("第一章").expect("第一章");
+        assert!(second < first, "spine order not preserved: {}", out.text);
+        assert!(out.text.contains("雨城&旧事"), "{}", out.text);
+        assert!(!out.text.contains("不应出现"));
+    }
+
+    #[test]
+    fn extracts_epub_with_relative_opf_paths_and_reports_pagination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "相对路径", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let epub = build_epub(
+            "OEBPS/content.opf",
+            &[("c1", "../Text/ch1.xhtml")],
+            &["c1"],
+            &[(
+                "Text/ch1.xhtml",
+                b"<html><body><p>\xe7\xac\xac\xe4\xb8\x80\xe8\xa1\x8c</p><p>\xe7\xac\xac\xe4\xba\x8c\xe8\xa1\x8c</p></body></html>",
+            )],
+        );
+        root.write(&WorkPath::new("资料/路径.epub").unwrap(), &epub)
+            .unwrap();
+        let all = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/路径.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(all.text.contains("第一行"));
+        let second_only = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/路径.epub").unwrap(),
+            Some(2),
+            Some(2),
+        )
+        .unwrap();
+        assert_eq!(second_only.text.trim(), "第二行");
+    }
+
+    #[test]
+    fn rejects_broken_or_encrypted_epub_with_readable_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "损坏电子书", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        root.create_dir_all(&WorkPath::new("资料").unwrap())
+            .unwrap();
+
+        let no_container = build_zip(&[("mimetype", b"application/epub+zip")]);
+        root.write(&WorkPath::new("资料/缺容器.epub").unwrap(), &no_container)
+            .unwrap();
+        let err = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/缺容器.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("EPUB") || err.to_string().contains("container.xml"));
+
+        let missing_opf = build_zip(&[(
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="OEBPS/missing.opf"/></rootfiles></container>"#,
+        )]);
+        root.write(&WorkPath::new("资料/缺清单.epub").unwrap(), &missing_opf)
+            .unwrap();
+        let err = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/缺清单.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("EPUB"));
+
+        let encrypted = build_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "META-INF/encryption.xml",
+                br#"<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><CipherData><CipherReference URI="OEBPS/text/ch1.xhtml"/></CipherData></EncryptedData></encryption>"#,
+            ),
+        ]);
+        root.write(&WorkPath::new("资料/加密.epub").unwrap(), &encrypted)
+            .unwrap();
+        let err = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/加密.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("加密") || err.to_string().contains("DRM"));
+
+        let missing_spine = build_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<package><manifest><item id="a" href="a.xhtml"/></manifest><spine></spine></package>"#,
+            ),
+        ]);
+        root.write(&WorkPath::new("资料/缺章节.epub").unwrap(), &missing_spine)
+            .unwrap();
+        let err = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/缺章节.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("spine") || err.to_string().contains("EPUB"));
+    }
+
+    #[test]
+    fn extracts_epub_with_font_obfuscation_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "字体混淆", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            (
+                "META-INF/encryption.xml",
+                br#"<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherReference URI="OEBPS/fonts/a.ttf"/></EncryptedData></encryption>"#,
+            ),
+        ];
+        entries.push((
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+        ));
+        entries.push((
+            "OEBPS/content.opf",
+            br#"<package><manifest><item id="c1" href="text/ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ));
+        entries.push((
+            "OEBPS/text/ch1.xhtml",
+            b"<html><body><p>\xe6\xad\xa3\xe6\x96\x87\xe5\x8f\xaf\xe8\xaf\xbb</p></body></html>",
+        ));
+        let combined = build_zip(&entries);
+        root.write(&WorkPath::new("资料/字体混淆.epub").unwrap(), &combined)
+            .unwrap();
+        let out = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/字体混淆.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(out.text.contains("正文可读"), "{}", out.text);
+        assert!(out.warning.is_some());
+    }
+
+    #[test]
+    fn lists_epub_and_images_with_extractable_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "格式列表", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        root.create_dir_all(&WorkPath::new("资料/附件").unwrap())
+            .unwrap();
+        root.write(&WorkPath::new("资料/附件/图.png").unwrap(), b"png")
+            .unwrap();
+        let epub = build_epub(
+            "OEBPS/content.opf",
+            &[("c1", "ch1.xhtml")],
+            &["c1"],
+            &[(
+                "OEBPS/ch1.xhtml",
+                b"<html><body><p>\xe9\x99\x84\xe4\xbb\xb6\xe7\x94\xb5\xe5\xad\x90\xe4\xb9\xa6</p></body></html>",
+            )],
+        );
+        root.write(&WorkPath::new("资料/附件/书.epub").unwrap(), &epub)
+            .unwrap();
+        let items = list_materials(&root, &manifest, None).unwrap();
+        let epub = items.iter().find(|i| i.extension == "epub").unwrap();
+        assert!(epub.extractable);
+        let extracted = extract_material(
+            &root,
+            &manifest,
+            &WorkPath::new("资料/附件/书.epub").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(extracted.text.contains("附件电子书"));
+        let image = items.iter().find(|i| i.extension == "png").unwrap();
+        assert!(!image.extractable);
     }
 
     fn build_minimal_pdf(stream_content: &str) -> Vec<u8> {

@@ -536,16 +536,16 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
   list_materials: {
     name: "list_materials",
     risk: "read_only",
-    areas: nonPreferenceAreas,
+    areas: "all",
     description:
-      "List all reference files under the work's materials/inbox folders (including .pdf, .docx, .txt, .html, .rtf, and .md) with format and size.",
+      "List all reference files under the work's materials/inbox folders (including .pdf, .epub, .docx, .txt, .html, .rtf, .md, and images) with format, extractability, and size. Images are listed but not extractable as text.",
   },
   extract_material: {
     name: "extract_material",
     risk: "read_only",
-    areas: nonPreferenceAreas,
+    areas: "all",
     description:
-      "Extract paginated plain text from a non-Markdown reference file in the materials folder (.pdf, .docx, .txt, .csv, .json, .html, .xml, .rtf).",
+      "Extract paginated plain text from a reference file in the materials folder (.pdf, .epub, .docx, .txt, .md, .csv, .tsv, .log, .json, .html, .htm, .xml, .rtf).",
   },
   delegate_research: {
     name: "delegate_research",

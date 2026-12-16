@@ -948,7 +948,7 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
 it("P2 工具与快照检查点批注计划导航联动验证", async () => {
   expect(toolsForArea("manuscript")).toHaveLength(38);
   const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
-  expect(prefNames.size).toBe(14);
+  expect(prefNames.size).toBe(16);
   expect(prefNames.has("propose_restore_snapshot")).toBe(false);
   expect(prefNames.has("propose_edit")).toBe(false);
   expect(prefNames.has("add_annotation")).toBe(false);
@@ -959,6 +959,8 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
   expect(prefNames.has("navigate_to")).toBe(true);
   expect(prefNames.has("delegate_research")).toBe(true);
   expect(prefNames.has("delegate_guide")).toBe(true);
+  expect(prefNames.has("list_materials")).toBe(true);
+  expect(prefNames.has("extract_material")).toBe(true);
   expect(toolsForArea("guide").some((item) => item.function.name === "delegate_guide")).toBe(false);
   for (const areaKey of ["outline", "entry", "board"] as const) {
     expect(toolsForArea(areaKey).some((item) => item.function.name === "delegate_guide")).toBe(
@@ -1938,4 +1940,10 @@ it("注入跨作品 user.md 与 soul.md 个性档案，并按 消极/主动/自�
     "不喜欢套话结尾",
   );
   expect(useAgentProfiles.getState().userProfile).toContain("不喜欢套话结尾");
+});
+
+it("Home 总领助手可用只读资料工具读取电子书与资料", () => {
+  const names = toolsForArea("preference").map((tool) => tool.function.name);
+  expect(names).toContain("list_materials");
+  expect(names).toContain("extract_material");
 });
