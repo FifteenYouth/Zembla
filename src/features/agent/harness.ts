@@ -58,6 +58,14 @@ import { compactConversation } from "./compaction";
 import { computeContextBreakdown, type StepMetrics } from "./context";
 import { reviewOperation } from "./review";
 import {
+  appendTextToModelContent,
+  buildUserModelContent,
+  IMAGE_BYTE_ESTIMATE,
+  modelContentText,
+  type ChatMessage,
+  type ModelContentPart,
+} from "./attachments";
+import {
   buildSkillPromptBlock,
   collectAreaSkills,
   parseSlashCommand,
@@ -145,11 +153,10 @@ const continuationSchema = z.array(
   z.union([assistantSchema.omit({ _metrics: true }), toolMessageSchema]),
 );
 
-export type ChatMessage = Pick<AgentMessage, "content" | "model_context"> & {
-  role: "user" | "assistant";
-};
+export type { ChatMessage } from "./attachments";
+type ModelUserMessage = { role: "user"; content: string | ModelContentPart[] };
 type Message =
-  | ChatMessage
+  | ModelUserMessage
   | Omit<z.infer<typeof assistantSchema>, "_metrics">
   | { role: "system"; content: string }
   | { role: "tool"; tool_call_id: string; content: string };
@@ -367,14 +374,26 @@ function makeHistory(history: (ChatMessage | AgentMessage)[], resumeThinking: bo
   for (const entry of sliced.slice(-24).reverse()) {
     if (entry.role === "notice") continue;
     const { role, content, model_context } = entry;
-    const saved =
-      resumeThinking && role === "assistant" ? continuationSchema.safeParse(model_context) : null;
-    const group = saved?.success
-      ? saved.data
-      : role === "assistant" && resumeThinking
-        ? [{ role, content, reasoning_content: "" } satisfies Message]
-        : [{ role, content }];
-    size += encoder.encode(JSON.stringify(group)).length;
+    let group: Message[];
+    if (role === "user") {
+      const images = "images" in entry ? entry.images : undefined;
+      const attachments = "attachments" in entry ? entry.attachments : undefined;
+      group = [
+        {
+          role,
+          content: buildUserModelContent(content, attachments, images),
+        },
+      ];
+    } else {
+      const saved =
+        resumeThinking && role === "assistant" ? continuationSchema.safeParse(model_context) : null;
+      group = saved?.success
+        ? saved.data
+        : role === "assistant" && resumeThinking
+          ? [{ role, content, reasoning_content: "" } satisfies Message]
+          : [{ role, content }];
+    }
+    size += modelMessageBytes(group);
     if (groups.length && size > maxContext / 2) break;
     groups.push(group);
   }
@@ -383,6 +402,21 @@ function makeHistory(history: (ChatMessage | AgentMessage)[], resumeThinking: bo
     return [{ role: "assistant", content: `[早期对话摘要]\n${compactionSummary}` } satisfies Message, ...ordered];
   }
   return ordered;
+}
+
+function modelMessageBytes(group: Message[]): number {
+  let bytes = 0;
+  for (const message of group) {
+    if (message.role === "user" && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        bytes +=
+          part.type === "text" ? encoder.encode(part.text).length : IMAGE_BYTE_ESTIMATE;
+      }
+    } else {
+      bytes += encoder.encode(JSON.stringify(message)).length;
+    }
+  }
+  return bytes;
 }
 
 function previewPatchDiff(edits: { old_text: string; new_text: string }[]): string {
@@ -884,7 +918,10 @@ export async function runHarness({
   if (activePath && last?.role === "user") {
     messages[messages.length - 1] = {
       role: "user",
-      content: `${last.content}\n\nActive document path: ${JSON.stringify(activePath)}`,
+      content: appendTextToModelContent(
+        last.content,
+        `\n\nActive document path: ${JSON.stringify(activePath)}`,
+      ),
     };
   }
   const documents = new Map<string, { hash: string; read_only: boolean; text: string }>();
@@ -908,7 +945,7 @@ export async function runHarness({
       const reason = await reviewOperation(
         preferences,
         {
-          goal: last?.role === "user" ? last.content : "",
+          goal: last?.role === "user" ? modelContentText(last.content) : "",
           area: reviewArea,
           activePath,
           tool,
@@ -1701,13 +1738,10 @@ export async function runHarness({
     if (!isCurrent()) return null;
 
     if (!compactedThisRun && onCompacted && messages.length > 7) {
-      const chatMessagesForEstimate: AgentMessage[] = messages
-        .slice(1)
-        .filter((m): m is ChatMessage => m.role === "user" || m.role === "assistant")
-        .map((m) => ({
-          role: m.role,
-          content: typeof m.content === "string" ? m.content : "",
-        }));
+      const chatMessagesForEstimate: AgentMessage[] = messages.slice(1).flatMap((m) => {
+        if (m.role !== "user" && m.role !== "assistant") return [];
+        return [{ role: m.role, content: modelContentText(m.content ?? "") }];
+      });
       const breakdown = computeContextBreakdown({
         model: preferences.model,
         contextWindowTokens,

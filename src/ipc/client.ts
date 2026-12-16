@@ -417,6 +417,15 @@ const agentSessionSummarySchema = z.object({
   title: z.string().nullable(),
   updated_at: z.string(),
 });
+const messageAttachmentSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  kind: z.enum(["image", "document"]),
+  extension: z.string(),
+  size_bytes: z.number().int(),
+  hash: z.string(),
+  excerpt: z.string().nullable().optional(),
+});
 const agentSessionSchema = z.object({
   summary: agentSessionSummarySchema,
   preferences: z.object({
@@ -433,6 +442,7 @@ const agentSessionSchema = z.object({
       model_context: z.array(z.unknown()).optional(),
       tool_event: agentToolEventSchema.nullable().optional(),
       compaction: agentCompactionRecordSchema.nullable().optional(),
+      attachments: z.array(messageAttachmentSchema).optional(),
     }),
   ),
 });
@@ -516,6 +526,7 @@ export type AgentCompactionRecord = z.infer<typeof agentCompactionRecordSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
 export type AgentMessage = AgentSession["messages"][number];
+export type MessageAttachment = z.infer<typeof messageAttachmentSchema>;
 export type AgentWebSearchProvider = z.infer<typeof webSearchProviderSchema>;
 export type AgentWebSearchSettings = z.infer<typeof webSearchSettingsSchema>;
 export type AgentWebSearchSettingsStatus = z.infer<typeof webSearchSettingsStatusSchema>;

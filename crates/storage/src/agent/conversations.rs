@@ -1,6 +1,7 @@
 use crate::{Error, Result, db::WorkDb, work::current_utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use zembla_core::path::WorkPath;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +116,18 @@ pub struct CompactionRecord {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageAttachment {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
@@ -127,6 +140,8 @@ pub struct Message {
     pub tool_event: Option<ToolEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
 }
 
 #[derive(Serialize)]
@@ -268,6 +283,23 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                             return Err(Error::InvalidPath("会话压缩摘要过长或无效。".into()));
                         }
                     }
+                    if !message.attachments.is_empty()
+                        && (!matches!(message.role, Role::User)
+                            || message.attachments.len() > 8
+                            || message.attachments.iter().any(|attachment| {
+                                attachment.path.is_empty()
+                                    || attachment.path.len() > 1024
+                                    || WorkPath::new(&attachment.path).is_err()
+                                    || attachment.hash.len() > 128
+                                    || !matches!(attachment.kind.as_str(), "image" | "document")
+                                    || attachment
+                                        .excerpt
+                                        .as_ref()
+                                        .is_some_and(|excerpt| excerpt.chars().count() > 4500)
+                            }))
+                    {
+                        return Err(Error::InvalidPath("会话附件信息无效或过多。".into()));
+                    }
                     if conversation.summary.title.is_none() && matches!(message.role, Role::User) {
                         let title: String = message.content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
                         conversation.summary.title = Some(title);
@@ -321,6 +353,7 @@ mod tests {
                     model_context: None,
                     tool_event: None,
                     compaction: None,
+                    attachments: Vec::new(),
                 }],
             },
         )
@@ -425,6 +458,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        attachments: Vec::new(),
                     },
                     Message {
                         role: Role::Notice,
@@ -449,6 +483,7 @@ mod tests {
                             }),
                         }),
                         compaction: None,
+                        attachments: Vec::new(),
                     },
                 ],
             },
@@ -486,6 +521,7 @@ mod tests {
                             shell: None,
                         }),
                         compaction: None,
+                        attachments: Vec::new(),
                     }],
                 },
             )
@@ -520,6 +556,7 @@ mod tests {
                     reasoning: None,
                     model_context: None,
                     tool_event: None,
+                    attachments: Vec::new(),
                     compaction: Some(CompactionRecord {
                         summary: "核心设定与已修改章节清单。".into(),
                         compacted_count: 8,
@@ -552,6 +589,7 @@ mod tests {
                         reasoning: None,
                         model_context: None,
                         tool_event: None,
+                        attachments: Vec::new(),
                         compaction: Some(rec.clone()),
                     }],
                 },
@@ -589,6 +627,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        attachments: Vec::new(),
                     },
                     Message {
                         role: Role::Assistant,
@@ -597,6 +636,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        attachments: Vec::new(),
                     },
                 ],
             },
@@ -626,10 +666,110 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        attachments: Vec::new(),
                     }],
                 },
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_message_attachments_and_reads_legacy_messages() {
+        let legacy: Message =
+            serde_json::from_str(r#"{"role":"user","content":"旧消息"}"#).unwrap();
+        assert!(legacy.attachments.is_empty());
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("attachments")
+        );
+
+        let message = Message {
+            role: Role::User,
+            content: "看看附件".into(),
+            reasoning: None,
+            model_context: None,
+            tool_event: None,
+            compaction: None,
+            attachments: vec![
+                MessageAttachment {
+                    path: "资料/附件/参考资料.pdf".into(),
+                    name: "参考资料.pdf".into(),
+                    kind: "document".into(),
+                    extension: "pdf".into(),
+                    size_bytes: 1024,
+                    hash: "a".repeat(64),
+                    excerpt: Some("第一段摘录".into()),
+                },
+                MessageAttachment {
+                    path: "资料/附件/人物.png".into(),
+                    name: "人物.png".into(),
+                    kind: "image".into(),
+                    extension: "png".into(),
+                    size_bytes: 2048,
+                    hash: "b".repeat(64),
+                    excerpt: None,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&message).unwrap();
+        let restored: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.attachments.len(), 2);
+        assert_eq!(restored.attachments[0].path, "资料/附件/参考资料.pdf");
+        assert_eq!(
+            restored.attachments[0].excerpt.as_deref(),
+            Some("第一段摘录")
+        );
+        assert_eq!(restored.attachments[1].kind, "image");
+        assert!(restored.attachments[1].excerpt.is_none());
+    }
+
+    #[test]
+    fn accepts_long_chinese_attachment_excerpts() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+        let long_excerpt = "摘".repeat(4000);
+        let message = Message {
+            role: Role::User,
+            content: "看看资料".into(),
+            reasoning: None,
+            model_context: None,
+            tool_event: None,
+            compaction: None,
+            attachments: vec![MessageAttachment {
+                path: "资料/附件/长文.pdf".into(),
+                name: "长文.pdf".into(),
+                kind: "document".into(),
+                extension: "pdf".into(),
+                size_bytes: 100,
+                hash: "a".repeat(64),
+                excerpt: Some(long_excerpt.clone()),
+            }],
+        };
+        let saved = update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![message],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            saved.messages[0].attachments[0].excerpt.as_deref(),
+            Some(long_excerpt.as_str())
         );
     }
 }

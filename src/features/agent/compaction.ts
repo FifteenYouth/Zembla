@@ -11,6 +11,7 @@ import {
   sliceAfterLatestCompaction,
 } from "./context";
 import { waitForModel } from "./model-request";
+import { attachmentTranscriptText } from "./attachments";
 
 const tc = zhCN.agent.contextWindow;
 
@@ -66,7 +67,8 @@ export async function compactConversation({
   let beforeTokens = compactionSummary ? estimateTextTokens(compactionSummary) : 0;
   for (const entry of targetEntries) {
     const label = entry.role === "user" ? "作者" : "助手";
-    const text = entry.content.trim();
+    const attachmentText = attachmentTranscriptText(entry.attachments);
+    const text = [entry.content.trim(), attachmentText].filter(Boolean).join("\n");
     beforeTokens += estimateTextTokens(text) + 4;
     const clipped = text.length > 3500 ? `${text.slice(0, 3500)}\n…` : text;
     transcriptParts.push(`${label}：${clipped}`);

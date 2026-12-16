@@ -1,5 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { AgentChange, AgentMessage, AgentSession } from "../../ipc/client";
+import type {
+  AgentChange,
+  AgentMessage,
+  AgentSession,
+  AgentSettingsStatus,
+  MessageAttachment,
+} from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { compactConversation } from "./compaction";
@@ -14,6 +20,8 @@ const ipc = vi.hoisted(() => ({
   agentUpdateSession: vi.fn(),
   getAgentSettings: vi.fn(),
   skillTreeGet: vi.fn(),
+  agentExtractMaterial: vi.fn(),
+  attachmentImageData: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => ipc);
 vi.mock("./harness", () => ({ runHarness: vi.fn() }));
@@ -30,6 +38,49 @@ const firstPath = "正文/第一章.md";
 const secondPath = "大纲/第二章.md";
 const apply = vi.fn();
 const sessions = new Map<string, { area: WorkspaceArea; session: AgentSession }>();
+
+function visionStatus(supportsVision: boolean): AgentSettingsStatus {
+  return {
+    settings: {
+      id: "legacy",
+      name: "DeepSeek",
+      provider: "deep_seek",
+      base_url: "",
+      model: "demo",
+      extra_models: [],
+      disabled: false,
+      preferred: false,
+      advanced: {
+        temperature: null,
+        max_output_tokens: null,
+        timeout_seconds: 90,
+        context_window_tokens: null,
+        auto_compact_threshold: null,
+        supports_vision: supportsVision,
+      },
+    },
+    endpoint: preferences.endpoint,
+    has_key: true,
+    key_required: true,
+  };
+}
+
+const documentAttachment: MessageAttachment = {
+  path: "资料/附件/资料.pdf",
+  name: "资料.pdf",
+  kind: "document",
+  extension: "pdf",
+  size_bytes: 1024,
+  hash: "a".repeat(64),
+};
+const imageAttachment: MessageAttachment = {
+  path: "资料/附件/人物.png",
+  name: "人物.png",
+  kind: "image",
+  extension: "png",
+  size_bytes: 2048,
+  hash: "b".repeat(64),
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -297,4 +348,87 @@ it("准备 IPC 挂起期间切换文稿仍使用发起时的选区，发送失�
   expect(manuscript.store.getState().draft).toBe("");
   expect(outline.store.getState().error).toBe("写入暂不可用");
   expect(manuscript.store.getState().error).toBe("");
+});
+
+it("发送附件时提取摘录、持久化附件并按历史解析图片", async () => {
+  const workspace = createAgentWorkspace("work");
+  const conversation = workspace.area("manuscript").getState().active;
+  ipc.getAgentSettings.mockResolvedValue([visionStatus(true)]);
+  ipc.agentExtractMaterial.mockResolvedValue({
+    path: documentAttachment.path,
+    format: "pdf",
+    size_bytes: 1024,
+    total_lines: 300,
+    start_line: 1,
+    end_line: 120,
+    truncated: true,
+    text: "第一段摘录",
+    warning: null,
+  });
+  ipc.attachmentImageData.mockResolvedValue({
+    data_url: "data:image/png;base64,AAAA",
+    mime: "image/png",
+    width: 8,
+    height: 8,
+  });
+  harness.mockResolvedValueOnce(null);
+
+  const sent = await conversation.store.getState().send(
+    "看看附件",
+    firstPath,
+    preferences,
+    "strict",
+    apply,
+    undefined,
+    [documentAttachment, imageAttachment],
+  );
+  expect(sent).toBe(true);
+  expect(ipc.agentExtractMaterial).toHaveBeenCalledWith(
+    "work",
+    "资料/附件/资料.pdf",
+    1,
+    120,
+  );
+  const update = ipc.agentUpdateSession.mock.calls[0]?.[3] as {
+    action: string;
+    messages: AgentMessage[];
+  };
+  expect(update.action).toBe("append");
+  expect(update.messages[0]?.content).toBe("看看附件");
+  expect(update.messages[0]?.attachments?.[0]?.excerpt).toContain("第一段摘录");
+  expect(update.messages[0]?.attachments?.[0]?.excerpt).toContain("摘录已截断");
+  expect(update.messages[0]?.attachments?.[1]?.kind).toBe("image");
+
+  const input = runFor("看看附件");
+  const user = input.history.find(
+    (entry) => entry.role === "user" && entry.content === "看看附件",
+  );
+  expect(user?.attachments?.[0]?.excerpt).toContain("第一段摘录");
+  expect(user?.images).toEqual([
+    { name: "人物.png", dataUrl: "data:image/png;base64,AAAA" },
+  ]);
+  expect(ipc.attachmentImageData).toHaveBeenCalledWith("work", "资料/附件/人物.png");
+});
+
+it("服务商未开启图片输入时拦截图片附件且不落库", async () => {
+  const workspace = createAgentWorkspace("work");
+  const conversation = workspace.area("manuscript").getState().active;
+  ipc.getAgentSettings.mockResolvedValue([visionStatus(false)]);
+  harness.mockResolvedValueOnce(null);
+  conversation.store.getState().setDraft("看看图片");
+  const sent = await conversation.store.getState().send(
+    "看看图片",
+    firstPath,
+    preferences,
+    "strict",
+    apply,
+    undefined,
+    [imageAttachment],
+  );
+  expect(sent).toBe(false);
+  expect(conversation.store.getState().error).toContain("支持图片输入");
+  expect(ipc.agentUpdateSession).not.toHaveBeenCalled();
+  expect(harness).not.toHaveBeenCalled();
+  expect(ipc.agentExtractMaterial).not.toHaveBeenCalled();
+  expect(conversation.store.getState().draft).toBe("看看图片");
 });

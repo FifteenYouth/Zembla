@@ -88,4 +88,57 @@ describe("context metrics and breakdown", () => {
     expect(breakdown.messageTokens).toBeGreaterThan(estimateTextTokens("关键人物林晚设定完成。"));
     expect(breakdown.percentage + breakdown.remainingPercentage).toBe(100);
   });
+
+  it("attachments contribute excerpt tokens and images use a small fixed estimate", () => {
+    const baseMessages = [{ role: "user" as const, content: "提问" }];
+    const documentMessages = [
+      {
+        role: "user" as const,
+        content: "提问",
+        attachments: [
+          {
+            path: "资料/附件/长文.pdf",
+            name: "长文.pdf",
+            kind: "document" as const,
+            extension: "pdf",
+            size_bytes: 100,
+            hash: "a".repeat(64),
+            excerpt: "长".repeat(1000),
+          },
+        ],
+      },
+    ];
+    const imageMessages = [
+      {
+        role: "user" as const,
+        content: "提问",
+        attachments: [
+          {
+            path: "资料/附件/图.png",
+            name: "图.png",
+            kind: "image" as const,
+            extension: "png",
+            size_bytes: 100,
+            hash: "b".repeat(64),
+          },
+        ],
+      },
+    ];
+    const base = computeContextBreakdown({
+      model: "deepseek-flash",
+      messages: baseMessages,
+    });
+    const documentBreakdown = computeContextBreakdown({
+      model: "deepseek-flash",
+      messages: documentMessages,
+    });
+    const imageBreakdown = computeContextBreakdown({
+      model: "deepseek-flash",
+      messages: imageMessages,
+    });
+    expect(documentBreakdown.messageTokens).toBeGreaterThan(base.messageTokens + 500);
+    expect(imageBreakdown.messageTokens - base.messageTokens).toBeLessThan(400);
+    const payload = buildCompactedHistoryPayload(documentMessages);
+    expect(payload[0]?.attachments?.[0]?.path).toBe("资料/附件/长文.pdf");
+  });
 });

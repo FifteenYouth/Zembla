@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
-import type { AgentMessage, SkillTree } from "../../ipc/client";
+import type { AgentMessage, MessageAttachment, SkillTree } from "../../ipc/client";
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { emptyAgentSouls, useAgentProfiles } from "../settings/store";
@@ -39,6 +39,7 @@ const commands = vi.hoisted(() => ({
   agentWebFetch: vi.fn(),
   agentListMaterials: vi.fn(),
   agentExtractMaterial: vi.fn(),
+  attachmentImageData: vi.fn(),
   skillTreeGet: vi.fn(),
   getAgentProfiles: vi.fn(),
   saveAgentMemoryMode: vi.fn(),
@@ -1946,4 +1947,98 @@ it("Home 总领助手可用只读资料工具读取电子书与资料", () => {
   const names = toolsForArea("preference").map((tool) => tool.function.name);
   expect(names).toContain("list_materials");
   expect(names).toContain("extract_material");
+});
+
+it("历史中的附件摘录和图片作为多模态内容发送，缺失图片降级为文字", async () => {
+  const docAttachment: MessageAttachment = {
+    path: "资料/附件/资料.pdf",
+    name: "资料.pdf",
+    kind: "document",
+    extension: "pdf",
+    size_bytes: 1024,
+    hash: "a".repeat(64),
+    excerpt: "第一段摘录",
+  };
+  const imageAttachment: MessageAttachment = {
+    path: "资料/附件/人物.png",
+    name: "人物.png",
+    kind: "image",
+    extension: "png",
+    size_bytes: 2048,
+    hash: "b".repeat(64),
+  };
+  const captured: { value: { messages: { role: string; content: unknown }[] } | null } = {
+    value: null,
+  };
+  commands.agentComplete.mockImplementationOnce((input: string) => {
+    captured.value = JSON.parse(input) as {
+      messages: { role: string; content: unknown }[];
+    };
+    return Promise.resolve(JSON.stringify({ role: "assistant", content: "看到了。" }));
+  });
+  const common = {
+    workId: "w1",
+    area: "manuscript" as const,
+    permission: "strict" as const,
+    preferences,
+    activePath: null,
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  };
+  await runHarness({
+    ...common,
+    history: [
+      {
+        role: "user",
+        content: "请结合附件",
+        attachments: [docAttachment, imageAttachment],
+        images: [{ name: "人物.png", dataUrl: "data:image/png;base64,AAAA" }],
+      },
+    ],
+  });
+  if (!captured.value) throw new Error("没有捕获模型请求");
+  const user = [...captured.value.messages]
+    .reverse()
+    .find((message) => message.role === "user");
+  expect(Array.isArray(user?.content)).toBe(true);
+  if (!Array.isArray(user?.content)) throw new Error("用户消息应为内容段数组");
+  expect(user.content[0]).toMatchObject({ type: "text" });
+  expect((user.content[0] as { text: string }).text).toContain("文本附件：资料.pdf");
+  expect((user.content[0] as { text: string }).text).toContain("第一段摘录");
+  expect((user.content[0] as { text: string }).text).toContain("图片附件：人物.png");
+  expect(user.content[1]).toEqual({
+    type: "image_url",
+    image_url: { url: "data:image/png;base64,AAAA" },
+  });
+
+  const second: { value: { messages: { role: string; content: unknown }[] } | null } = {
+    value: null,
+  };
+  commands.agentComplete.mockImplementationOnce((input: string) => {
+    second.value = JSON.parse(input) as {
+      messages: { role: string; content: unknown }[];
+    };
+    return Promise.resolve(JSON.stringify({ role: "assistant", content: "图片不可用。" }));
+  });
+  await runHarness({
+    ...common,
+    history: [
+      {
+        role: "user",
+        content: "请结合附件",
+        attachments: [imageAttachment],
+        images: [{ name: "人物.png", missing: true }],
+      },
+    ],
+  });
+  if (!second.value) throw new Error("没有捕获模型请求");
+  const missingUser = [...second.value.messages]
+    .reverse()
+    .find((message) => message.role === "user");
+  expect(typeof missingUser?.content).toBe("string");
+  expect(String(missingUser?.content)).toContain("暂时无法读取");
 });

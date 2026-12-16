@@ -14,6 +14,7 @@ import {
   type AgentMessage,
   type AgentSession,
   type AgentSessionSummary,
+  type MessageAttachment,
 } from "../../ipc/client";
 import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -24,6 +25,10 @@ import {
   recordStepMetrics,
   type SessionTelemetry,
 } from "./context";
+import {
+  enrichAttachmentExcerpts,
+  resolveChatImages,
+} from "./attachments";
 import {
   runHarness,
   type AgentPermission,
@@ -94,6 +99,7 @@ interface AgentState {
     permission: AgentPermission,
     apply: ApplyChange,
     onNavigate?: (path: string, line?: number) => Promise<NavigateResult>,
+    attachments?: MessageAttachment[],
   ) => Promise<boolean>;
   decide: (changeId?: string, apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   decideAll: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
@@ -232,7 +238,15 @@ function createAgentSessionStore(
         }, t.contextWindow.compactFailed);
         return compacted;
       },
-      send: async (text, activePath, preferences, permission, apply, onNavigate) => {
+      send: async (
+        text,
+        activePath,
+        preferences,
+        permission,
+        apply,
+        onNavigate,
+        requestedAttachments = [],
+      ) => {
         if (get().busy || get().userQuestion || get().proposals.length) return false;
         if (text.trim().toLowerCase() === "/compact") {
           const compacted = await get().compact(preferences);
@@ -276,23 +290,43 @@ function createAgentSessionStore(
               typeof getAgentSettings === "function"
                 ? await getAgentSettings().catch(() => [])
                 : [];
-            const activeAdvanced = allSettings.find(
-              (item) =>
-                item.settings.id === (preferences.provider_id ?? "legacy") ||
-                item.endpoint === preferences.endpoint,
-            )?.settings.advanced;
+            const providerId = preferences.provider_id ?? "legacy";
+            const activeStatus =
+              allSettings.find((item) => item.settings.id === providerId) ??
+              allSettings.find((item) => item.endpoint === preferences.endpoint);
+            const activeAdvanced = activeStatus?.settings.advanced;
+            if (!isCurrent() || controller.signal.aborted) return;
+            if (
+              requestedAttachments.some((item) => item.kind === "image") &&
+              !(activeAdvanced?.supports_vision ?? false)
+            ) {
+              throw new Error(t.visionRequired);
+            }
+            const enrichedAttachments = requestedAttachments.length
+              ? await enrichAttachmentExcerpts(workId, requestedAttachments)
+              : [];
             if (!isCurrent() || controller.signal.aborted) return;
             const session = previous ?? (await agentCreateSession(workId, area, preferences));
             if (!isCurrent()) return;
             setSession(session, true);
             if (controller.signal.aborted) return;
             id = session.summary.id;
-            const saved = await append(id, [{ role: "user", content: text.trim() }]);
+            const saved = await append(id, [
+              {
+                role: "user",
+                content: text.trim(),
+                ...(enrichedAttachments.length ? { attachments: enrichedAttachments } : {}),
+              },
+            ]);
             if (!isCurrent()) return;
             messageSaved = true;
             setSession(saved, true);
             if (controller.signal.aborted) return;
-            const history = buildCompactedHistoryPayload(saved.messages);
+            const history = await resolveChatImages(
+              workId,
+              buildCompactedHistoryPayload(saved.messages),
+            );
+            if (!isCurrent() || controller.signal.aborted) return;
             const skillTree =
               typeof skillTreeGet === "function"
                 ? await skillTreeGet(workId).catch(() => null)

@@ -860,6 +860,8 @@ export const zhCN = {
     maxSteps: "本轮已达到工具调用步数上限。",
     requestFailed: "模型请求失败。",
     endpointChanged: "模型端点已变化，请开启新对话再发送。",
+    visionRequired:
+      "当前服务商未开启「支持图片输入」，请在设置 → 模型配置中开启后再发送图片。",
   },
   tree: {
     searchPlaceholder: "搜索",

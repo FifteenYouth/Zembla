@@ -1,5 +1,6 @@
 import type { AgentSession, AgentToolEvent } from "../../ipc/client";
 import type { ChatMessage } from "./harness";
+import { IMAGE_BYTE_ESTIMATE } from "./attachments";
 
 export interface StepMetrics {
   prompt_tokens?: number | null | undefined;
@@ -177,8 +178,18 @@ export function sliceAfterLatestCompaction(
 
 export function buildCompactedHistoryPayload(messages: AgentSession["messages"]): ChatMessage[] {
   const { compactionSummary, activeMessages } = sliceAfterLatestCompaction(messages);
-  const tail: ChatMessage[] = activeMessages.flatMap(({ role, content, model_context }) =>
-    role === "notice" ? [] : [{ role, content, model_context }],
+  const tail: ChatMessage[] = activeMessages.flatMap(
+    ({ role, content, model_context, attachments }) =>
+      role === "notice"
+        ? []
+        : [
+            {
+              role,
+              content,
+              model_context,
+              ...(attachments?.length ? { attachments } : {}),
+            },
+          ],
   );
   if (compactionSummary) {
     return [
@@ -236,6 +247,16 @@ export function computeContextBreakdown({
       continue;
     }
     messageTokens += estimateTextTokens(entry.content) + 4;
+    for (const attachment of entry.attachments ?? []) {
+      if (attachment.kind === "image") {
+        // 图片以固定估算计入，绝不计入 base64 体积。
+        messageTokens += estimateTextTokens(attachment.name) + IMAGE_BYTE_ESTIMATE;
+      } else {
+        messageTokens += estimateTextTokens(
+          `${attachment.name}\n${attachment.excerpt ?? ""}`,
+        );
+      }
+    }
     if (Array.isArray(entry.model_context)) {
       for (const item of entry.model_context) {
         if (typeof item === "object" && item !== null) {
