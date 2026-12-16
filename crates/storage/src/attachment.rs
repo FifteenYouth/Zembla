@@ -16,7 +16,8 @@ use zembla_core::{naming::to_file_stem, path::WorkPath, work::Manifest};
 
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 1600;
-const MAX_IMAGE_ENCODED_BYTES: usize = 1_572_864;
+// 1.5 MB：为 base64 与 data URL 前缀留出空间，保证单张 data URL 不超过 2 MiB。
+const MAX_IMAGE_ENCODED_BYTES: usize = 1_500_000;
 const ATTACHMENT_FOLDER: &str = "附件";
 const SUPPORTED_LIST: &str = "md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml / png / jpg / jpeg / webp / gif";
 

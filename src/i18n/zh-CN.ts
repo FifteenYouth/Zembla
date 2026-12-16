@@ -348,6 +348,9 @@ export const zhCN = {
     contextWindowHint: "留空时按模型名称自动推断（4,096–4,000,000）。",
     autoCompactThreshold: "自动压缩阈值（%）",
     autoCompactThresholdHint: "默认 82%，达到占比后自动总结早期对话。",
+    supportsVision: "支持图片输入（视觉模型）",
+    supportsVisionHint:
+      "开启后可在助手输入框上传图片，并直接作为多模态内容发送给该服务商；请确认所选模型支持图片输入。",
     useProviderDefault: "使用服务商默认值",
     resetAdvanced: "重置高级设置",
     invalidAdvanced: "请检查高级设置的取值范围。",

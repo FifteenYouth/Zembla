@@ -35,6 +35,7 @@ const advancedValues = (value: Advanced) => ({
   timeout_seconds: value.timeout_seconds.toString(),
   context_window_tokens: value.context_window_tokens?.toString() ?? "",
   auto_compact_threshold: value.auto_compact_threshold?.toString() ?? "",
+  supports_vision: value.supports_vision,
 });
 
 export function ModelSettings({ groupId }: { groupId: string }) {
@@ -283,7 +284,8 @@ function ProviderSettings({
     advanced.max_output_tokens !== previousAdvanced.max_output_tokens ||
     advanced.timeout_seconds !== previousAdvanced.timeout_seconds ||
     advanced.context_window_tokens !== previousAdvanced.context_window_tokens ||
-    advanced.auto_compact_threshold !== previousAdvanced.auto_compact_threshold;
+    advanced.auto_compact_threshold !== previousAdvanced.auto_compact_threshold ||
+    advanced.supports_vision !== previousAdvanced.supports_vision;
   const knownModels = [
     ...new Set(
       [draft.model, ...draft.extra_models, ...providerModels[draft.provider]].filter(Boolean),
@@ -411,6 +413,7 @@ function ProviderSettings({
         advanced.context_window_tokens === "" ? null : Number(advanced.context_window_tokens),
       auto_compact_threshold:
         advanced.auto_compact_threshold === "" ? null : Number(advanced.auto_compact_threshold),
+      supports_vision: advanced.supports_vision,
     };
     if (
       (options.temperature !== null && !(options.temperature >= 0 && options.temperature <= 2)) ||
@@ -870,6 +873,21 @@ function ProviderSettings({
               }
             />
             <span>{t.autoCompactThresholdHint}</span>
+          </label>
+          <label className="flex items-start gap-2 text-[12px] font-medium text-ink-soft">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-accent"
+              disabled={!!working}
+              checked={advanced.supports_vision}
+              onChange={(event) =>
+                setAdvanced({ ...advanced, supports_vision: event.currentTarget.checked })
+              }
+            />
+            <span>
+              {t.supportsVision}
+              <span className="mt-1 block font-normal">{t.supportsVisionHint}</span>
+            </span>
           </label>
         </div>
         <button

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   attachmentImport: vi.fn(),
   attachmentImageData: vi.fn(),
+  agentGetSettings: vi.fn(),
 }));
 
 vi.mock("./bindings", () => ({ commands: mocks }));
@@ -11,6 +12,7 @@ import {
   AppErrorException,
   attachmentImageData,
   attachmentImport,
+  getAgentSettings,
 } from "./client";
 import type { AppError } from "./bindings";
 
@@ -95,5 +97,30 @@ describe("attachment IPC wrappers", () => {
     await expect(
       attachmentImageData("work-1", "资料/附件/图.png"),
     ).rejects.toBeInstanceOf(Error);
+  });
+});
+
+describe("provider settings schema", () => {
+  it("旧服务商配置缺少 supports_vision 时按 false 解析", async () => {
+    mocks.agentGetSettings.mockResolvedValue([
+      {
+        settings: {
+          id: "legacy",
+          name: "DeepSeek",
+          provider: "deep_seek",
+          base_url: "",
+          model: "deepseek-flash",
+          extra_models: [],
+          disabled: false,
+          preferred: false,
+          advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 90 },
+        },
+        endpoint: "https://api.deepseek.com/chat/completions",
+        has_key: true,
+        key_required: true,
+      },
+    ]);
+    const statuses = await getAgentSettings();
+    expect(statuses[0]?.settings.advanced.supports_vision).toBe(false);
   });
 });

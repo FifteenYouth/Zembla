@@ -51,6 +51,8 @@ pub struct AgentAdvanced {
     pub context_window_tokens: Option<u32>,
     #[serde(default)]
     pub auto_compact_threshold: Option<u32>,
+    #[serde(default)]
+    pub supports_vision: bool,
 }
 
 impl Default for AgentAdvanced {
@@ -61,6 +63,7 @@ impl Default for AgentAdvanced {
             timeout_seconds: 90,
             context_window_tokens: None,
             auto_compact_threshold: None,
+            supports_vision: false,
         }
     }
 }
@@ -2648,6 +2651,32 @@ mod provider_tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded[1].name, "写作团队");
         assert_eq!(reloaded[0].model, "writing");
+    }
+
+    #[test]
+    fn vision_flag_defaults_to_false_and_roundtrips() {
+        let legacy = parse_providers(Some(serde_json::json!({
+            "provider": "compatible",
+            "base_url": "https://example.com/v1",
+            "model": "writing",
+        })))
+        .unwrap();
+        let legacy_value = serde_json::to_value(&legacy[0]).unwrap();
+        assert_eq!(legacy_value["advanced"]["supports_vision"], false);
+        let enabled = parse_providers(Some(serde_json::json!({
+            "provider": "compatible",
+            "base_url": "https://example.com/v1",
+            "model": "writing",
+            "advanced": {
+                "temperature": null,
+                "max_output_tokens": null,
+                "timeout_seconds": 90,
+                "supports_vision": true
+            }
+        })))
+        .unwrap();
+        let enabled_value = serde_json::to_value(&enabled[0]).unwrap();
+        assert_eq!(enabled_value["advanced"]["supports_vision"], true);
     }
 }
 

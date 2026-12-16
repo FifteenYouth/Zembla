@@ -178,6 +178,7 @@ export type AgentAdvanced_Deserialize = {
 	timeout_seconds: number,
 	context_window_tokens?: number | null,
 	auto_compact_threshold?: number | null,
+	supports_vision?: boolean,
 };
 
 export type AgentAdvanced_Serialize = {
@@ -186,6 +187,7 @@ export type AgentAdvanced_Serialize = {
 	timeout_seconds: number,
 	context_window_tokens: number | null,
 	auto_compact_threshold: number | null,
+	supports_vision: boolean,
 };
 
 export type AgentAnnotationItem = {

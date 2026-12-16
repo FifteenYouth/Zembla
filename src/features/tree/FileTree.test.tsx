@@ -26,7 +26,12 @@ vi.mock(import("../../ipc/client"), async (importOriginal) => ({
           base_url: "",
           model: "deepseek-flash",
           extra_models: [],
-          advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 90 },
+          advanced: {
+            temperature: null,
+            max_output_tokens: null,
+            timeout_seconds: 90,
+            supports_vision: false,
+          },
         },
         endpoint: "https://api.deepseek.com/chat/completions",
         has_key: false,

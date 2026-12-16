@@ -111,6 +111,7 @@ const agentAdvancedSchema = z.object({
   timeout_seconds: z.number().int(),
   context_window_tokens: z.number().int().nullable().optional(),
   auto_compact_threshold: z.number().int().nullable().optional(),
+  supports_vision: z.boolean().default(false),
 });
 export const defaultAgentAdvanced = {
   temperature: null,
@@ -118,6 +119,7 @@ export const defaultAgentAdvanced = {
   timeout_seconds: 90,
   context_window_tokens: null,
   auto_compact_threshold: null,
+  supports_vision: false,
 };
 const agentSettingsSchema = z.object({
   disabled: z.boolean().optional(),

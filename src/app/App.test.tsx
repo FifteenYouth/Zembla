@@ -211,7 +211,12 @@ const deepSeek = {
     base_url: "",
     model: "deepseek-flash",
     extra_models: [],
-    advanced: { temperature: null, max_output_tokens: null, timeout_seconds: 90 },
+    advanced: {
+      temperature: null,
+      max_output_tokens: null,
+      timeout_seconds: 90,
+      supports_vision: false,
+    },
   },
   endpoint: "https://api.deepseek.com/chat/completions",
   has_key: true,
@@ -1765,6 +1770,11 @@ describe("一级目录导航", () => {
       (input) => input.closest("label")?.textContent === "请求超时（秒）",
     );
     if (!timeout) throw new Error("找不到高级参数");
+    const vision = [...panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+      (input) => input.closest("label")?.textContent?.includes("支持图片输入"),
+    );
+    if (!vision) throw new Error("找不到图片输入开关");
+    await actAndFlush(() => vision.click());
     await actAndFlush(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
         timeout,
@@ -1786,8 +1796,13 @@ describe("一级目录导航", () => {
         timeout_seconds: 180,
         context_window_tokens: null,
         auto_compact_threshold: null,
+        supports_vision: true,
       },
     });
+    const savedVision = [...panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+      (input) => input.closest("label")?.textContent?.includes("支持图片输入"),
+    );
+    expect(savedVision?.checked).toBe(true);
     await click("DeepSeek");
     expect(
       dialog.querySelector<HTMLInputElement>(

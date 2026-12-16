@@ -9,6 +9,14 @@ use std::time::{Duration, Instant};
 mod stream;
 
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
+const MAX_MULTIMODAL_PAYLOAD: usize = 16 * 1024 * 1024;
+const MAX_IMAGE_DATA_URL_BYTES: usize = 2 * 1024 * 1024;
+const IMAGE_DATA_URL_PREFIXES: [&str; 4] = [
+    "data:image/png;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/webp;base64,",
+    "data:image/gif;base64,",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
@@ -257,7 +265,9 @@ pub async fn complete(
     effort: &str,
     mut output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
 ) -> Result<String> {
-    if input.len() > MAX_PAYLOAD {
+    let payload_len = input.len();
+    let may_contain_image = input.contains("\"image_url\"");
+    if payload_len > MAX_MULTIMODAL_PAYLOAD || (!may_contain_image && payload_len > MAX_PAYLOAD) {
         return Err(Error::Config(
             "对话上下文过大，请开启新对话或减少读取内容。".into(),
         ));
@@ -270,6 +280,21 @@ pub async fn complete(
         || !input["tools"].is_array()
     {
         return Err(Error::Config("缺少对话或工具定义。".into()));
+    }
+    let image_bytes = validate_content_parts(&input["messages"])?;
+    if image_bytes == 0 {
+        if payload_len > MAX_PAYLOAD {
+            return Err(Error::Config(
+                "对话上下文过大，请开启新对话或减少读取内容。".into(),
+            ));
+        }
+    } else {
+        let text_bytes = payload_len.saturating_sub(image_bytes);
+        if text_bytes > MAX_PAYLOAD {
+            return Err(Error::Config(
+                "对话上下文过大，请开启新对话或减少读取内容。".into(),
+            ));
+        }
     }
     let mut body = json!({
         "model": config.model,
@@ -394,6 +419,71 @@ async fn send(
         _ => {}
     }
     Ok(response)
+}
+
+fn validate_content_parts(messages: &Value) -> Result<usize> {
+    let Some(array) = messages.as_array() else {
+        return Err(Error::Config("缺少对话或工具定义。".into()));
+    };
+    let mut image_bytes = 0usize;
+    for message in array {
+        let Some(content) = message.get("content") else {
+            continue;
+        };
+        match content {
+            Value::String(_) | Value::Null => {}
+            Value::Array(parts) => {
+                if parts.is_empty() {
+                    return Err(Error::Config("对话消息格式无效。".into()));
+                }
+                for part in parts {
+                    let kind = part.get("type").and_then(Value::as_str).unwrap_or_default();
+                    match kind {
+                        "text" => {
+                            if !part.get("text").is_some_and(Value::is_string) {
+                                return Err(Error::Config("对话消息格式无效。".into()));
+                            }
+                        }
+                        "image_url" => {
+                            let url = part
+                                .get("image_url")
+                                .and_then(|value| value.get("url"))
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| Error::Config("图片内容格式无效。".into()))?;
+                            if !is_supported_image_data_url(url) {
+                                return Err(Error::Config(
+                                    "图片内容只支持 PNG、JPEG、WebP 或 GIF 的 data URL。".into(),
+                                ));
+                            }
+                            if url.len() > MAX_IMAGE_DATA_URL_BYTES {
+                                return Err(Error::Config(
+                                    "请求中的图片数据过大，请缩小图片或减少图片数量。".into(),
+                                ));
+                            }
+                            image_bytes = image_bytes
+                                .checked_add(url.len())
+                                .ok_or_else(|| Error::Config("请求中的图片数据过大。".into()))?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => return Err(Error::Config("对话消息格式无效。".into())),
+        }
+    }
+    Ok(image_bytes)
+}
+
+fn is_supported_image_data_url(url: &str) -> bool {
+    IMAGE_DATA_URL_PREFIXES.iter().any(|prefix| {
+        url.strip_prefix(prefix).is_some_and(|data| {
+            !data.is_empty()
+                && data.len() % 4 == 0
+                && data
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        })
+    })
 }
 
 async fn read_bytes(mut response: Response) -> Result<Vec<u8>> {
@@ -615,5 +705,72 @@ mod tests {
         assert!(result.is_err());
         let result = parse_completion(br#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#);
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn forwards_image_content_parts_to_the_upstream_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /v1/chat/completions "));
+            let mut length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["messages"][0]["content"][0]["type"], "text");
+            assert_eq!(request["messages"][0]["content"][1]["type"], "image_url");
+            assert_eq!(
+                request["messages"][0]["content"][1]["image_url"]["url"],
+                "data:image/png;base64,AAAA"
+            );
+            let reply = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#;
+            write!(
+                &mut stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        let config =
+            Config::new(Provider::Compatible, &format!("http://{addr}/v1"), "demo").unwrap();
+        let input = r#"{"messages":[{"role":"user","content":[{"type":"text","text":"看图"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}],"tools":[]}"#;
+        let reply = complete(&config, input, "default", None).await.unwrap();
+        assert!(reply.contains("ok"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_or_oversized_image_content_parts_before_request() {
+        let config = Config::new(Provider::Compatible, "http://127.0.0.1:9/v1", "demo").unwrap();
+        let invalid = r#"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}],"tools":[]}"#;
+        let err = complete(&config, invalid, "default", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("图片"), "{}", err);
+        let oversized = format!(
+            r#"{{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/png;base64,{}"}}}}]}}],"tools":[]}}"#,
+            "A".repeat(2 * 1024 * 1024)
+        );
+        let err = complete(&config, &oversized, "default", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("图片"), "{}", err);
     }
 }
