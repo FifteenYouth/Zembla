@@ -645,6 +645,9 @@ it("支持向前分页加载更早消息并在增量 append 时保留已加载�
   });
 
   await conv.store.getState().send("继续分析", firstPath, preferences, "strict", apply);
+  expect(runFor("继续分析").history.map((m) => m.content)).toEqual([
+    "第 1 问", "第 1 答", "第 5 问", "第 5 答", "继续分析",
+  ]);
   expect(conv.store.getState().canContinue).toBe(true);
   expect(conv.store.getState().session?.oldest_seq).toBe(0);
   expect(conv.store.getState().session?.messages.map((m) => m.content)).toEqual([
@@ -917,6 +920,72 @@ it("自动修改后、保存进度前中断时重新打开可见且禁止重复�
   const accept = vi.fn();
   await reopened.store.getState().decide(blocked?.id, accept);
   expect(accept).not.toHaveBeenCalled();
+});
+
+async function openPagedSession(messages: AgentMessage[], oldest: number, unanswered = false) {
+  const session = saveSession("manuscript");
+  Object.assign(session, {
+    messages, oldest_seq: oldest, has_more: true, total_messages: oldest + messages.length,
+    has_unanswered_user: unanswered,
+  });
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reopened = area.getState().history[0];
+  if (!reopened) throw new Error("缺少历史会话");
+  await reopened.store.getState().load();
+  return reopened.store;
+}
+
+it("过程记录占满首屏时仍可手动续跑，发送前按序补齐历史且不展开界面", async () => {
+  const notices: AgentMessage[] = Array.from({ length: 80 }, () => ({ role: "notice", content: "检查" }));
+  const store = await openPagedSession(notices, 9, true);
+  expect(store.getState().canContinue).toBe(true);
+  expect(harness).not.toHaveBeenCalled();
+  expect(ipc.agentLoadSessionMessages).not.toHaveBeenCalled();
+  ipc.agentLoadSessionMessages
+    .mockResolvedValueOnce({ oldest_seq: 1, total_messages: 89, has_more: true, messages: notices.slice(0, 8) })
+    .mockResolvedValueOnce({ oldest_seq: 0, total_messages: 89, has_more: false, messages: [{ role: "user", content: "检查八十八处" }] });
+  harness.mockResolvedValueOnce("已完成");
+  await store.getState().send("继续执行", firstPath, preferences, "strict", apply);
+  expect(runFor("继续执行").history.map((m) => m.content)).toEqual(["检查八十八处", "继续执行"]);
+  expect(store.getState().session?.oldest_seq).toBe(9);
+});
+
+it("未翻页时手动压缩也覆盖首条，后续发送复用摘要及保留对话", async () => {
+  const messages: AgentMessage[] = Array.from({ length: 92 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user", content: String(i),
+  }));
+  const store = await openPagedSession(messages.slice(12), 12);
+  ipc.agentLoadSessionMessages.mockResolvedValueOnce({
+    oldest_seq: 0, total_messages: 92, has_more: false, messages: messages.slice(0, 12),
+  });
+  compact.mockResolvedValueOnce({
+    role: "notice", content: "已压缩",
+    compaction: { summary: "早期约束", compacted_count: 90, kept_recent_count: 2,
+      before_tokens: 500, after_tokens: 50, created_at: "2026-12-17T00:00:00Z" },
+  });
+  expect(await store.getState().compact(preferences)).toBe(true);
+  expect(compact.mock.calls[0]?.[0].messages).toEqual(messages);
+  harness.mockResolvedValueOnce("完成");
+  await store.getState().send("接着写", firstPath, preferences, "strict", apply);
+  expect(runFor("接着写").history.map((m) => m.content)).toEqual([
+    "[早期对话摘要]\n早期约束", "90", "91", "接着写",
+  ]);
+  expect(ipc.agentLoadSessionMessages).toHaveBeenCalledTimes(1);
+});
+
+it("分页缺失时不保存部分摘要或追加用户消息，保留续跑入口和草稿", async () => {
+  const store = await openPagedSession([{ role: "user", content: "任务" }], 3, true);
+  ipc.agentLoadSessionMessages.mockResolvedValue({
+    oldest_seq: 0, total_messages: 4, has_more: false, messages: [{ role: "user", content: "仅一条" }],
+  });
+  expect(await store.getState().compact(preferences)).toBe(false);
+  expect(await store.getState().send("继续", firstPath, preferences, "strict", apply)).toBe(false);
+  expect(store.getState()).toMatchObject({ canContinue: true, draft: "继续" });
+  expect(store.getState().error).toContain("会话历史不完整");
+  expect(compact).not.toHaveBeenCalled();
+  expect(harness).not.toHaveBeenCalled();
+  expect(ipc.agentUpdateSession).not.toHaveBeenCalled();
 });
 
 it("没有计划的任务中断后，重开会话也能手动继续", async () => {

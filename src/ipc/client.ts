@@ -468,6 +468,7 @@ const agentSessionSchema = z.object({
   recovery: z.array(agentRecoveryRecordSchema).optional(),
   latest_plan: agentPlanRecordSchema.nullable().optional(),
   decisions: z.array(workDecisionSchema).optional(),
+  has_unanswered_user: z.boolean().optional(),
   total_messages: z.number().int().nonnegative().optional(),
   oldest_seq: z.number().int().nonnegative().optional(),
   has_more: z.boolean().optional(),

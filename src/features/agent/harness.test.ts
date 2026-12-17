@@ -2409,17 +2409,21 @@ it("自动压缩失败时保留原上下文并提示作者，不会静默伪装�
 it("历史超出体积上限时提醒作者，并告知模型早期内容不完整", async () => {
   commands.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "请补充前情。" }));
   const onNotice = vi.fn();
+  const onCompacted = vi.fn();
   const reply = await runHarness({
     workId: "work", area: "manuscript", permission: "full", preferences, activePath: null,
+    contextWindowTokens: 4096, autoCompactThreshold: 55, onCompacted,
     history: [
       { role: "user", content: "早期" + "文".repeat(540_000) },
-      { role: "assistant", content: "较新回答" },
+      { role: "assistant", content: "较新回答".repeat(1200) },
       { role: "user", content: "继续" },
     ],
     isCurrent: () => true, onApproval: vi.fn(), onApply: commands.agentApplyChange,
     onProposal: vi.fn(), onText: vi.fn(), onNotice,
   });
   expect(reply).toBe("请补充前情。");
+  expect(onCompacted).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenCalledTimes(1);
   expect(onNotice).toHaveBeenCalledWith(zhCN.agent.contextWindow.historyTruncatedNotice);
   expect(String(commands.agentComplete.mock.calls[0]?.[0])).toContain("Some earlier conversation was omitted");
 });

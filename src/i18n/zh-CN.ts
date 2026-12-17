@@ -516,6 +516,7 @@ export const zhCN = {
     untitled: "未命名对话",
     noHistory: "暂无历史会话",
     historyFailed: "无法载入或保存会话。",
+    historyIncomplete: "会话历史不完整或已发生变化，请重新打开会话后重试。",
     retryHistory: "重试加载",
     model: "模型",
     effort: "推理强度（Effort）",

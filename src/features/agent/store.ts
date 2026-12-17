@@ -136,6 +136,33 @@ function mergeUpdatedSession(previous: AgentSession | null, next: AgentSession):
   };
 }
 
+// read_window 已保留最近一次摘要及其前面的保留轮次。没有摘要时，单独补齐
+// 未显示的历史，避免把模型输入绑定到界面翻页位置。
+async function loadModelHistory(
+  workId: string,
+  area: WorkspaceArea,
+  session: AgentSession,
+  signal: AbortSignal,
+): Promise<AgentMessage[]> {
+  let before = session.oldest_seq ?? 0;
+  if (!before || session.messages.some((message) => message.compaction)) return session.messages;
+  const pages = [session.messages];
+  const total = before + session.messages.length;
+  while (before > 0 && !signal.aborted) {
+    const page = await agentLoadSessionMessages(workId, area, session.summary.id, before, 256);
+    if (
+      page.total_messages !== total ||
+      !page.messages.length ||
+      page.oldest_seq + page.messages.length !== before
+    ) {
+      throw new Error(t.historyIncomplete);
+    }
+    pages.push(page.messages);
+    before = page.oldest_seq;
+  }
+  return pages.reverse().flat();
+}
+
 function preparingPreview(id: string, request: AgentChangeRequest, target: string): AgentChange {
   const kind: AgentChange["kind"] = request.kind === "patch" || request.kind === "frontmatter_edit" || request.kind === "restore_snapshot"
     ? "edit" : request.kind === "rename_or_move" ? "rename" : request.kind === "create_directory" ? "create_dir" : request.kind;
@@ -332,8 +359,8 @@ function createAgentSessionStore(
             if (isCurrent()) {
               setSession(get().session ?? session);
               const lastPlan = session.latest_plan ?? extractLatestPlan(session.messages);
-              const lastUserIndex = session.messages.findLastIndex((message) => message.role === "user");
-              const unanswered = lastUserIndex >= 0 && !session.messages.slice(lastUserIndex + 1).some((message) => message.role === "assistant");
+              const unanswered = session.has_unanswered_user ??
+                (session.messages.findLast((message) => message.role !== "notice")?.role === "user");
               if (unanswered || lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")) {
                 set({ canContinue: true });
               }
@@ -461,8 +488,10 @@ function createAgentSessionStore(
             const provider =
               settings.find((item) => item.settings.id === (preferences.provider_id ?? "legacy")) ??
               settings.find((item) => item.endpoint === preferences.endpoint);
+            const messages = await loadModelHistory(workId, area, session, controller.signal);
+            if (!isCurrent() || controller.signal.aborted) return;
             const notice = await compactConversation({
-              messages: session.messages,
+              messages,
               preferences,
               keepRecentTurns: 2,
               contextWindowTokens: provider?.settings.advanced.context_window_tokens ?? null,
@@ -507,7 +536,7 @@ function createAgentSessionStore(
           if (compacted && get().draft === text) set({ draft: "" });
           return compacted;
         }
-        const { session: previous, summary } = get();
+        const { session: previous, summary, canContinue } = get();
         if (!text.trim() || (summary && !previous)) return false;
         if (
           previous &&
@@ -569,21 +598,22 @@ function createAgentSessionStore(
             if (!isCurrent()) return;
             setSession(session, true);
             if (controller.signal.aborted) return;
+            const prior = await loadModelHistory(workId, area, session, controller.signal);
+            if (!isCurrent() || controller.signal.aborted) return;
             id = session.summary.id;
-            const saved = await append(id, [
-              {
-                role: "user",
-                content: text.trim(),
-                ...(enrichedAttachments.length ? { attachments: enrichedAttachments } : {}),
-              },
-            ]);
+            const request: AgentMessage = {
+              role: "user",
+              content: text.trim(),
+              ...(enrichedAttachments.length ? { attachments: enrichedAttachments } : {}),
+            };
+            const saved = await append(id, [request]);
             if (!isCurrent()) return;
             messageSaved = true;
             setSession(saved, true);
             if (controller.signal.aborted) return;
             const history = await resolveChatImages(
               workId,
-              buildCompactedHistoryPayload(saved.messages),
+              buildCompactedHistoryPayload([...prior, request]),
             );
             if (!isCurrent() || controller.signal.aborted) return;
             const skillTree =
@@ -842,7 +872,7 @@ function createAgentSessionStore(
                   });
                   set({ proposals: [...get().proposals, ...blocked] });
                 }
-                if (!messageSaved && !get().draft) set({ draft: startDraft || text });
+                if (!messageSaved) set({ canContinue, draft: get().draft || startDraft || text });
                 set({ running: false, streaming: "", streamingReasoning: "" });
                 onSettled();
               }

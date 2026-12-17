@@ -229,6 +229,8 @@ pub struct Conversation {
     pub recovery: Vec<RecoveryRecord>,
     pub latest_plan: Option<PlanRecord>,
     pub decisions: Vec<WorkDecision>,
+    /// 最后一条非过程消息是否为用户请求，不受显示窗口限制。
+    pub has_unanswered_user: bool,
     pub total_messages: u32,
     pub oldest_seq: u32,
     pub has_more: bool,
@@ -518,6 +520,11 @@ fn read_window(
             .map(|anchor| page_start.min(anchor))
             .unwrap_or(page_start);
         let oldest_seq = u32::try_from(start_idx).unwrap_or(0);
+        let has_unanswered_user = all
+            .iter()
+            .rev()
+            .find(|m| !matches!(m.role, Role::Notice))
+            .is_some_and(|m| matches!(m.role, Role::User));
         let messages = all.into_iter().skip(start_idx).collect();
         return Ok(Conversation {
             summary: Summary {
@@ -530,6 +537,7 @@ fn read_window(
             recovery,
             latest_plan,
             decisions,
+            has_unanswered_user,
             total_messages: total,
             oldest_seq,
             has_more: oldest_seq > 0,
@@ -580,6 +588,15 @@ fn read_window(
         messages.push(serde_json::from_str(&payload)?);
     }
 
+    let has_unanswered_user = conn
+        .query_row(
+            "SELECT role = 'user' FROM conversation_messages
+             WHERE conversation_id = ?1 AND role != 'notice' ORDER BY seq DESC LIMIT 1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false);
     Ok(Conversation {
         summary: Summary {
             id: id.into(),
@@ -591,6 +608,7 @@ fn read_window(
         recovery,
         latest_plan,
         decisions,
+        has_unanswered_user,
         total_messages: total,
         oldest_seq: start_seq,
         has_more: start_seq > 0,
@@ -610,6 +628,7 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
             recovery: Vec::new(),
             latest_plan: None,
             decisions: read_decisions(conn)?,
+            has_unanswered_user: false,
             total_messages: 0,
             oldest_seq: 0,
             has_more: false,
@@ -1540,6 +1559,45 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn unanswered_user_survives_a_full_window_of_notices_until_the_reply() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = WorkDb::open(&folder.path().join("project.db")).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+        for (role, expected) in [(Role::User, true), (Role::Assistant, false)] {
+            let messages = (0..=88)
+                .map(|i| Message {
+                    role: if i == 0 { role } else { Role::Notice },
+                    content: format!("记录 {i}"),
+                    reasoning: None,
+                    model_context: None,
+                    tool_event: None,
+                    compaction: None,
+                    plan: None,
+                    attachments: Vec::new(),
+                })
+                .collect();
+            update(&db, Area::Manuscript, &id, Update::Append { messages }).unwrap();
+            let session = load(&db, Area::Manuscript, &id).unwrap();
+            assert!(
+                session
+                    .messages
+                    .iter()
+                    .all(|m| matches!(m.role, Role::Notice))
+            );
+            assert_eq!(session.has_unanswered_user, expected);
+        }
     }
 
     #[test]

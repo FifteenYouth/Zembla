@@ -1140,6 +1140,8 @@ export async function runHarness({
   let tokenCalibration: RuntimeTokenCalibration | null = null;
 
   async function performAutoCompaction(aggressive = false): Promise<boolean> {
+    // 不能用截断后的尾部摘要覆盖未送入模型的早期消息。
+    if (truncated) return false;
     if (!onCompacted || autoCompactionsInRun >= MAX_AUTO_COMPACTIONS_PER_RUN) return false;
     const runtimeBreakdown = computeRuntimeContextBreakdown({
       model: preferences.model,
