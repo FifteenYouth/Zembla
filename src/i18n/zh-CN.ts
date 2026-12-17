@@ -479,6 +479,10 @@ export const zhCN = {
   },
   agent: {
     decisionsTitle: "作品决定",
+    decisionContent: "作品决定内容",
+    decisionSaved: "已保存到当前作品",
+    decisionRecorded: "当前作品已有此决定",
+    decisionRejected: "未保存",
     decisionsApprovalReason: "确认后将保存到当前作品，供后续对话参考。",
     decisionsIntro: "记录你确认的写作决定，供各个助手后续参考。记录较多时，会优先参考最近保存的内容。",
     decisionsPlaceholder: "输入一条已经确认的决定",
@@ -574,6 +578,7 @@ export const zhCN = {
       guide: (count: number, name = "Rubric") =>
         count > 1 ? `请 ${name} 处理了 ${count} 次` : `请 ${name} 处理了指南`,
       memory: (count: number) => (count > 1 ? `更新了 ${count} 条个人记忆` : "更新了个人记忆"),
+      decision: (count: number) => (count > 1 ? `提出了 ${count} 条作品决定` : "提出了作品决定"),
       other: (count: number) => (count > 1 ? `执行了 ${count} 项操作` : "执行了操作"),
       runningPrefix: (verb: string) => `正在${verb}…`,
     },

@@ -210,6 +210,7 @@ export function AgentSidebar({
   const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
+  const approvalHint = approvalRequest && reviewHint(approvalRequest.tool, change, guideName);
   const preferences = session?.preferences;
   const messages = [...(session?.messages ?? []), ...progress];
   const visible = panel !== "closed";
@@ -801,18 +802,22 @@ export function AgentSidebar({
                 <p className="mt-2 rounded-sm bg-bg px-2 py-1.5 font-mono text-[12px] wrap-anywhere">
                   {approvalRequest.target}
                 </p>
-                {fallback && (
+                {fallback && fallback.reason !== approvalHint && (
                   <p className="mt-2 border-l-2 border-accent/60 pl-2 text-[13px] leading-5 wrap-anywhere">
                     {fallback.reason}
                   </p>
                 )}
                 {change && (
                   <div className="mt-3 space-y-2">
-                    <ChangePreview proposal={change} />
+                    <ChangePreview
+                      proposal={change}
+                      creationLabel={approvalRequest.tool === "propose_work_decision"
+                        ? t.decisionContent : t.creationContent}
+                    />
                   </div>
                 )}
                 <p className="mt-2 text-[12px] leading-5 text-ink-soft">
-                  {reviewHint(approvalRequest.tool, change, guideName)}
+                  {approvalHint}
                 </p>
                 <div className="mt-3 flex justify-end gap-2">
                   <button
@@ -1685,8 +1690,10 @@ function UserQuestionCard({
 
 function ChangePreview({
   proposal,
+  creationLabel = t.creationContent,
 }: {
   proposal: Pick<AgentChange, "kind" | "before" | "after" | "diff">;
+  creationLabel?: string;
 }) {
   if (proposal.diff) {
     return (
@@ -1706,7 +1713,7 @@ function ChangePreview({
     <>
       {[
         { label: t.before, text: proposal.before },
-        { label: proposal.kind === "create" ? t.creationContent : t.after, text: proposal.after },
+        { label: proposal.kind === "create" ? creationLabel : t.after, text: proposal.after },
       ].map(
         ({ label, text }) =>
           text !== null && (

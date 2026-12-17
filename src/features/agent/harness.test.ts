@@ -2479,12 +2479,17 @@ it.each([true, false])("作品决定必须经作者确认，确认结果为 %s",
     .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "明白。" }));
   const onApproval = vi.fn().mockResolvedValue(approved);
   const onWorkDecision = vi.fn().mockResolvedValue(undefined);
+  const onNotice = vi.fn();
   await runHarness({
     workId: "work", area: "manuscript", permission: "full", preferences,
     activePath: null, history: [{ role: "user", content: "确定使用第三人称" }],
     isCurrent: () => true, onApproval, onWorkDecision,
-    onApply: vi.fn(), onProposal: vi.fn(), onText: vi.fn(), onNotice: vi.fn(),
+    onApply: vi.fn(), onProposal: vi.fn(), onText: vi.fn(), onNotice,
   });
+  expect(onNotice).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    tool: "propose_work_decision",
+    summary: approved ? zhCN.agent.decisionSaved : zhCN.agent.decisionRejected,
+  }));
   expect(onApproval).toHaveBeenCalledWith("propose_work_decision", "作品决定", {
     reason: zhCN.agent.decisionsApprovalReason,
     change: { kind: "create", before: null, after: content, diff: null },

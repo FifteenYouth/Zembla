@@ -48,6 +48,7 @@ type SummaryBucket =
   | "research"
   | "guide"
   | "memory"
+  | "decision"
   | "other";
 
 function toolVerb(tool: string, guideName?: string): string {
@@ -108,6 +109,7 @@ function toolBucket(tool: string): SummaryBucket {
     case "delegate_guide":
       return "guide";
     case "propose_work_decision":
+      return "decision";
     case "update_agent_memory":
       return "memory";
     default:
@@ -196,6 +198,7 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
     case "delegate_guide":
       return <BookMarked {...props} />;
     case "propose_work_decision":
+      return <BookmarkCheck {...props} />;
     case "update_agent_memory":
       return <Brain {...props} />;
     case "navigate_to":

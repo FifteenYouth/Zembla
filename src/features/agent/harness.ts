@@ -833,6 +833,10 @@ function summarizeToolSuccess(name: ToolName, result: unknown): string | undefin
       return t.toolGuideDone(data.steps_used, applied, pending);
     }
     case "propose_work_decision":
+      if (data.status === "applied") return t.decisionSaved;
+      if (data.status === "already_recorded") return t.decisionRecorded;
+      if (data.status === "rejected_by_user") return t.decisionRejected;
+      return undefined;
     case "update_agent_memory":
       if (data.status === "applied") return t.toolMemorySavedBadge;
       if (data.status === "rejected_by_user") return t.toolMemoryRejectedBadge;
