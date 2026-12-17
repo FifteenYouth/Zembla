@@ -23,10 +23,11 @@ const MIGRATIONS: &[(i32, &str)] = &[
         5,
         include_str!("../migrations/0005_conversation_recovery.sql"),
     ),
+    (6, include_str!("../migrations/0006_work_decisions.sql")),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 5;
+pub const LATEST_SCHEMA_VERSION: i32 = 6;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -226,6 +227,7 @@ mod tests {
                 "conversations",
                 "conversation_messages",
                 "conversation_recovery",
+                "work_decisions",
                 "annotations",
                 "proposals",
                 "file_ops",
