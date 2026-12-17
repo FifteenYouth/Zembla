@@ -847,3 +847,29 @@ it("作者保存的决定在下一轮对话交给助手参考", async () => {
   await conv.store.getState().send("继续", firstPath, preferences, "strict", apply);
   expect(runFor("继续").workDecisions?.[0]?.content).toBe("固定第三人称");
 });
+
+
+it("对话中确认的决定通过存储层保存并更新当前会话", async () => {
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  const base = ipc.agentUpdateSession.getMockImplementation();
+  ipc.agentUpdateSession.mockImplementation((...args: unknown[]) => {
+    const update = args[3] as { action: string; content?: string };
+    if (update.action === "save_decision") {
+      const entry = sessions.get(String(args[2]));
+      if (!entry) throw new Error("没有会话");
+      entry.session = { ...entry.session, decisions: [{ id: "d1", content: update.content ?? "", source_conversation_id: entry.session.summary.id, updated_at: "2026-12-17" }] };
+      return Promise.resolve(entry.session);
+    }
+    if (!base) throw new Error("没有模拟");
+    return base(...args) as Promise<AgentSession>;
+  });
+  harness.mockImplementationOnce(async (input) => {
+    await input.onWorkDecision?.("全书采用第三人称");
+    return "已记录";
+  });
+  await conv.store.getState().send("确定第三人称", firstPath, preferences, "full", apply);
+  expect(ipc.agentUpdateSession).toHaveBeenCalledWith("work", "manuscript", expect.any(String), {
+    action: "save_decision", id: null, content: "全书采用第三人称",
+  });
+  expect(conv.store.getState().session?.decisions?.[0]?.content).toBe("全书采用第三人称");
+});

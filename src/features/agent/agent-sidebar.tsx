@@ -787,8 +787,8 @@ export function AgentSidebar({
               >
                 <h3 className="flex items-center gap-2 text-[13px] font-semibold">
                   <ShieldCheck size={15} className="text-accent" aria-hidden="true" />
-                  {approvalRequest.tool === "update_agent_memory"
-                    ? t.tools.update_agent_memory
+                  {(approvalRequest.tool === "update_agent_memory" || approvalRequest.tool === "propose_work_decision")
+                    ? t.tools[approvalRequest.tool]
                     : change
                       ? t.proposal[change.kind]
                       : t.tools[approvalRequest.tool]}
@@ -828,7 +828,9 @@ export function AgentSidebar({
                     className={`h-8 rounded-sm px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50 ${change?.kind === "trash" ? "bg-danger" : "bg-accent"}`}
                     onClick={() => approvalRequest.decide(true)}
                   >
-                    {approvalRequest.tool === "update_agent_memory"
+                    {approvalRequest.tool === "propose_work_decision"
+                      ? t.decisionsSave
+                      : approvalRequest.tool === "update_agent_memory"
                       ? t.confirmMemoryWrite
                       : change
                         ? proposalConfirmLabel(change.kind)
@@ -1550,6 +1552,7 @@ function reviewHint(
   if (tool === "delegate_research") return t.reviewResearch;
   if (tool === "delegate_guide") return t.reviewGuideDelegate(guideName);
   if (tool === "update_agent_memory") return t.reviewMemoryWrite;
+  if (tool === "propose_work_decision") return t.decisionsApprovalReason;
   if (tool === "run_command") return t.reviewShell;
   if (change?.kind === "trash") return t.trashDescription;
   if (change?.kind === "rename") return t.reviewRename;

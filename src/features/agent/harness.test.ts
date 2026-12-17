@@ -948,9 +948,9 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
 });
 
 it("P2 工具与快照检查点批注计划导航联动验证", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(38);
+  expect(toolsForArea("manuscript")).toHaveLength(39);
   const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
-  expect(prefNames.size).toBe(16);
+  expect(prefNames.size).toBe(17);
   expect(prefNames.has("propose_restore_snapshot")).toBe(false);
   expect(prefNames.has("propose_edit")).toBe(false);
   expect(prefNames.has("add_annotation")).toBe(false);
@@ -1158,7 +1158,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
 });
 
 it("P3 扩展至 36 项工具并验证联网考据、多格式资料读取、只读调研子任务与遥测回调", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(38);
+  expect(toolsForArea("manuscript")).toHaveLength(39);
   const metricsCalls: unknown[] = [];
 
   commands.agentWebSearch.mockResolvedValue({
@@ -2124,7 +2124,7 @@ it("ReAct 工具返回撑高上下文时触发自动压缩，且按原子消息�
     permission: "full",
     preferences,
     activePath: null,
-    contextWindowTokens: 12_000,
+    contextWindowTokens: 14_000,
     autoCompactThreshold: 60,
     history: [
       { role: "user", content: "先记住设定：雨城常年多雾。" },
@@ -2465,4 +2465,49 @@ it("决定按字节预算装载，并明确说明超出预算的记录", () => {
   expect(result).toContain("近期决定");
   expect(result).not.toContain("很长的较旧决定");
   expect(result).toContain("部分决定未载入");
+});
+
+
+it.each([true, false])("作品决定必须经作者确认，确认结果为 %s", async (approved) => {
+  const content = "全书采用第三人称叙事";
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("propose_work_decision", JSON.stringify({ content })))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "明白。" }));
+  const onApproval = vi.fn().mockResolvedValue(approved);
+  const onWorkDecision = vi.fn().mockResolvedValue(undefined);
+  await runHarness({
+    workId: "work", area: "manuscript", permission: "full", preferences,
+    activePath: null, history: [{ role: "user", content: "确定使用第三人称" }],
+    isCurrent: () => true, onApproval, onWorkDecision,
+    onApply: vi.fn(), onProposal: vi.fn(), onText: vi.fn(), onNotice: vi.fn(),
+  });
+  expect(onApproval).toHaveBeenCalledWith("propose_work_decision", "作品决定", {
+    reason: zhCN.agent.decisionsApprovalReason,
+    change: { kind: "create", before: null, after: content, diff: null },
+  });
+  if (approved) expect(onWorkDecision).toHaveBeenCalledWith(content);
+  else expect(onWorkDecision).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenLastCalledWith(
+    expect.stringContaining(approved ? "applied" : "rejected_by_user"), preferences, expect.any(Function),
+  );
+});
+
+it("已有的作品决定不会重复要求确认", async () => {
+  const content = "全书采用第三人称叙事";
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("propose_work_decision", JSON.stringify({ content })))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "已经记录过。" }));
+  const onApproval = vi.fn();
+  const onWorkDecision = vi.fn();
+  await runHarness({
+    workId: "work", area: "manuscript", permission: "full", preferences,
+    activePath: null, history: [{ role: "user", content: "再确认一下" }],
+    workDecisions: [{ content }], isCurrent: () => true, onApproval, onWorkDecision,
+    onApply: vi.fn(), onProposal: vi.fn(), onText: vi.fn(), onNotice: vi.fn(),
+  });
+  expect(onApproval).not.toHaveBeenCalled();
+  expect(onWorkDecision).not.toHaveBeenCalled();
+  expect(commands.agentComplete).toHaveBeenLastCalledWith(
+    expect.stringContaining("already_recorded"), preferences, expect.any(Function),
+  );
 });

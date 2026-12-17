@@ -832,6 +832,7 @@ function summarizeToolSuccess(name: ToolName, result: unknown): string | undefin
       }
       return t.toolGuideDone(data.steps_used, applied, pending);
     }
+    case "propose_work_decision":
     case "update_agent_memory":
       if (data.status === "applied") return t.toolMemorySavedBadge;
       if (data.status === "rejected_by_user") return t.toolMemoryRejectedBadge;
@@ -969,6 +970,7 @@ export async function runHarness({
   skillTree,
   currentPlan,
   workDecisions,
+  onWorkDecision,
   allowShell = false,
   contextWindowTokens,
   maxOutputTokens,
@@ -1007,6 +1009,7 @@ export async function runHarness({
   skillTree?: SkillTree | null | undefined;
   currentPlan?: AgentPlan | null | undefined;
   workDecisions?: { content: string }[] | undefined;
+  onWorkDecision?: (content: string) => Promise<void>;
   contextWindowTokens?: number | null;
   maxOutputTokens?: number | null;
   autoCompactThreshold?: number | null;
@@ -1112,6 +1115,7 @@ export async function runHarness({
     }
     messages[messages.length - 1] = updatedLast;
   }
+  const knownWorkDecisions = new Set((workDecisions ?? []).map((item) => item.content.trim()));
   const documents = new Map<string, { hash: string; read_only: boolean; text: string }>();
   let changeResult = "";
   let pendingProposalsCount = 0;
@@ -1944,6 +1948,21 @@ export async function runHarness({
         } finally {
           signal?.removeEventListener("abort", abortHandler);
         }
+      }
+      case "propose_work_decision": {
+        const { content } = toolArgs.propose_work_decision.parse(args);
+        meta.target = t.decisionsTitle;
+        if (!onWorkDecision) return { status: "unavailable" };
+        if (knownWorkDecisions.has(content)) return { status: "already_recorded" };
+        const allowed = await onApproval(name, t.decisionsTitle, {
+          reason: t.decisionsApprovalReason,
+          change: { kind: "create", before: null, after: content, diff: null },
+        });
+        if (!active()) return;
+        if (!allowed) return { status: "rejected_by_user" };
+        await onWorkDecision(content);
+        knownWorkDecisions.add(content);
+        return { status: "applied" };
       }
       case "update_agent_memory": {
         const parsed = toolArgs.update_agent_memory.parse(args);

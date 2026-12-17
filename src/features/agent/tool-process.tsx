@@ -107,6 +107,7 @@ function toolBucket(tool: string): SummaryBucket {
       return "research";
     case "delegate_guide":
       return "guide";
+    case "propose_work_decision":
     case "update_agent_memory":
       return "memory";
     default:
@@ -194,6 +195,7 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
       return <Compass {...props} />;
     case "delegate_guide":
       return <BookMarked {...props} />;
+    case "propose_work_decision":
     case "update_agent_memory":
       return <Brain {...props} />;
     case "navigate_to":

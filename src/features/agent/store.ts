@@ -603,6 +603,12 @@ function createAgentSessionStore(
               skillTree,
               currentPlan: get().plan,
               workDecisions: saved.decisions ?? [],
+              onWorkDecision: async (content) => {
+                const updated = await agentUpdateSession(workId, area, id!, {
+                  action: "save_decision", id: null, content,
+                });
+                if (isCurrent()) setSession(updated, true);
+              },
               allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               maxOutputTokens: activeAdvanced?.max_output_tokens ?? null,
