@@ -563,6 +563,7 @@ function mockAgentConversation() {
     messages: [],
   };
   mocks.agentCreateSession.mockResolvedValue(session);
+  mocks.agentLoadSession.mockImplementation(() => Promise.resolve(session));
   mocks.agentUpdateSession.mockImplementation(
     (_workId, _area, _id, update: { action: string; messages?: client.AgentMessage[]; records?: client.AgentRecoveryRecord[] }) => {
       session = update.action === "recovery"
@@ -595,6 +596,37 @@ async function openFileMenu(trigger: HTMLButtonElement) {
 }
 
 describe("一级目录导航", () => {
+  it("作者可以在对话里保存作品决定并看到记录", async () => {
+    mockAgentConversation();
+    const base = mocks.agentUpdateSession.getMockImplementation();
+    mocks.agentUpdateSession.mockImplementation((...args: unknown[]) => {
+      const update = args[3] as { action: string; content?: string };
+      if (update.action !== "save_decision") {
+        if (!base) throw new Error("缺少测试会话");
+        return base(...args) as Promise<client.AgentSession>;
+      }
+      return Promise.resolve({
+        summary: { id: "session-1", title: null, updated_at: "2026-11-24T12:00:00Z" },
+        preferences: { endpoint: deepSeek.endpoint, model: "deepseek-flash", effort: "default" },
+        messages: [{ role: "user", content: "开始写作" }, { role: "assistant", content: "好的" }],
+        decisions: [{ id: "decision-1", content: update.content, source_conversation_id: "session-1", updated_at: "2026-12-17" }],
+      });
+    });
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "好的" }));
+    await click("Quill");
+    await click("新对话");
+    await sendAgentMessage("开始写作");
+    await click("作品决定");
+    const input = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入一条已经确认的决定"]');
+    expect(input).not.toBeNull();
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, "保持第三人称");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("保存决定");
+    expect(container.querySelector('section[aria-label="作品决定"]')?.textContent).toContain("保持第三人称");
+  });
+
   it("默认关闭命令行，即使完全模式也不执行模型返回的命令", async () => {
     mockAgentConversation();
     mocks.agentComplete
