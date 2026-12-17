@@ -460,7 +460,7 @@ function isContextLengthFailure(err: unknown): boolean {
 function makeHistory(
   history: (ChatMessage | AgentMessage)[],
   resumeThinking: boolean,
-): { messages: Message[]; persistedChatCounts: WeakMap<Message, number> } {
+): { messages: Message[]; persistedChatCounts: WeakMap<Message, number>; truncated: boolean } {
   let compactionSummary: string | null = null;
   let sliced: (ChatMessage | AgentMessage)[] = [];
   for (const entry of history) {
@@ -485,6 +485,7 @@ function makeHistory(
   const persistedChatCounts = new WeakMap<Message, number>();
   const maxHistoryBytes = Math.floor(maxContext * 0.75);
   let size = 0;
+  let truncated = false;
   for (const entry of [...sliced].reverse()) {
     if (entry.role === "notice") continue;
     const { role, content, model_context } = entry;
@@ -515,7 +516,11 @@ function makeHistory(
           : [{ role, content: enrichedContent }];
     }
     size += modelMessageBytes(group);
-    if (groups.length && size > maxHistoryBytes) break;
+    if (size > maxHistoryBytes) {
+      if (!groups.length) throw new Error(t.contextWindow.latestMessageTooLarge);
+      truncated = true;
+      break;
+    }
     if (!isSyntheticSummary) {
       const anchor = group.at(-1);
       if (anchor) persistedChatCounts.set(anchor, 1);
@@ -527,13 +532,17 @@ function makeHistory(
     const summaryRole = ordered[0]?.role === "assistant" ? "user" : "assistant";
     return {
       messages: [
-        { role: summaryRole, content: `${SUMMARY_MESSAGE_PREFIX}${compactionSummary}` } satisfies Message,
+        {
+          role: summaryRole,
+          content: `${SUMMARY_MESSAGE_PREFIX}${compactionSummary}`,
+        } satisfies Message,
         ...ordered,
       ],
       persistedChatCounts,
+      truncated,
     };
   }
-  return { messages: ordered, persistedChatCounts };
+  return { messages: ordered, persistedChatCounts, truncated };
 }
 
 function modelMessageBytes(group: Message[]): number {
@@ -1035,9 +1044,12 @@ export async function runHarness({
     : buildAssistantRole(area, agentNames);
   const shellLine = formatShellInstruction(shellInfo);
   const activePlanBlock = formatActivePlanPrompt(currentPlan);
+  const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinking);
+  if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
   const systemMessageContent = [
     role,
     systemInstructions,
+    truncated ? "Some earlier conversation was omitted due to size limits. Do not assume missing context is known; ask the author or inspect relevant source documents." : "",
     personalizationBlock,
     skillPromptBlock,
     activePlanBlock,
@@ -1046,7 +1058,6 @@ export async function runHarness({
   ]
     .filter(Boolean)
     .join("\n");
-  const { messages: initialHistory, persistedChatCounts } = makeHistory(history, thinking);
   const messages: Message[] = [
     {
       role: "system",
@@ -1078,6 +1089,14 @@ export async function runHarness({
   let autoCompactionsInRun = 0;
   let lastCompactedStep = -1;
   let emergencyContextRetries = 0;
+  let compactionFailureNotified = false;
+
+  function notifyCompactionFailure() {
+    if (!compactionFailureNotified && !signal?.aborted && isCurrent()) {
+      compactionFailureNotified = true;
+      onNotice(t.contextWindow.autoCompactFailedNotice);
+    }
+  }
   let tokenCalibration: RuntimeTokenCalibration | null = null;
 
   async function performAutoCompaction(aggressive = false): Promise<boolean> {
@@ -1112,6 +1131,7 @@ export async function runHarness({
       messagesToCompact: compactedMessages,
       keptPersistedCount,
       preferences,
+      contextWindowTokens: contextWindowTokens ?? null,
       mode: "auto",
       ...(signal ? { signal } : {}),
     });
@@ -1967,7 +1987,8 @@ export async function runHarness({
             return null;
           }
         } catch {
-          // 自动压缩失败时继续常规执行，避免中断当前创作对话。
+          // 保留原始上下文，提示作者后继续；取消操作不显示失败提示。
+          notifyCompactionFailure();
         }
       }
     }
@@ -2008,7 +2029,10 @@ export async function runHarness({
       ) {
         emergencyContextRetries += 1;
         lastCompactedStep = step;
-        const recovered = await performAutoCompaction(true).catch(() => false);
+        const recovered = await performAutoCompaction(true).catch(() => {
+          notifyCompactionFailure();
+          return false;
+        });
         if (!active()) {
           if (signal?.aborted && isCurrent()) onNotice(t.stopped);
           return null;

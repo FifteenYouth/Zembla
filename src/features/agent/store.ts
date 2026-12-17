@@ -309,10 +309,18 @@ function createAgentSessionStore(
           activeController = controller;
           set({ compacting: true, running: true });
           try {
+            const settings =
+              typeof getAgentSettings === "function"
+                ? await getAgentSettings().catch(() => [])
+                : [];
+            const provider =
+              settings.find((item) => item.settings.id === (preferences.provider_id ?? "legacy")) ??
+              settings.find((item) => item.endpoint === preferences.endpoint);
             const notice = await compactConversation({
               messages: session.messages,
               preferences,
               keepRecentTurns: 2,
+              contextWindowTokens: provider?.settings.advanced.context_window_tokens ?? null,
               mode: "manual",
               signal: controller.signal,
             });

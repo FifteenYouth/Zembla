@@ -1297,21 +1297,14 @@ it("在接近上下文上限时触发自动压缩并向主循环注入摘要", a
     }),
   );
 
-  commands.agentComplete
-    // 第一次调用由 compactConversation 触发，生成压缩摘要
-    .mockResolvedValueOnce(
-      JSON.stringify({
-        role: "assistant",
-        content: "摘要：前 4 轮已确定主角在南门雨夜碰面。",
-      }),
-    )
-    // 第二次调用是压缩后的主模型回答
-    .mockResolvedValueOnce(
-      JSON.stringify({
-        role: "assistant",
-        content: "已基于压缩摘要继续创作。",
-      }),
-    );
+  commands.agentComplete.mockImplementation((payload: string) => {
+    const request = JSON.parse(payload) as { messages: { content: string }[] };
+    const isSummary = request.messages[0]?.content.includes("会话摘要器");
+    return Promise.resolve(JSON.stringify({
+      role: "assistant",
+      content: isSummary ? "摘要：前 4 轮已确定主角在南门雨夜碰面。" : "已基于压缩摘要继续创作。",
+    }));
+  });
 
   const reply = await runHarness({
     workId: "work",
@@ -1334,7 +1327,7 @@ it("在接近上下文上限时触发自动压缩并向主循环注入摘要", a
   expect(reply).toBe("已基于压缩摘要继续创作。");
   expect(onCompacted).toHaveBeenCalledTimes(1);
   expect(onCompacted.mock.calls[0]?.[0]?.compaction?.summary).toContain("南门雨夜碰面");
-  const mainPayload = JSON.parse(String(commands.agentComplete.mock.calls[1]?.[0])) as {
+  const mainPayload = JSON.parse(String(commands.agentComplete.mock.calls.at(-1)?.[0])) as {
     messages: { role: string; content: string }[];
   };
   expect(mainPayload.messages.some((m) => m.content.includes("[早期对话摘要]"))).toBe(true);
@@ -2377,4 +2370,66 @@ it("临近步数上限时向工具消息追加收尾引导，并在阶段总结�
   expect(capturedPayloads[1]?.at(-1)?.content).toContain("Only 2 steps remain");
   expect(capturedPayloads[2]?.at(-1)?.role).toBe("tool");
   expect(capturedPayloads[2]?.at(-1)?.content).toContain("FINAL step");
+});
+
+it("自动压缩失败时保留原上下文并提示作者，不会静默伪装成成功", async () => {
+  commands.agentComplete
+    .mockRejectedValueOnce(new Error("temporary failure"))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "继续处理。" }));
+  const onNotice = vi.fn();
+  const onCompacted = vi.fn();
+  const original = "原始历史标记" + "长".repeat(4000);
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    contextWindowTokens: 4096,
+    autoCompactThreshold: 55,
+    history: [
+      { role: "user", content: original },
+      { role: "assistant", content: "我已阅读。" },
+      { role: "user", content: "继续" },
+    ],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: commands.agentApplyChange,
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+    onCompacted,
+  });
+  expect(reply).toBe("继续处理。");
+  expect(onCompacted).not.toHaveBeenCalled();
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.contextWindow.autoCompactFailedNotice);
+  expect(String(commands.agentComplete.mock.calls.at(-1)?.[0])).toContain("原始历史标记");
+});
+
+it("历史超出体积上限时提醒作者，并告知模型早期内容不完整", async () => {
+  commands.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "请补充前情。" }));
+  const onNotice = vi.fn();
+  const reply = await runHarness({
+    workId: "work", area: "manuscript", permission: "full", preferences, activePath: null,
+    history: [
+      { role: "user", content: "早期" + "文".repeat(540_000) },
+      { role: "assistant", content: "较新回答" },
+      { role: "user", content: "继续" },
+    ],
+    isCurrent: () => true, onApproval: vi.fn(), onApply: commands.agentApplyChange,
+    onProposal: vi.fn(), onText: vi.fn(), onNotice,
+  });
+  expect(reply).toBe("请补充前情。");
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.contextWindow.historyTruncatedNotice);
+  expect(String(commands.agentComplete.mock.calls[0]?.[0])).toContain("Some earlier conversation was omitted");
+});
+
+it("单条最新消息超出体积限制时拒绝请求，不发送不完整内容", async () => {
+  await expect(runHarness({
+    workId: "work", area: "manuscript", permission: "full", preferences, activePath: null,
+    history: [{ role: "user", content: "字".repeat(540_000) }],
+    isCurrent: () => true, onApproval: vi.fn(), onApply: commands.agentApplyChange,
+    onProposal: vi.fn(), onText: vi.fn(), onNotice: vi.fn(),
+  })).rejects.toThrow(zhCN.agent.contextWindow.latestMessageTooLarge);
+  expect(commands.agentComplete).not.toHaveBeenCalled();
 });

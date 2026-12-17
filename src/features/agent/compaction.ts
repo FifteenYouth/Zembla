@@ -1,14 +1,11 @@
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
-import {
-  agentComplete,
-  type AgentMessage,
-  type AgentSession,
-} from "../../ipc/client";
+import { agentComplete, type AgentMessage, type AgentSession } from "../../ipc/client";
 import {
   estimateRuntimeMessageTokens,
   estimateTextTokens,
   formatCompactTokens,
+  inferContextWindow,
   sliceAfterLatestCompaction,
   type RuntimeModelMessage,
 } from "./context";
@@ -33,6 +30,70 @@ const compactSystemPrompt = [
   "直接输出简洁结构化的中文摘要，控制在 800 字以内。",
 ].join("\n");
 
+// 对输入使用保守的 UTF-8 字节预算，并为系统指令、摘要和模型输出留出空间。
+// 每段都必须成功后才返回压缩记录，失败时调用方继续保留原有上下文。
+async function summarizeTranscript(
+  transcriptParts: string[],
+  preferences: AgentSession["preferences"],
+  contextWindowTokens?: number | null,
+  signal?: AbortSignal,
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const budget = Math.min(
+    24_000,
+    Math.floor(inferContextWindow(preferences.model, contextWindowTokens) * 0.4),
+  );
+  const transcript = transcriptParts.join("\n\n---\n\n");
+  // Avoid an unexpectedly unbounded number of paid model requests. The original
+  // conversation remains available if this conservative limit is exceeded.
+  const maxRequests = 48;
+  if (encoder.encode(transcript).length > budget * maxRequests) {
+    throw new Error(tc.compactTooLarge);
+  }
+  const characters = Array.from(transcript);
+  let requests = 0;
+  let offset = 0;
+  let summary = "";
+  while (offset < characters.length) {
+    if (++requests > maxRequests) throw new Error(tc.compactTooLarge);
+    if (signal?.aborted) throw new Error(zhCN.agent.stopped);
+    const prefix = summary ? `[上一阶段摘要]\n${summary}\n\n---\n\n` : "";
+    let bytes = encoder.encode(prefix).length;
+    if (bytes >= budget - 16) throw new Error(tc.compactFailed);
+    const chunk: string[] = [];
+    while (offset < characters.length) {
+      const char = characters[offset];
+      if (char === undefined) break;
+      const charBytes = encoder.encode(char).length;
+      if (bytes + charBytes > budget) break;
+      chunk.push(char);
+      bytes += charBytes;
+      offset += 1;
+    }
+    if (!chunk.length) throw new Error(tc.compactFailed);
+    const payload = JSON.stringify({
+      messages: [
+        { role: "system", content: compactSystemPrompt },
+        { role: "user", content: prefix + chunk.join("") },
+      ],
+      tools: [],
+    });
+    const request = signal
+      ? agentComplete(payload, preferences, () => {}, undefined, signal)
+      : agentComplete(payload, preferences, () => {});
+    const raw = await waitForModel(request, signal);
+    if (signal?.aborted) throw new Error(zhCN.agent.stopped);
+    const parsed = summaryResponseSchema
+      .extend({ _finish_reason: z.string().nullish() })
+      .parse(JSON.parse(raw));
+    if (parsed._finish_reason === "length" || !parsed.content.trim())
+      throw new Error(tc.compactFailed);
+    summary = parsed.content.trim();
+  }
+  if (!summary) throw new Error(tc.nothingToCompact);
+  return summary;
+}
+
 export async function compactConversation({
   messages,
   preferences,
@@ -40,10 +101,12 @@ export async function compactConversation({
   mode,
   signal,
   onUsage,
+  contextWindowTokens,
 }: {
   messages: AgentMessage[];
   preferences: AgentSession["preferences"];
   keepRecentTurns?: number;
+  contextWindowTokens?: number | null;
   mode: "auto" | "manual";
   signal?: AbortSignal;
   onUsage?: (beforeTokens: number, afterTokens: number) => void;
@@ -77,8 +140,7 @@ export async function compactConversation({
         const ev = entry.tool_event;
         const note = [ev.tool, ev.target, ev.summary, ev.status === "error" ? "失败" : ""]
           .filter(Boolean)
-          .join(" · ")
-          .slice(0, 200);
+          .join(" · ");
         if (note) {
           beforeTokens += estimateTextTokens(note) + 2;
           transcriptParts.push(`[工具操作] ${note}`);
@@ -90,38 +152,15 @@ export async function compactConversation({
     const attachmentText = attachmentTranscriptText(entry.attachments);
     const text = [entry.content.trim(), attachmentText].filter(Boolean).join("\n");
     beforeTokens += estimateTextTokens(text) + 4;
-    const clipped = text.length > 3500 ? `${text.slice(0, 3500)}\n…` : text;
-    transcriptParts.push(`${label}：${clipped}`);
+    transcriptParts.push(`${label}：${text}`);
   }
 
-  if (signal?.aborted) {
-    throw new Error(zhCN.agent.stopped);
-  }
-
-  const compactPayload = JSON.stringify({
-    messages: [
-      { role: "system", content: compactSystemPrompt },
-      {
-        role: "user",
-        content: transcriptParts.join("\n\n---\n\n").slice(0, 120_000),
-      },
-    ],
-    tools: [],
-  });
-  const request = signal
-    ? agentComplete(compactPayload, preferences, () => {}, undefined, signal)
-    : agentComplete(compactPayload, preferences, () => {});
-  const raw = await waitForModel(request, signal);
-
-  if (signal?.aborted) {
-    throw new Error(zhCN.agent.stopped);
-  }
-
-  const parsed = summaryResponseSchema.parse(JSON.parse(raw));
-  const summary = parsed.content.trim();
-  if (!summary) {
-    throw new Error(tc.compactFailed);
-  }
+  const summary = await summarizeTranscript(
+    transcriptParts,
+    preferences,
+    contextWindowTokens,
+    signal,
+  );
 
   const afterTokens = estimateTextTokens(summary);
   onUsage?.(beforeTokens, afterTokens);
@@ -147,10 +186,6 @@ export async function compactConversation({
 
 const SUMMARY_PREFIX = "[早期对话摘要]\n";
 
-function clipTranscriptText(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}\n…` : text;
-}
-
 export async function compactRuntimeMessages({
   messagesToCompact,
   keptPersistedCount = 0,
@@ -158,9 +193,11 @@ export async function compactRuntimeMessages({
   mode,
   signal,
   onUsage,
+  contextWindowTokens,
 }: {
   messagesToCompact: RuntimeModelMessage[];
   keptPersistedCount?: number;
+  contextWindowTokens?: number | null;
   preferences: AgentSession["preferences"];
   mode: "auto" | "manual";
   signal?: AbortSignal;
@@ -181,7 +218,7 @@ export async function compactRuntimeMessages({
         transcriptParts.push(`[上一阶段摘要]\n${text.slice(SUMMARY_PREFIX.length)}`);
         continue;
       }
-      if (text) transcriptParts.push(`作者：${clipTranscriptText(text, 3500)}`);
+      if (text) transcriptParts.push(`作者：${text}`);
       continue;
     }
     if (entry.role === "assistant") {
@@ -191,10 +228,10 @@ export async function compactRuntimeMessages({
         continue;
       }
       const parts: string[] = [];
-      if (text) parts.push(`助手：${clipTranscriptText(text, 3500)}`);
+      if (text) parts.push(`助手：${text}`);
       if (entry.tool_calls?.length) {
         const calls = entry.tool_calls.map(
-          (call) => `${call.function.name}(${clipTranscriptText(call.function.arguments, 300)})`,
+          (call) => `${call.function.name}(${call.function.arguments})`,
         );
         parts.push(`[调用工具] ${calls.join("; ")}`);
       }
@@ -203,40 +240,19 @@ export async function compactRuntimeMessages({
     }
     if (entry.role === "tool") {
       const text = typeof entry.content === "string" ? entry.content.trim() : "";
-      if (text) transcriptParts.push(`[工具结果] ${clipTranscriptText(text, 1500)}`);
+      if (text) transcriptParts.push(`[工具结果] ${text}`);
     }
   }
 
   if (transcriptParts.length === 0) {
     throw new Error(tc.nothingToCompact);
   }
-  if (signal?.aborted) {
-    throw new Error(zhCN.agent.stopped);
-  }
-
-  const compactPayload = JSON.stringify({
-    messages: [
-      { role: "system", content: compactSystemPrompt },
-      {
-        role: "user",
-        content: transcriptParts.join("\n\n---\n\n").slice(0, 120_000),
-      },
-    ],
-    tools: [],
-  });
-  const request = signal
-    ? agentComplete(compactPayload, preferences, () => {}, undefined, signal)
-    : agentComplete(compactPayload, preferences, () => {});
-  const raw = await waitForModel(request, signal);
-  if (signal?.aborted) {
-    throw new Error(zhCN.agent.stopped);
-  }
-
-  const parsed = summaryResponseSchema.parse(JSON.parse(raw));
-  const summary = parsed.content.trim();
-  if (!summary) {
-    throw new Error(tc.compactFailed);
-  }
+  const summary = await summarizeTranscript(
+    transcriptParts,
+    preferences,
+    contextWindowTokens,
+    signal,
+  );
 
   const afterTokens = estimateTextTokens(summary);
   onUsage?.(beforeTokens, afterTokens);
