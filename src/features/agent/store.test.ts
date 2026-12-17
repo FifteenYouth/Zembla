@@ -460,3 +460,99 @@ it("服务商未开启图片输入时拦截图片附件且不落库", async () =
   expect(ipc.agentExtractMaterial).not.toHaveBeenCalled();
   expect(conversation.store.getState().draft).toBe("看看图片");
 });
+
+it("手动压缩保留的最近对话在下一轮仍完整送入模型并重置 prompt_tokens 遥测（Q2）", async () => {
+  const workspace = createAgentWorkspace("work");
+  const conversation = workspace.area("manuscript").getState().active;
+  harness.mockResolvedValueOnce("第一轮回复").mockResolvedValueOnce("第二轮回复").mockResolvedValueOnce("第三轮回复");
+  await conversation.store.getState().send("第一轮提问", firstPath, preferences, "strict", apply);
+  await conversation.store.getState().send("第二轮提问", firstPath, preferences, "strict", apply);
+  conversation.store.setState({
+    telemetry: { ...conversation.store.getState().telemetry, lastPromptTokens: 90_000, lastCompletionTokens: 500 },
+  });
+
+  compact.mockResolvedValueOnce({
+    role: "notice",
+    content: "已手动压缩 2 条对话",
+    compaction: {
+      summary: "第一轮已定主角姓名。",
+      compacted_count: 2,
+      before_tokens: 800,
+      after_tokens: 80,
+      created_at: "2026-12-16T10:00:00Z",
+      kept_recent_count: 2,
+    },
+  });
+  expect(await conversation.store.getState().compact(preferences)).toBe(true);
+  expect(conversation.store.getState().telemetry.lastPromptTokens).toBeNull();
+
+  await conversation.store.getState().send("第三轮提问", firstPath, preferences, "strict", apply);
+  const input = runFor("第三轮提问");
+  expect(input.history.map((m) => m.content)).toEqual([
+    "[早期对话摘要]\n第一轮已定主角姓名。",
+    "第二轮提问",
+    "第二轮回复",
+    "第三轮提问",
+  ]);
+});
+
+it("单轮过程记录超过 48 条时分批 append 落盘且不丢失消息（Q5）", async () => {
+  const workspace = createAgentWorkspace("work");
+  const conversation = workspace.area("manuscript").getState().active;
+  harness.mockImplementationOnce((input) => {
+    for (let i = 1; i <= 60; i++) {
+      input.onNotice(`步骤记录 ${i}`);
+    }
+    return Promise.resolve("长任务完成");
+  });
+
+  const sent = await conversation.store
+    .getState()
+    .send("批量审校全书", firstPath, preferences, "strict", apply);
+  expect(sent).toBe(true);
+  expect(conversation.store.getState().error).toBe("");
+  // 第 1 次为 user 消息，之后 61 条 progress 拆为 48 + 13 两批写入
+  const appendBatches = ipc.agentUpdateSession.mock.calls
+    .map((call) => call[3] as { action: string; messages?: AgentMessage[] })
+    .filter((u) => u.action === "append")
+    .map((u) => u.messages?.length ?? 0);
+  expect(appendBatches).toEqual([1, 48, 13]);
+  const savedMessages = conversation.store.getState().session?.messages ?? [];
+  expect(savedMessages).toHaveLength(62);
+  expect(savedMessages.at(-1)?.content).toBe("长任务完成");
+});
+
+it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8）", async () => {
+  const workspace = createAgentWorkspace("work");
+  const conversation = workspace.area("manuscript").getState().active;
+  const plan = {
+    title: "终稿润色",
+    steps: [
+      { title: "统一人名", status: "done" as const },
+      { title: "润色结尾", status: "pending" as const },
+    ],
+  };
+  harness
+    .mockImplementationOnce((input) => {
+      input.onPlan?.(plan);
+      input.onNotice("更新计划 · 终稿润色", {
+        tool: "update_plan",
+        target: "终稿润色",
+        status: "ok",
+        summary: "2 步",
+        shell: null,
+      });
+      return Promise.resolve("已立好计划");
+    })
+    .mockResolvedValueOnce("继续润色结尾");
+
+  await conversation.store.getState().send("列个润色计划", firstPath, preferences, "strict", apply);
+  const persistedNotice = conversation.store
+    .getState()
+    .session?.messages.find((m) => m.tool_event?.tool === "update_plan");
+  expect(persistedNotice?.plan).toEqual(plan);
+
+  // 模拟下一次发送，核对 currentPlan 透传给 runHarness
+  await conversation.store.getState().send("继续执行", firstPath, preferences, "strict", apply);
+  expect(runFor("继续执行").currentPlan).toEqual(plan);
+});

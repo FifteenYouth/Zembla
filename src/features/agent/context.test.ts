@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildCompactedHistoryPayload,
   computeContextBreakdown,
+  computeRuntimeContextBreakdown,
   emptyTelemetry,
   estimateTextTokens,
+  extractLatestPlan,
   formatCompactTokens,
   inferContextWindow,
   recordStepMetrics,
+  sliceAfterLatestCompaction,
 } from "./context";
 
 describe("context metrics and breakdown", () => {
@@ -140,5 +143,128 @@ describe("context metrics and breakdown", () => {
     expect(imageBreakdown.messageTokens - base.messageTokens).toBeLessThan(400);
     const payload = buildCompactedHistoryPayload(documentMessages);
     expect(payload[0]?.attachments?.[0]?.path).toBe("资料/附件/长文.pdf");
+  });
+
+  it("preserves kept_recent_count messages across single and chained compactions (Q2)", () => {
+    const messages = [
+      { role: "user" as const, content: "第一轮提问" },
+      { role: "assistant" as const, content: "第一轮回复" },
+      { role: "user" as const, content: "第二轮提问" },
+      { role: "assistant" as const, content: "第二轮回复" },
+      { role: "user" as const, content: "第三轮提问" },
+      { role: "assistant" as const, content: "第三轮回复" },
+      {
+        role: "notice" as const,
+        content: "已压缩 4 条对话",
+        compaction: {
+          summary: "第一阶段摘要",
+          compacted_count: 4,
+          before_tokens: 1000,
+          after_tokens: 100,
+          created_at: "2026-12-16T10:00:00Z",
+          kept_recent_count: 2,
+        },
+      },
+      { role: "user" as const, content: "第四轮提问" },
+    ];
+
+    const payload = buildCompactedHistoryPayload(messages);
+    expect(payload.map((m) => m.content)).toEqual([
+      "[早期对话摘要]\n第一阶段摘要",
+      "第三轮提问",
+      "第三轮回复",
+      "第四轮提问",
+    ]);
+    expect(payload[0]?.role).toBe("assistant");
+
+    // 连续二次压缩且中间仅新增 1 条消息时，仍能精确保留活跃区末尾 2 条而不越界捞回旧消息
+    const chained = [
+      ...messages,
+      {
+        role: "notice" as const,
+        content: "二次压缩",
+        compaction: {
+          summary: "第二阶段摘要",
+          compacted_count: 1,
+          before_tokens: 500,
+          after_tokens: 80,
+          created_at: "2026-12-16T10:05:00Z",
+          kept_recent_count: 2,
+        },
+      },
+    ];
+    const sliced = sliceAfterLatestCompaction(chained);
+    expect(sliced.compactionCount).toBe(2);
+    expect(sliced.compactionSummary).toBe("第二阶段摘要");
+    expect(sliced.activeMessages.map((m) => m.content)).toEqual(["第三轮回复", "第四轮提问"]);
+    // 尾部首条为 assistant 时摘要角色切换为 user 避免同角色连排
+    const chainedPayload = buildCompactedHistoryPayload(chained);
+    expect(chainedPayload[0]?.role).toBe("user");
+    expect(chainedPayload[1]?.role).toBe("assistant");
+  });
+
+  it("counts runtime tool outputs and calibrates from provider prompt_tokens (Q3)", () => {
+    const messages = [
+      { role: "system" as const, content: "你是写作助手" },
+      { role: "user" as const, content: "检查第一章" },
+      {
+        role: "assistant" as const,
+        content: null,
+        tool_calls: [
+          { id: "call_1", type: "function" as const, function: { name: "read_file", arguments: '{"path":"正文/01.md"}' } },
+        ],
+      },
+      {
+        role: "tool" as const,
+        tool_call_id: "call_1",
+        content: "第一章雨夜灯影正文内容。".repeat(400),
+      },
+    ];
+    const breakdown = computeRuntimeContextBreakdown({
+      model: "deepseek-flash",
+      contextWindowTokens: 8192,
+      autoCompactThreshold: 60,
+      messages,
+    });
+    expect(breakdown.toolTokens).toBeGreaterThan(3500);
+    expect(breakdown.percentage).toBeGreaterThanOrEqual(60);
+
+    // 校准值叠加新增 tool 增量
+    const calibrated = computeRuntimeContextBreakdown({
+      model: "deepseek-flash",
+      contextWindowTokens: 16_384,
+      messages,
+      calibration: { promptTokens: 5000, completionTokens: 300, messageCountAtCalibration: 3 },
+    });
+    expect(calibrated.usedTokens).toBeGreaterThan(9000);
+  });
+
+  it("attaches concise tool_summary to assistant turns and extracts latest persisted plan (Q8)", () => {
+    const messages = [
+      { role: "user" as const, content: "检查第一章并列计划" },
+      {
+        role: "notice" as const,
+        content: "读取 正文/01.md",
+        tool_event: { tool: "read_file", target: "正文/01.md", status: "ok" as const, summary: "120 行", shell: null },
+      },
+      {
+        role: "notice" as const,
+        content: "更新计划",
+        plan: {
+          title: "第一章润色",
+          steps: [
+            { title: "核对设定", status: "done" as const },
+            { title: "修改对话", status: "in_progress" as const },
+          ],
+        },
+      },
+      { role: "assistant" as const, content: "已读完第一章。" },
+    ];
+    const payload = buildCompactedHistoryPayload(messages);
+    expect(payload[1]?.tool_summary).toContain("read_file");
+    expect(payload[1]?.tool_summary).toContain("正文/01.md");
+    const plan = extractLatestPlan(messages);
+    expect(plan?.title).toBe("第一章润色");
+    expect(plan?.steps).toHaveLength(2);
   });
 });

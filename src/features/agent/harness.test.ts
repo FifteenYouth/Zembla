@@ -5,7 +5,8 @@ import type { AgentMessage, MessageAttachment, SkillTree } from "../../ipc/clien
 import { registerEditorSelectionGetter, useEditorStore } from "../editor/store";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { emptyAgentSouls, useAgentProfiles } from "../settings/store";
-import { runHarness } from "./harness";
+import { groupRuntimeMessages, runHarness, selectCompactionSplit } from "./harness";
+import { compactConversation } from "./compaction";
 import { toolsForArea } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 
@@ -2041,4 +2042,284 @@ it("历史中的附件摘录和图片作为多模态内容发送，缺失图片�
     .find((message) => message.role === "user");
   expect(typeof missingUser?.content).toBe("string");
   expect(String(missingUser?.content)).toContain("暂时无法读取");
+});
+
+it("不因固定 24 条上限静默截断早期对话轮次（Q1）", async () => {
+  const history = Array.from({ length: 30 }, (_, index) => ({
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content: `第 ${index + 1} 条约定：主角林晚左腕有旧疤。`,
+  }));
+  let sentMessages: { role: string; content: string }[] = [];
+  commands.agentComplete.mockImplementationOnce((input: string) => {
+    sentMessages = (JSON.parse(input) as { messages: { role: string; content: string }[] }).messages;
+    return Promise.resolve(JSON.stringify({ role: "assistant", content: "全部记得。" }));
+  });
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    history: [...history, { role: "user", content: "第一条约定是什么？" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+
+  expect(reply).toBe("全部记得。");
+  expect(sentMessages.some((m) => m.content.includes("第 1 条约定"))).toBe(true);
+  // system + 30 条历史 + 1 条当前提问
+  expect(sentMessages).toHaveLength(32);
+});
+
+it("ReAct 工具返回撑高上下文时触发自动压缩，且按原子消息组边界切割不产生孤儿 tool 消息（Q3/Q4）", async () => {
+  const onCompacted = vi.fn<(notice: AgentMessage) => void>();
+  const largeChapter = "雨夜街巷中的长段描写与人物线索。".repeat(260);
+  commands.agentReadFile.mockResolvedValue({
+    text: largeChapter,
+    hash: "h1",
+    read_only: false,
+    total_lines: 100,
+    start_line: 1,
+    end_line: 100,
+    truncated: false,
+    entry_refs: [],
+  });
+
+  // step 0：调用 read_file 读取大章节
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_read_1",
+            type: "function",
+            function: { name: "read_file", arguments: '{"path":"正文/01.md"}' },
+          },
+          {
+            id: "call_read_2",
+            type: "function",
+            function: { name: "read_file", arguments: '{"path":"正文/02.md"}' },
+          },
+        ],
+      }),
+    )
+    // step 1 触发自动压缩（因两条大 tool 结果占满窗口）
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "摘要：作者要求核对前两章雨夜线索。",
+      }),
+    )
+    // step 1 主模型最终回答
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "已完成两章线索核对。",
+      }),
+    );
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    contextWindowTokens: 12_000,
+    autoCompactThreshold: 60,
+    history: [
+      { role: "user", content: "先记住设定：雨城常年多雾。" },
+      { role: "assistant", content: "已记住雨城设定。" },
+      { role: "user", content: "请读前两章并核对雨夜线索。" },
+    ],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onCompacted,
+  });
+
+  expect(reply).toBe("已完成两章线索核对。");
+  expect(onCompacted).toHaveBeenCalledTimes(1);
+
+  // 验证压缩后发给主模型的消息序列不存在孤儿 tool 消息，也不存在连续 assistant 消息
+  const postCompactPayload = JSON.parse(String(commands.agentComplete.mock.calls[2]?.[0])) as {
+    messages: { role: string; content?: string | null; tool_calls?: { id: string }[]; tool_call_id?: string }[];
+  };
+  const msgs = postCompactPayload.messages;
+  expect(msgs[0]?.role).toBe("system");
+  expect(msgs[1]?.content).toContain("[早期对话摘要]");
+  for (let i = 1; i < msgs.length; i++) {
+    const current = msgs[i]!;
+    const prev = msgs[i - 1]!;
+    if (current.role === "tool") {
+      // 前面必须存在配对的 assistant(tool_calls) 且中间仅有同批 tool 消息
+      let cursor = i - 1;
+      while (cursor >= 0 && msgs[cursor]?.role === "tool") cursor -= 1;
+      const parent = msgs[cursor];
+      expect(parent?.role).toBe("assistant");
+      expect(parent?.tool_calls?.some((tc) => tc.id === current.tool_call_id)).toBe(true);
+    }
+    if (i >= 2 && current.role === "assistant") {
+      expect(prev.role).not.toBe("assistant");
+    }
+  }
+
+  // 同步直接单元测试消息分组与切片边界
+  const grouped = groupRuntimeMessages([
+    { role: "user", content: "u1" },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        { id: "a", type: "function", function: { name: "read_file", arguments: "{}" } },
+        { id: "b", type: "function", function: { name: "read_file", arguments: "{}" } },
+      ],
+    },
+    { role: "tool", tool_call_id: "a", content: "res-a" },
+    { role: "tool", tool_call_id: "b", content: "res-b" },
+  ]);
+  expect(grouped).toHaveLength(2);
+  expect(grouped[1]).toHaveLength(3);
+  const split = selectCompactionSplit(grouped, 100);
+  expect(split.toCompact).toHaveLength(1);
+  expect(split.toKeep[0]?.[0]?.role).toBe("assistant");
+});
+
+it("compactConversation 正确记录 kept_recent_count（Q2）", async () => {
+  commands.agentComplete
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "前两轮摘要" }))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "全量摘要" }));
+
+  const sixMessages: AgentMessage[] = [
+    { role: "user", content: "u1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "u2" },
+    { role: "assistant", content: "a2" },
+    { role: "user", content: "u3" },
+    { role: "assistant", content: "a3" },
+  ];
+  const partial = await compactConversation({
+    messages: sixMessages,
+    preferences,
+    keepRecentTurns: 2,
+    mode: "manual",
+  });
+  expect(partial.compaction?.compacted_count).toBe(4);
+  expect(partial.compaction?.kept_recent_count).toBe(2);
+
+  // 当总聊天条数不超过 keepRecentTurns 时全量压缩，不设置 kept_recent_count
+  const full = await compactConversation({
+    messages: sixMessages.slice(0, 2),
+    preferences,
+    keepRecentTurns: 2,
+    mode: "manual",
+  });
+  expect(full.compaction?.compacted_count).toBe(2);
+  expect(full.compaction?.kept_recent_count).toBeUndefined();
+});
+
+it("输出触及 length 上限时保留正文并提示继续生成（Q6）", async () => {
+  const onNotice = vi.fn();
+  commands.agentComplete.mockResolvedValueOnce(
+    JSON.stringify({
+      role: "assistant",
+      content: "雨丝斜斜打在青石板上，林晚停住了脚步",
+      _finish_reason: "length",
+    }),
+  );
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    history: [{ role: "user", content: "写五千字雨夜长章" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+  });
+  expect(reply).toBe("雨丝斜斜打在青石板上，林晚停住了脚步");
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.lengthTruncatedNotice);
+});
+
+it("收到上下文超长错误时自动触发紧急压缩并重试成功（Q7）", async () => {
+  const onCompacted = vi.fn<(notice: AgentMessage) => void>();
+  commands.agentComplete
+    .mockRejectedValueOnce(new Error("上下文超出模型上限：maximum context length exceeded"))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "紧急摘要：前情已保留。" }))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "压缩后重试成功。" }));
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    history: [
+      { role: "user", content: "早期轮次一" },
+      { role: "assistant", content: "早期回复一" },
+      { role: "user", content: "请继续写下一场" },
+    ],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onCompacted,
+  });
+  expect(reply).toBe("压缩后重试成功。");
+  expect(onCompacted).toHaveBeenCalledTimes(1);
+  expect(commands.agentComplete).toHaveBeenCalledTimes(3);
+});
+
+it("跨轮注入 tool_summary 与进行中的持久化 Plan（Q8）", async () => {
+  let sent: { messages: { role: string; content: string }[] } | null = null;
+  commands.agentComplete.mockImplementationOnce((input: string) => {
+    sent = JSON.parse(input) as { messages: { role: string; content: string }[] };
+    return Promise.resolve(JSON.stringify({ role: "assistant", content: "收到计划与工具记录。" }));
+  });
+  await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    currentPlan: {
+      title: "全书审校",
+      steps: [
+        { title: "审校第一章", status: "done" },
+        { title: "审校第二章", status: "in_progress" },
+      ],
+    },
+    history: [
+      { role: "user", content: "读第一章" },
+      { role: "assistant", content: "已读完。", tool_summary: "read_file · 正文/01.md · 120 行" },
+      { role: "user", content: "继续下一步" },
+    ],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+  });
+  if (!sent) throw new Error("未捕获请求");
+  const payload = sent as { messages: { role: string; content: string }[] };
+  expect(payload.messages[0]?.content).toContain("全书审校");
+  expect(payload.messages[0]?.content).toContain("审校第二章");
+  expect(payload.messages[2]?.content).toContain("[上轮工具执行记录]");
+  expect(payload.messages[2]?.content).toContain("正文/01.md");
 });

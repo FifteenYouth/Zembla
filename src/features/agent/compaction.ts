@@ -6,12 +6,14 @@ import {
   type AgentSession,
 } from "../../ipc/client";
 import {
+  estimateRuntimeMessageTokens,
   estimateTextTokens,
   formatCompactTokens,
   sliceAfterLatestCompaction,
+  type RuntimeModelMessage,
 } from "./context";
 import { waitForModel } from "./model-request";
-import { attachmentTranscriptText } from "./attachments";
+import { attachmentTranscriptText, modelContentText } from "./attachments";
 
 const tc = zhCN.agent.contextWindow;
 
@@ -59,13 +61,31 @@ export async function compactConversation({
   if (targetEntries.length === 0) {
     throw new Error(tc.nothingToCompact);
   }
+  const keptRecentCount = chatEntries.length - targetEntries.length;
 
   const transcriptParts: string[] = [];
   if (compactionSummary) {
     transcriptParts.push(`[上一阶段摘要]\n${compactionSummary}`);
   }
   let beforeTokens = compactionSummary ? estimateTextTokens(compactionSummary) : 0;
-  for (const entry of targetEntries) {
+  const lastTargetEntry = targetEntries.at(-1);
+  const lastTargetIndex = lastTargetEntry ? activeMessages.lastIndexOf(lastTargetEntry) : -1;
+  const entriesInRange = lastTargetIndex >= 0 ? activeMessages.slice(0, lastTargetIndex + 1) : [];
+  for (const entry of entriesInRange) {
+    if (entry.role === "notice") {
+      if (entry.tool_event) {
+        const ev = entry.tool_event;
+        const note = [ev.tool, ev.target, ev.summary, ev.status === "error" ? "失败" : ""]
+          .filter(Boolean)
+          .join(" · ")
+          .slice(0, 200);
+        if (note) {
+          beforeTokens += estimateTextTokens(note) + 2;
+          transcriptParts.push(`[工具操作] ${note}`);
+        }
+      }
+      continue;
+    }
     const label = entry.role === "user" ? "作者" : "助手";
     const attachmentText = attachmentTranscriptText(entry.attachments);
     const text = [entry.content.trim(), attachmentText].filter(Boolean).join("\n");
@@ -78,20 +98,19 @@ export async function compactConversation({
     throw new Error(zhCN.agent.stopped);
   }
 
-  const request = agentComplete(
-    JSON.stringify({
-      messages: [
-        { role: "system", content: compactSystemPrompt },
-        {
-          role: "user",
-          content: transcriptParts.join("\n\n---\n\n").slice(0, 120_000),
-        },
-      ],
-      tools: [],
-    }),
-    preferences,
-    () => {},
-  );
+  const compactPayload = JSON.stringify({
+    messages: [
+      { role: "system", content: compactSystemPrompt },
+      {
+        role: "user",
+        content: transcriptParts.join("\n\n---\n\n").slice(0, 120_000),
+      },
+    ],
+    tools: [],
+  });
+  const request = signal
+    ? agentComplete(compactPayload, preferences, () => {}, undefined, signal)
+    : agentComplete(compactPayload, preferences, () => {});
   const raw = await waitForModel(request, signal);
 
   if (signal?.aborted) {
@@ -121,6 +140,122 @@ export async function compactConversation({
       before_tokens: beforeTokens,
       after_tokens: afterTokens,
       created_at: new Date().toISOString(),
+      ...(keptRecentCount > 0 ? { kept_recent_count: keptRecentCount } : {}),
+    },
+  };
+}
+
+const SUMMARY_PREFIX = "[早期对话摘要]\n";
+
+function clipTranscriptText(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}\n…` : text;
+}
+
+export async function compactRuntimeMessages({
+  messagesToCompact,
+  keptPersistedCount = 0,
+  preferences,
+  mode,
+  signal,
+  onUsage,
+}: {
+  messagesToCompact: RuntimeModelMessage[];
+  keptPersistedCount?: number;
+  preferences: AgentSession["preferences"];
+  mode: "auto" | "manual";
+  signal?: AbortSignal;
+  onUsage?: (beforeTokens: number, afterTokens: number) => void;
+}): Promise<AgentMessage> {
+  if (messagesToCompact.length === 0) {
+    throw new Error(tc.nothingToCompact);
+  }
+
+  const transcriptParts: string[] = [];
+  let beforeTokens = 0;
+  for (const entry of messagesToCompact) {
+    const est = estimateRuntimeMessageTokens(entry);
+    beforeTokens += est.messageTokens + est.toolTokens;
+    if (entry.role === "user") {
+      const text = modelContentText(entry.content ?? "").trim();
+      if (text.startsWith(SUMMARY_PREFIX)) {
+        transcriptParts.push(`[上一阶段摘要]\n${text.slice(SUMMARY_PREFIX.length)}`);
+        continue;
+      }
+      if (text) transcriptParts.push(`作者：${clipTranscriptText(text, 3500)}`);
+      continue;
+    }
+    if (entry.role === "assistant") {
+      const text = typeof entry.content === "string" ? entry.content.trim() : "";
+      if (text.startsWith(SUMMARY_PREFIX)) {
+        transcriptParts.push(`[上一阶段摘要]\n${text.slice(SUMMARY_PREFIX.length)}`);
+        continue;
+      }
+      const parts: string[] = [];
+      if (text) parts.push(`助手：${clipTranscriptText(text, 3500)}`);
+      if (entry.tool_calls?.length) {
+        const calls = entry.tool_calls.map(
+          (call) => `${call.function.name}(${clipTranscriptText(call.function.arguments, 300)})`,
+        );
+        parts.push(`[调用工具] ${calls.join("; ")}`);
+      }
+      if (parts.length) transcriptParts.push(parts.join("\n"));
+      continue;
+    }
+    if (entry.role === "tool") {
+      const text = typeof entry.content === "string" ? entry.content.trim() : "";
+      if (text) transcriptParts.push(`[工具结果] ${clipTranscriptText(text, 1500)}`);
+    }
+  }
+
+  if (transcriptParts.length === 0) {
+    throw new Error(tc.nothingToCompact);
+  }
+  if (signal?.aborted) {
+    throw new Error(zhCN.agent.stopped);
+  }
+
+  const compactPayload = JSON.stringify({
+    messages: [
+      { role: "system", content: compactSystemPrompt },
+      {
+        role: "user",
+        content: transcriptParts.join("\n\n---\n\n").slice(0, 120_000),
+      },
+    ],
+    tools: [],
+  });
+  const request = signal
+    ? agentComplete(compactPayload, preferences, () => {}, undefined, signal)
+    : agentComplete(compactPayload, preferences, () => {});
+  const raw = await waitForModel(request, signal);
+  if (signal?.aborted) {
+    throw new Error(zhCN.agent.stopped);
+  }
+
+  const parsed = summaryResponseSchema.parse(JSON.parse(raw));
+  const summary = parsed.content.trim();
+  if (!summary) {
+    throw new Error(tc.compactFailed);
+  }
+
+  const afterTokens = estimateTextTokens(summary);
+  onUsage?.(beforeTokens, afterTokens);
+  const beforeFmt = formatCompactTokens(beforeTokens);
+  const afterFmt = formatCompactTokens(afterTokens);
+
+  return {
+    role: "notice",
+    content:
+      mode === "auto"
+        ? tc.autoCompactedNotice(messagesToCompact.length, beforeFmt, afterFmt)
+        : tc.manualCompactedNotice(messagesToCompact.length, beforeFmt, afterFmt),
+    compaction: {
+      summary,
+      compacted_count: messagesToCompact.length,
+      before_tokens: beforeTokens,
+      after_tokens: afterTokens,
+      created_at: new Date().toISOString(),
+      ...(keptPersistedCount > 0 ? { kept_recent_count: keptPersistedCount } : {}),
     },
   };
 }

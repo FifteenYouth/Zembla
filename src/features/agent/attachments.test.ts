@@ -167,4 +167,38 @@ describe("attachment message assembly", () => {
       { name: "缺失.png", missing: true },
     ]);
   });
+
+  it("omits older image turns beyond maxImageTurns and enforces byte budget (Q9)", async () => {
+    const bigDataUrl = `data:image/png;base64,${"A".repeat(400)}`;
+    ipc.attachmentImageData.mockResolvedValue({
+      data_url: bigDataUrl,
+      mime: "image/png",
+      width: 64,
+      height: 64,
+    });
+    const img1: MessageAttachment = { ...imageAttachment, path: "资料/附件/图1.png", name: "图1.png" };
+    const img2: MessageAttachment = { ...imageAttachment, path: "资料/附件/图2.png", name: "图2.png" };
+    const img3: MessageAttachment = { ...imageAttachment, path: "资料/附件/图3.png", name: "图3.png" };
+    const messages: ChatMessage[] = [
+      { role: "user", content: "第一轮", attachments: [img1] },
+      { role: "assistant", content: "收到1" },
+      { role: "user", content: "第二轮", attachments: [img2] },
+      { role: "assistant", content: "收到2" },
+      { role: "user", content: "第三轮", attachments: [img3] },
+    ];
+    // 仅允许保留最近 2 轮含图，第 1 轮自动降级且不触发磁盘读取
+    const resolved = await resolveChatImages("work-1", messages, {
+      maxImageTurns: 2,
+      maxTotalBytes: 600,
+    });
+    expect(ipc.attachmentImageData).toHaveBeenCalledTimes(2);
+    expect(resolved[0]?.images).toEqual([{ name: "图1.png", omitted: true }]);
+    // 第三轮（最新）在预算内保留原图；第二轮累加超 600 字节降级为 omitted
+    expect(resolved[4]?.images).toEqual([{ name: "图3.png", dataUrl: bigDataUrl }]);
+    expect(resolved[2]?.images).toEqual([{ name: "图2.png", omitted: true }]);
+
+    const downgraded = buildUserModelContent("第一轮", [img1], resolved[0]?.images);
+    expect(typeof downgraded).toBe("string");
+    expect(downgraded).toContain("早期轮次已省略原图");
+  });
 });

@@ -54,8 +54,14 @@ import {
   type AgentId,
 } from "../settings/store";
 import { formatAgentTreeSummary } from "./agent-tree";
-import { compactConversation } from "./compaction";
-import { computeContextBreakdown, type StepMetrics } from "./context";
+import { compactRuntimeMessages } from "./compaction";
+import {
+  computeRuntimeContextBreakdown,
+  estimateRuntimeMessageTokens,
+  estimateTextTokens,
+  type RuntimeTokenCalibration,
+  type StepMetrics,
+} from "./context";
 import { reviewOperation } from "./review";
 import {
   appendTextToModelContent,
@@ -86,6 +92,8 @@ const t = zhCN.agent;
 const MAX_STEPS = 20;
 const MAX_TOOL_CALLS_PER_STEP = 8;
 const MAX_PENDING_CHANGES_IN_TURN = 12;
+const MAX_AUTO_COMPACTIONS_PER_RUN = 3;
+const SUMMARY_MESSAGE_PREFIX = "[早期对话摘要]\n";
 
 export type UserQuestionOption = {
   label: string;
@@ -143,6 +151,7 @@ const assistantSchema = z.object({
   tool_calls: z.array(toolCallSchema).max(MAX_TOOL_CALLS_PER_STEP).optional(),
   reasoning_content: z.string().nullish(),
   _metrics: stepMetricsSchema,
+  _finish_reason: z.string().optional(),
 });
 const toolMessageSchema = z.object({
   role: z.literal("tool"),
@@ -358,22 +367,129 @@ function buildPersonalizationBlock(
   return sections.join("\n\n");
 }
 
-function makeHistory(history: (ChatMessage | AgentMessage)[], resumeThinking: boolean) {
-  let startAfterCompaction = 0;
+export function groupRuntimeMessages(nonSystem: Message[]): Message[][] {
+  const groups: Message[][] = [];
+  let i = 0;
+  while (i < nonSystem.length) {
+    const msg = nonSystem[i]!;
+    if (msg.role === "assistant" && msg.tool_calls?.length) {
+      const group: Message[] = [msg];
+      i += 1;
+      while (i < nonSystem.length && nonSystem[i]!.role === "tool") {
+        group.push(nonSystem[i]!);
+        i += 1;
+      }
+      groups.push(group);
+      continue;
+    }
+    if (msg.role === "tool") {
+      const prev = groups.at(-1);
+      if (prev) prev.push(msg);
+      else groups.push([msg]);
+      i += 1;
+      continue;
+    }
+    groups.push([msg]);
+    i += 1;
+  }
+  return groups;
+}
+
+export function selectCompactionSplit(
+  groups: Message[][],
+  maxKeepTokens: number,
+): { toCompact: Message[][]; toKeep: Message[][] } {
+  if (groups.length < 2) {
+    return { toCompact: [], toKeep: groups };
+  }
+  const kept: Message[][] = [];
+  let keptTokens = 0;
+  for (let idx = groups.length - 1; idx >= 1; idx--) {
+    const group = groups[idx]!;
+    let groupTokens = 0;
+    for (const msg of group) {
+      const est = estimateRuntimeMessageTokens(msg);
+      groupTokens += est.messageTokens + est.toolTokens;
+    }
+    if (kept.length === 0) {
+      kept.push(group);
+      keptTokens += groupTokens;
+      continue;
+    }
+    if (kept.length >= 4 || keptTokens + groupTokens > maxKeepTokens) {
+      break;
+    }
+    kept.push(group);
+    keptTokens += groupTokens;
+  }
+  const splitIndex = groups.length - kept.length;
+  return {
+    toCompact: groups.slice(0, splitIndex),
+    toKeep: groups.slice(splitIndex),
+  };
+}
+
+function formatActivePlanPrompt(plan: AgentPlan | null | undefined): string {
+  if (!plan || !plan.steps.length) return "";
+  const hasOpen = plan.steps.some(
+    (step) => step.status === "pending" || step.status === "in_progress",
+  );
+  if (!hasOpen) return "";
+  const lines = plan.steps.map(
+    (step, index) => `${index + 1}. [${step.status}] ${step.title}`,
+  );
+  const heading = plan.title ? `当前进行中的写作计划（${plan.title}）：` : "当前进行中的写作计划：";
+  return [heading, ...lines, "请沿用并按进度用 update_plan 更新以上计划。"].join("\n");
+}
+
+function isContextLengthFailure(err: unknown): boolean {
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return [
+    "上下文超出模型上限",
+    "对话上下文过大",
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "too many tokens",
+    "token limit",
+    "input is too long",
+    "prompt is too long",
+  ].some((needle) => message.includes(needle));
+}
+
+function makeHistory(
+  history: (ChatMessage | AgentMessage)[],
+  resumeThinking: boolean,
+): { messages: Message[]; persistedChatCounts: WeakMap<Message, number> } {
   let compactionSummary: string | null = null;
-  for (let i = 0; i < history.length; i++) {
-    const entry = history[i];
-    if (entry && "compaction" in entry && entry.compaction) {
-      startAfterCompaction = i + 1;
+  let sliced: (ChatMessage | AgentMessage)[] = [];
+  for (const entry of history) {
+    if ("compaction" in entry && entry.compaction) {
       compactionSummary = entry.compaction.summary;
+      const kept = Math.max(0, Math.floor(entry.compaction.kept_recent_count ?? 0));
+      if (kept === 0) {
+        sliced = [];
+      } else {
+        const keptChat: (ChatMessage | AgentMessage)[] = [];
+        for (let i = sliced.length - 1; i >= 0 && keptChat.length < kept; i--) {
+          const item = sliced[i];
+          if (item && item.role !== "notice") keptChat.push(item);
+        }
+        sliced = keptChat.reverse();
+      }
+    } else {
+      sliced.push(entry);
     }
   }
-  const sliced = history.slice(startAfterCompaction);
   const groups: Message[][] = [];
+  const persistedChatCounts = new WeakMap<Message, number>();
+  const maxHistoryBytes = Math.floor(maxContext * 0.75);
   let size = 0;
-  for (const entry of sliced.slice(-24).reverse()) {
+  for (const entry of [...sliced].reverse()) {
     if (entry.role === "notice") continue;
     const { role, content, model_context } = entry;
+    const isSyntheticSummary =
+      !model_context?.length && content.startsWith(SUMMARY_MESSAGE_PREFIX);
     let group: Message[];
     if (role === "user") {
       const images = "images" in entry ? entry.images : undefined;
@@ -387,21 +503,37 @@ function makeHistory(history: (ChatMessage | AgentMessage)[], resumeThinking: bo
     } else {
       const saved =
         resumeThinking && role === "assistant" ? continuationSchema.safeParse(model_context) : null;
+      const toolSummary = "tool_summary" in entry ? entry.tool_summary : undefined;
+      const enrichedContent =
+        !saved?.success && toolSummary
+          ? `[上轮工具执行记录]\n${toolSummary}\n\n${content}`
+          : content;
       group = saved?.success
         ? saved.data
         : role === "assistant" && resumeThinking
-          ? [{ role, content, reasoning_content: "" } satisfies Message]
-          : [{ role, content }];
+          ? [{ role, content: enrichedContent, reasoning_content: "" } satisfies Message]
+          : [{ role, content: enrichedContent }];
     }
     size += modelMessageBytes(group);
-    if (groups.length && size > maxContext / 2) break;
+    if (groups.length && size > maxHistoryBytes) break;
+    if (!isSyntheticSummary) {
+      const anchor = group.at(-1);
+      if (anchor) persistedChatCounts.set(anchor, 1);
+    }
     groups.push(group);
   }
   const ordered = groups.reverse().flat();
   if (compactionSummary) {
-    return [{ role: "assistant", content: `[早期对话摘要]\n${compactionSummary}` } satisfies Message, ...ordered];
+    const summaryRole = ordered[0]?.role === "assistant" ? "user" : "assistant";
+    return {
+      messages: [
+        { role: summaryRole, content: `${SUMMARY_MESSAGE_PREFIX}${compactionSummary}` } satisfies Message,
+        ...ordered,
+      ],
+      persistedChatCounts,
+    };
   }
-  return ordered;
+  return { messages: ordered, persistedChatCounts };
 }
 
 function modelMessageBytes(group: Message[]): number {
@@ -808,6 +940,7 @@ export async function runHarness({
   activePath,
   editorContext,
   skillTree,
+  currentPlan,
   allowShell = false,
   contextWindowTokens,
   autoCompactThreshold,
@@ -838,6 +971,7 @@ export async function runHarness({
   editorContext?: EditorContextSnapshot;
   allowShell?: boolean;
   skillTree?: SkillTree | null | undefined;
+  currentPlan?: AgentPlan | null | undefined;
   contextWindowTokens?: number | null;
   autoCompactThreshold?: number | null;
   isCurrent: () => boolean;
@@ -896,39 +1030,104 @@ export async function runHarness({
     ? buildManuscriptInstructions(agentNames)
     : buildAssistantRole(area, agentNames);
   const shellLine = formatShellInstruction(shellInfo);
+  const activePlanBlock = formatActivePlanPrompt(currentPlan);
   const systemMessageContent = [
     role,
     systemInstructions,
     personalizationBlock,
     skillPromptBlock,
+    activePlanBlock,
     shellLine,
     t.permissionOptions[permission].detail,
   ]
     .filter(Boolean)
     .join("\n");
+  const { messages: initialHistory, persistedChatCounts } = makeHistory(history, thinking);
   const messages: Message[] = [
     {
       role: "system",
       content: systemMessageContent,
     },
-    ...makeHistory(history, thinking),
+    ...initialHistory,
   ];
   let turnStart = messages.length;
   const last = messages.at(-1);
   if (activePath && last?.role === "user") {
-    messages[messages.length - 1] = {
+    const updatedLast: Message = {
       role: "user",
       content: appendTextToModelContent(
         last.content,
         `\n\nActive document path: ${JSON.stringify(activePath)}`,
       ),
     };
+    const persistedCount = persistedChatCounts.get(last);
+    if (persistedCount) {
+      persistedChatCounts.delete(last);
+      persistedChatCounts.set(updatedLast, persistedCount);
+    }
+    messages[messages.length - 1] = updatedLast;
   }
   const documents = new Map<string, { hash: string; read_only: boolean; text: string }>();
   let changeResult = "";
   let pendingProposalsCount = 0;
   const pendingTargets = new Set<string>();
-  let compactedThisRun = false;
+  let autoCompactionsInRun = 0;
+  let lastCompactedStep = -1;
+  let emergencyContextRetries = 0;
+  let tokenCalibration: RuntimeTokenCalibration | null = null;
+
+  async function performAutoCompaction(aggressive = false): Promise<boolean> {
+    if (!onCompacted || autoCompactionsInRun >= MAX_AUTO_COMPACTIONS_PER_RUN) return false;
+    const runtimeBreakdown = computeRuntimeContextBreakdown({
+      model: preferences.model,
+      contextWindowTokens,
+      autoCompactThreshold,
+      messages,
+      toolSchemaBytes,
+      calibration: tokenCalibration,
+    });
+    const groups = groupRuntimeMessages(messages.slice(1));
+    const maxKeepTokens = aggressive
+      ? 0
+      : Math.max(
+          512,
+          Math.floor(
+            runtimeBreakdown.limitTokens * (runtimeBreakdown.thresholdPercent / 100) * 0.35,
+          ),
+        );
+    const { toCompact, toKeep } = selectCompactionSplit(groups, maxKeepTokens);
+    if (toCompact.length === 0) return false;
+    autoCompactionsInRun += 1;
+    const compactedMessages = toCompact.flat();
+    const preservedTail = toKeep.flat();
+    const keptPersistedCount = preservedTail.reduce(
+      (sum, item) => sum + (persistedChatCounts.get(item) ?? 0),
+      0,
+    );
+    const compactNotice = await compactRuntimeMessages({
+      messagesToCompact: compactedMessages,
+      keptPersistedCount,
+      preferences,
+      mode: "auto",
+      ...(signal ? { signal } : {}),
+    });
+    if (!active()) {
+      return false;
+    }
+    onCompacted(compactNotice);
+    const summaryRole = preservedTail[0]?.role === "assistant" ? "user" : "assistant";
+    const summaryMessage: Message = {
+      role: summaryRole,
+      content: `${SUMMARY_MESSAGE_PREFIX}${compactNotice.compaction?.summary ?? ""}`,
+    };
+    messages.splice(1, messages.length - 1, summaryMessage, ...preservedTail);
+    tokenCalibration = null;
+    const firstTurnIndex = messages.findIndex(
+      (item, idx) => idx >= 2 && !persistedChatCounts.has(item),
+    );
+    turnStart = firstTurnIndex === -1 ? messages.length : firstTurnIndex;
+    return true;
+  }
 
   async function authorize(
     tool: ToolName,
@@ -1737,45 +1936,29 @@ export async function runHarness({
     }
     if (!isCurrent()) return null;
 
-    if (!compactedThisRun && onCompacted && messages.length > 7) {
-      const chatMessagesForEstimate: AgentMessage[] = messages.slice(1).flatMap((m) => {
-        if (m.role !== "user" && m.role !== "assistant") return [];
-        return [{ role: m.role, content: modelContentText(m.content ?? "") }];
-      });
-      const breakdown = computeContextBreakdown({
+    if (
+      onCompacted &&
+      autoCompactionsInRun < MAX_AUTO_COMPACTIONS_PER_RUN &&
+      step > lastCompactedStep
+    ) {
+      const breakdown = computeRuntimeContextBreakdown({
         model: preferences.model,
         contextWindowTokens,
         autoCompactThreshold,
-        messages: chatMessagesForEstimate,
+        messages,
         toolSchemaBytes,
-        systemPromptChars: systemMessageContent.length,
+        calibration: tokenCalibration,
       });
-      if (breakdown.percentage >= breakdown.thresholdPercent) {
-        compactedThisRun = true;
+      const payloadTextBytes = modelMessageBytes(messages) + toolSchemaBytes;
+      const nearPayloadLimit = payloadTextBytes >= Math.floor(maxContext * 0.75);
+      if (breakdown.percentage >= breakdown.thresholdPercent || nearPayloadLimit) {
+        lastCompactedStep = step;
         try {
-          const compactNotice = await compactConversation({
-            messages: chatMessagesForEstimate,
-            preferences,
-            keepRecentTurns: 4,
-            mode: "auto",
-            ...(signal ? { signal } : {}),
-          });
+          await performAutoCompaction(false);
           if (!active()) {
             if (signal?.aborted && isCurrent()) onNotice(t.stopped);
             return null;
           }
-          onCompacted(compactNotice);
-          const preservedTail = messages.slice(Math.max(1, messages.length - 4));
-          messages.splice(
-            1,
-            messages.length - 1,
-            {
-              role: "assistant",
-              content: `[早期对话摘要]\n${compactNotice.compaction?.summary ?? ""}`,
-            },
-            ...preservedTail,
-          );
-          turnStart = messages.length;
         } catch {
           // 自动压缩失败时继续常规执行，避免中断当前创作对话。
         }
@@ -1787,27 +1970,48 @@ export async function runHarness({
       return null;
     }
     let receiving = true;
+    const requestMessageCount = messages.length;
+    const payloadJson = JSON.stringify({ messages, tools: availableTools });
+    const handleText = (text: string) => {
+      if (receiving && active()) onText(text);
+    };
+    const handleReasoning = (reasoning: string) => {
+      if (receiving && active()) onReasoning?.(reasoning);
+    };
     const completePromise = onReasoning
-      ? agentComplete(
-          JSON.stringify({ messages, tools: availableTools }),
-          preferences,
-          (text) => {
-            if (receiving && active()) onText(text);
-          },
-          (reasoning) => {
-            if (receiving && active()) onReasoning(reasoning);
-          },
-        )
-      : agentComplete(JSON.stringify({ messages, tools: availableTools }), preferences, (text) => {
-          if (receiving && active()) onText(text);
-        });
+      ? signal
+        ? agentComplete(payloadJson, preferences, handleText, handleReasoning, signal)
+        : agentComplete(payloadJson, preferences, handleText, handleReasoning)
+      : signal
+        ? agentComplete(payloadJson, preferences, handleText, undefined, signal)
+        : agentComplete(payloadJson, preferences, handleText);
     let raw: string;
     try {
       raw = await waitForModel(completePromise, signal);
     } catch (err) {
-      if (!signal?.aborted) throw err;
-      if (isCurrent()) onNotice(t.stopped);
-      return null;
+      if (signal?.aborted) {
+        if (isCurrent()) onNotice(t.stopped);
+        return null;
+      }
+      if (
+        isContextLengthFailure(err) &&
+        emergencyContextRetries < 2 &&
+        onCompacted &&
+        autoCompactionsInRun < MAX_AUTO_COMPACTIONS_PER_RUN
+      ) {
+        emergencyContextRetries += 1;
+        lastCompactedStep = step;
+        const recovered = await performAutoCompaction(true).catch(() => false);
+        if (!active()) {
+          if (signal?.aborted && isCurrent()) onNotice(t.stopped);
+          return null;
+        }
+        if (recovered) {
+          step -= 1;
+          continue;
+        }
+      }
+      throw err;
     } finally {
       receiving = false;
     }
@@ -1818,9 +2022,19 @@ export async function runHarness({
     if (!isCurrent()) return null;
     const parsed = assistantSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) throw new Error(t.invalidReply);
-    const { _metrics, ...reply } = parsed.data;
+    const { _metrics, _finish_reason: finishReason, ...reply } = parsed.data;
     if (_metrics) {
       onMetrics?.(_metrics, reply.content ?? "");
+      if (typeof _metrics.prompt_tokens === "number" && _metrics.prompt_tokens > 0) {
+        tokenCalibration = {
+          promptTokens: _metrics.prompt_tokens,
+          completionTokens:
+            typeof _metrics.completion_tokens === "number" && _metrics.completion_tokens > 0
+              ? _metrics.completion_tokens
+              : estimateTextTokens(reply.content ?? ""),
+          messageCountAtCalibration: requestMessageCount + 1,
+        };
+      }
     }
     if (!reply.tool_calls?.length) {
       if (thinking && onContext) {
@@ -1832,6 +2046,9 @@ export async function runHarness({
       }
       if (reply.reasoning_content?.trim()) {
         onFinalReasoning?.(reply.reasoning_content.trim());
+      }
+      if (finishReason === "length") {
+        onNotice(t.lengthTruncatedNotice);
       }
       return reply.content?.trim() || changeResult || t.emptyReply;
     }

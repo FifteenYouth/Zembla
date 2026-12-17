@@ -67,8 +67,11 @@ export async function reviewOperation(
     { role: "user", content: JSON.stringify(operation) },
   ];
   try {
+    const reviewPayload = JSON.stringify({ messages, tools: [] });
     const raw = await waitForModel(
-      agentComplete(JSON.stringify({ messages, tools: [] }), preferences, () => {}),
+      signal
+        ? agentComplete(reviewPayload, preferences, () => {}, undefined, signal)
+        : agentComplete(reviewPayload, preferences, () => {}),
       signal,
     );
     const reply = response.parse(JSON.parse(raw));

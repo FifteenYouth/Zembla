@@ -1,6 +1,6 @@
 import type { AgentSession, AgentToolEvent } from "../../ipc/client";
-import type { ChatMessage } from "./harness";
-import { IMAGE_BYTE_ESTIMATE } from "./attachments";
+import type { AgentPlan, ChatMessage } from "./harness";
+import { IMAGE_BYTE_ESTIMATE, modelContentText, type ModelContentPart } from "./attachments";
 
 export interface StepMetrics {
   prompt_tokens?: number | null | undefined;
@@ -154,47 +154,95 @@ export interface ActiveMessagesSlice {
 export function sliceAfterLatestCompaction(
   messages: AgentSession["messages"],
 ): ActiveMessagesSlice {
-  let latestIndex = -1;
+  let compactionSummary: string | null = null;
   let compactionCount = 0;
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i]?.compaction) {
-      latestIndex = i;
+  let activeMessages: AgentSession["messages"] = [];
+  for (const entry of messages) {
+    if (entry.compaction) {
       compactionCount += 1;
+      compactionSummary = entry.compaction.summary;
+      const kept = Math.max(0, Math.floor(entry.compaction.kept_recent_count ?? 0));
+      if (kept === 0) {
+        activeMessages = [];
+      } else {
+        const keptChat: AgentSession["messages"] = [];
+        for (let i = activeMessages.length - 1; i >= 0 && keptChat.length < kept; i--) {
+          const item = activeMessages[i];
+          if (item && item.role !== "notice") {
+            keptChat.push(item);
+          }
+        }
+        activeMessages = keptChat.reverse();
+      }
+    } else {
+      activeMessages.push(entry);
     }
   }
-  if (latestIndex === -1) {
-    return {
-      compactionSummary: null,
-      compactionCount: 0,
-      activeMessages: messages,
-    };
-  }
   return {
-    compactionSummary: messages[latestIndex]?.compaction?.summary ?? null,
+    compactionSummary,
     compactionCount,
-    activeMessages: messages.slice(latestIndex + 1),
+    activeMessages,
   };
+}
+
+function formatCompactToolNote(event: AgentToolEvent): string {
+  const parts = [event.tool];
+  if (event.target) parts.push(event.target);
+  if (event.summary) parts.push(event.summary);
+  if (event.status === "error") parts.push("失败");
+  return parts.join(" · ").slice(0, 120);
+}
+
+export function extractLatestPlan(messages: AgentSession["messages"]): AgentPlan | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const plan = messages[i]?.plan;
+    if (plan && plan.steps.length > 0) {
+      return {
+        ...(plan.title ? { title: plan.title } : {}),
+        steps: plan.steps.map((step) => ({ title: step.title, status: step.status })),
+      };
+    }
+  }
+  return null;
 }
 
 export function buildCompactedHistoryPayload(messages: AgentSession["messages"]): ChatMessage[] {
   const { compactionSummary, activeMessages } = sliceAfterLatestCompaction(messages);
-  const tail: ChatMessage[] = activeMessages.flatMap(
-    ({ role, content, model_context, attachments }) =>
-      role === "notice"
-        ? []
-        : [
-            {
-              role,
-              content,
-              model_context,
-              ...(attachments?.length ? { attachments } : {}),
-            },
-          ],
-  );
+  const tail: ChatMessage[] = [];
+  let pendingToolNotes: string[] = [];
+  for (const entry of activeMessages) {
+    if (entry.role === "notice") {
+      if (entry.tool_event && pendingToolNotes.length < 10) {
+        pendingToolNotes.push(formatCompactToolNote(entry.tool_event));
+      }
+      continue;
+    }
+    if (entry.role === "user") {
+      pendingToolNotes = [];
+      tail.push({
+        role: "user",
+        content: entry.content,
+        model_context: entry.model_context,
+        ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+      });
+      continue;
+    }
+    const toolSummary = pendingToolNotes.length
+      ? pendingToolNotes.join("；").slice(0, 600)
+      : undefined;
+    pendingToolNotes = [];
+    tail.push({
+      role: "assistant",
+      content: entry.content,
+      model_context: entry.model_context,
+      ...(toolSummary ? { tool_summary: toolSummary } : {}),
+    });
+  }
   if (compactionSummary) {
+    const summaryRole = tail[0]?.role === "assistant" ? "user" : "assistant";
     return [
       {
-        role: "assistant",
+        role: summaryRole,
         content: `[早期对话摘要]\n${compactionSummary}`,
       },
       ...tail,
@@ -233,8 +281,9 @@ export function computeContextBreakdown({
       : 82;
 
   const systemTokens = Math.round(systemPromptChars / 3.4) + Math.round(toolSchemaBytes / 3.6);
-  const { compactionSummary, activeMessages } = sliceAfterLatestCompaction(messages);
-  const allActive = [...activeMessages, ...(pendingProgress ?? [])];
+  const combined = pendingProgress?.length ? [...messages, ...pendingProgress] : messages;
+  const { compactionSummary, activeMessages } = sliceAfterLatestCompaction(combined);
+  const allActive = activeMessages;
 
   let messageTokens = compactionSummary ? estimateTextTokens(compactionSummary) : 0;
   let toolTokens = 0;
@@ -324,4 +373,141 @@ function estimateToolEventTokens(event: AgentToolEvent): number {
     event.shell?.stderr ?? "",
   ];
   return estimateTextTokens(parts.join(" "));
+}
+
+export interface RuntimeModelMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content?: string | ModelContentPart[] | null | undefined;
+  tool_calls?:
+    | {
+        id: string;
+        type: "function";
+        function: { name: string; arguments: string };
+      }[]
+    | undefined;
+  reasoning_content?: string | null | undefined;
+  tool_call_id?: string | undefined;
+}
+
+export interface RuntimeTokenCalibration {
+  promptTokens: number;
+  completionTokens: number;
+  messageCountAtCalibration: number;
+}
+
+export function estimateRuntimeMessageTokens(message: RuntimeModelMessage): {
+  messageTokens: number;
+  toolTokens: number;
+} {
+  if (message.role === "tool") {
+    const text = typeof message.content === "string" ? message.content : "";
+    return { messageTokens: 0, toolTokens: estimateTextTokens(text) + 4 };
+  }
+  if (message.role === "user") {
+    if (Array.isArray(message.content)) {
+      let tokens = estimateTextTokens(modelContentText(message.content)) + 4;
+      for (const part of message.content) {
+        if (part.type === "image_url") tokens += IMAGE_BYTE_ESTIMATE;
+      }
+      return { messageTokens: tokens, toolTokens: 0 };
+    }
+    return { messageTokens: estimateTextTokens(message.content ?? "") + 4, toolTokens: 0 };
+  }
+  if (message.role === "assistant") {
+    const text = typeof message.content === "string" ? message.content : "";
+    const messageTokens = text ? estimateTextTokens(text) + 4 : 4;
+    const toolTokens = message.tool_calls?.length
+      ? estimateTextTokens(JSON.stringify(message.tool_calls))
+      : 0;
+    return { messageTokens, toolTokens };
+  }
+  const sysText = typeof message.content === "string" ? message.content : "";
+  return { messageTokens: estimateTextTokens(sysText) + 4, toolTokens: 0 };
+}
+
+export function computeRuntimeContextBreakdown({
+  model,
+  contextWindowTokens,
+  autoCompactThreshold,
+  messages,
+  toolSchemaBytes = 10_500,
+  calibration,
+}: {
+  model: string;
+  contextWindowTokens?: number | null | undefined;
+  autoCompactThreshold?: number | null | undefined;
+  messages: RuntimeModelMessage[];
+  toolSchemaBytes?: number | undefined;
+  calibration?: RuntimeTokenCalibration | null | undefined;
+}): ContextBreakdown {
+  const limitTokens = inferContextWindow(model, contextWindowTokens);
+  const thresholdPercent =
+    typeof autoCompactThreshold === "number" &&
+    autoCompactThreshold >= 50 &&
+    autoCompactThreshold <= 95
+      ? autoCompactThreshold
+      : 82;
+
+  let systemTokens = Math.round(toolSchemaBytes / 3.6);
+  let messageTokens = 0;
+  let toolTokens = 0;
+
+  for (const msg of messages) {
+    if (msg.role === "system") {
+      const sysText = typeof msg.content === "string" ? msg.content : "";
+      systemTokens += estimateTextTokens(sysText) + 4;
+      continue;
+    }
+    const est = estimateRuntimeMessageTokens(msg);
+    messageTokens += est.messageTokens;
+    toolTokens += est.toolTokens;
+  }
+
+  const estimatedTotal = systemTokens + messageTokens + toolTokens;
+  let calibratedTotal: number | null = null;
+  if (
+    calibration &&
+    calibration.promptTokens > 0 &&
+    calibration.messageCountAtCalibration <= messages.length
+  ) {
+    let deltaTokens = 0;
+    for (let i = calibration.messageCountAtCalibration; i < messages.length; i++) {
+      const est = estimateRuntimeMessageTokens(messages[i]!);
+      deltaTokens += est.messageTokens + est.toolTokens;
+    }
+    calibratedTotal = calibration.promptTokens + calibration.completionTokens + deltaTokens;
+  }
+
+  const usedTokens =
+    calibratedTotal !== null && calibratedTotal > estimatedTotal * 0.75
+      ? Math.round(calibratedTotal)
+      : estimatedTotal;
+
+  let scaledMessages = messageTokens;
+  let scaledTools = toolTokens;
+  if (usedTokens > estimatedTotal && estimatedTotal > 0) {
+    const extra = usedTokens - estimatedTotal;
+    const totalDynamic = messageTokens + toolTokens;
+    if (totalDynamic > 0) {
+      const msgShare = Math.round((extra * messageTokens) / totalDynamic);
+      scaledMessages += msgShare;
+      scaledTools += extra - msgShare;
+    } else {
+      scaledMessages += extra;
+    }
+  }
+
+  const rawPct = limitTokens > 0 ? Math.min(100, Math.round((usedTokens / limitTokens) * 100)) : 0;
+  const percentage = usedTokens > 0 && rawPct === 0 ? 1 : rawPct;
+
+  return {
+    usedTokens,
+    limitTokens,
+    percentage,
+    remainingPercentage: Math.max(0, 100 - percentage),
+    thresholdPercent,
+    systemTokens,
+    messageTokens: scaledMessages,
+    toolTokens: scaledTools,
+  };
 }

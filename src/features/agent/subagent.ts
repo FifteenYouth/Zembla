@@ -397,8 +397,11 @@ export async function runResearchSubagent({
       throw new Error(zhCN.agent.stopped);
     }
     stepsUsed = step + 1;
+    const stepPayload = JSON.stringify({ messages, tools });
     const raw = await waitForModel(
-      agentComplete(JSON.stringify({ messages, tools }), preferences, () => {}),
+      signal
+        ? agentComplete(stepPayload, preferences, () => {}, undefined, signal)
+        : agentComplete(stepPayload, preferences, () => {}),
       signal,
     );
     if (signal?.aborted) {
@@ -618,8 +621,11 @@ export async function runGuideSubagent({
       throw new Error(zhCN.agent.stopped);
     }
     stepsUsed = step + 1;
+    const stepPayload = JSON.stringify({ messages, tools });
     const raw = await waitForModel(
-      agentComplete(JSON.stringify({ messages, tools }), preferences, () => {}),
+      signal
+        ? agentComplete(stepPayload, preferences, () => {}, undefined, signal)
+        : agentComplete(stepPayload, preferences, () => {}),
       signal,
     );
     if (signal?.aborted || !isCurrent()) {

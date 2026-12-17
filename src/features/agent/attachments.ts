@@ -11,6 +11,8 @@ export const PER_ATTACHMENT_EXCERPT_CHARS = 4000;
 export const TOTAL_EXCERPT_CHARS = 12000;
 const EXCERPT_LINES = 120;
 export const IMAGE_BYTE_ESTIMATE = 256;
+export const MAX_REPLAY_IMAGE_TURNS = 2;
+export const MAX_REPLAY_IMAGE_BYTES = 8 * 1024 * 1024;
 const TRUNCATED_NOTE = "\n…（摘录已截断，完整内容请用 extract_material 按行继续读取）";
 const NO_EXCERPT_NOTE = "（未能自动提取摘录，请调用 extract_material 读取该路径。）";
 
@@ -18,6 +20,7 @@ export interface ChatImage {
   name: string;
   dataUrl?: string;
   missing?: boolean;
+  omitted?: boolean;
 }
 
 export interface ChatMessage {
@@ -26,6 +29,7 @@ export interface ChatMessage {
   model_context?: AgentMessage["model_context"];
   attachments?: MessageAttachment[];
   images?: ChatImage[];
+  tool_summary?: string;
 }
 
 export type ModelContentPart =
@@ -107,6 +111,8 @@ export function buildUserModelContent(
   const usable: ChatImage[] = [];
   for (const image of images ?? []) {
     if (image.dataUrl) usable.push(image);
+    else if (image.omitted)
+      blocks.push(`[图片附件：${image.name}（早期轮次已省略原图以控制上下文体积，如需重新查看请提示作者重发）]`);
     else blocks.push(`[图片附件：${image.name} 暂时无法读取，已略过。]`);
   }
   const text = blocks.join("\n\n");
@@ -123,7 +129,10 @@ export function buildUserModelContent(
 export async function resolveChatImages(
   workId: string,
   messages: ChatMessage[],
+  options?: { maxImageTurns?: number; maxTotalBytes?: number },
 ): Promise<ChatMessage[]> {
+  const maxImageTurns = options?.maxImageTurns ?? MAX_REPLAY_IMAGE_TURNS;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_REPLAY_IMAGE_BYTES;
   const cache = new Map<string, Promise<ChatImage>>();
   const load = (attachment: MessageAttachment): Promise<ChatImage> => {
     const cached = cache.get(attachment.path);
@@ -135,16 +144,44 @@ export async function resolveChatImages(
     cache.set(attachment.path, task);
     return task;
   };
-  return Promise.all(
-    messages.map(async (message) => {
-      const imageAttachments =
-        message.role === "user"
-          ? (message.attachments ?? []).filter((item) => item.kind === "image")
-          : [];
-      if (!imageAttachments.length) return message;
-      return { ...message, images: await Promise.all(imageAttachments.map(load)) };
-    }),
-  );
+  const result = [...messages];
+  let imageTurnsIncluded = 0;
+  let totalImageBytes = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    const imageAttachments =
+      message.role === "user"
+        ? (message.attachments ?? []).filter((item) => item.kind === "image")
+        : [];
+    if (!imageAttachments.length) continue;
+    if (imageTurnsIncluded >= maxImageTurns) {
+      result[i] = {
+        ...message,
+        images: imageAttachments.map((item): ChatImage => ({ name: item.name, omitted: true })),
+      };
+      continue;
+    }
+    const isLatestImageTurn = imageTurnsIncluded === 0;
+    imageTurnsIncluded += 1;
+    const loaded = await Promise.all(imageAttachments.map(load));
+    const budgeted: ChatImage[] = [];
+    for (let j = 0; j < loaded.length; j++) {
+      const item = loaded[j]!;
+      if (!item.dataUrl) {
+        budgeted.push(item);
+        continue;
+      }
+      const bytes = item.dataUrl.length;
+      if (totalImageBytes + bytes > maxTotalBytes && !(isLatestImageTurn && j === 0)) {
+        budgeted.push({ name: item.name, omitted: true });
+        continue;
+      }
+      totalImageBytes += bytes;
+      budgeted.push(item);
+    }
+    result[i] = { ...message, images: budgeted };
+  }
+  return result;
 }
 
 export function modelContentText(content: string | ModelContentPart[]): string {

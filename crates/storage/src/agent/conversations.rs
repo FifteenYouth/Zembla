@@ -114,7 +114,24 @@ pub struct CompactionRecord {
     pub before_tokens: u32,
     pub after_tokens: u32,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_recent_count: Option<u32>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStepRecord {
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub steps: Vec<PlanStepRecord>,
+}
+
+const MAX_APPEND_BATCH: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageAttachment {
@@ -140,6 +157,8 @@ pub struct Message {
     pub tool_event: Option<ToolEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<MessageAttachment>,
 }
@@ -250,7 +269,7 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
         let mut conversation = read(&tx, area, id)?;
         match update {
             Update::Append { messages } => {
-                if messages.is_empty() || messages.len() > 48 {
+                if messages.is_empty() || messages.len() > MAX_APPEND_BATCH {
                     return Err(Error::InvalidPath("会话消息数量无效。".into()));
                 }
                 for message in &messages {
@@ -281,6 +300,13 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                             || serde_json::to_vec(compaction)?.len() > 128 * 1024
                         {
                             return Err(Error::InvalidPath("会话压缩摘要过长或无效。".into()));
+                        }
+                    }
+                    if let Some(plan) = &message.plan {
+                        if !matches!(message.role, Role::Notice)
+                            || serde_json::to_vec(plan)?.len() > 32 * 1024
+                        {
+                            return Err(Error::InvalidPath("会话执行计划过长或无效。".into()));
                         }
                     }
                     if !message.attachments.is_empty()
@@ -353,6 +379,7 @@ mod tests {
                     model_context: None,
                     tool_event: None,
                     compaction: None,
+                    plan: None,
                     attachments: Vec::new(),
                 }],
             },
@@ -458,6 +485,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     },
                     Message {
@@ -483,6 +511,7 @@ mod tests {
                             }),
                         }),
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     },
                 ],
@@ -521,6 +550,7 @@ mod tests {
                             shell: None,
                         }),
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     }],
                 },
@@ -556,6 +586,7 @@ mod tests {
                     reasoning: None,
                     model_context: None,
                     tool_event: None,
+                    plan: None,
                     attachments: Vec::new(),
                     compaction: Some(CompactionRecord {
                         summary: "核心设定与已修改章节清单。".into(),
@@ -563,6 +594,7 @@ mod tests {
                         before_tokens: 12400,
                         after_tokens: 1800,
                         created_at: "2026-12-14T10:00:00Z".into(),
+                        kept_recent_count: Some(2),
                     }),
                 }],
             },
@@ -576,6 +608,7 @@ mod tests {
         assert_eq!(rec.before_tokens, 12400);
         assert_eq!(rec.after_tokens, 1800);
         assert_eq!(rec.summary, "核心设定与已修改章节清单。");
+        assert_eq!(rec.kept_recent_count, Some(2));
 
         assert!(
             update(
@@ -589,6 +622,7 @@ mod tests {
                         reasoning: None,
                         model_context: None,
                         tool_event: None,
+                        plan: None,
                         attachments: Vec::new(),
                         compaction: Some(rec.clone()),
                     }],
@@ -627,6 +661,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     },
                     Message {
@@ -636,6 +671,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     },
                 ],
@@ -666,6 +702,7 @@ mod tests {
                         model_context: None,
                         tool_event: None,
                         compaction: None,
+                        plan: None,
                         attachments: Vec::new(),
                     }],
                 },
@@ -692,6 +729,7 @@ mod tests {
             model_context: None,
             tool_event: None,
             compaction: None,
+            plan: None,
             attachments: vec![
                 MessageAttachment {
                     path: "资料/附件/参考资料.pdf".into(),
@@ -748,6 +786,7 @@ mod tests {
             model_context: None,
             tool_event: None,
             compaction: None,
+            plan: None,
             attachments: vec![MessageAttachment {
                 path: "资料/附件/长文.pdf".into(),
                 name: "长文.pdf".into(),
@@ -770,6 +809,135 @@ mod tests {
         assert_eq!(
             saved.messages[0].attachments[0].excerpt.as_deref(),
             Some(long_excerpt.as_str())
+        );
+    }
+
+    #[test]
+    fn appends_more_than_48_messages_in_long_turn_and_rejects_oversized_batch() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+
+        let make_notice = |idx: usize| Message {
+            role: Role::Notice,
+            content: format!("步骤 {idx}"),
+            reasoning: None,
+            model_context: None,
+            tool_event: None,
+            compaction: None,
+            plan: None,
+            attachments: Vec::new(),
+        };
+
+        let saved = update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: (0..80).map(make_notice).collect(),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.messages.len(), 80);
+
+        // 超过单批硬上限仍被拒绝
+        assert!(
+            update(
+                &db,
+                Area::Manuscript,
+                &id,
+                Update::Append {
+                    messages: (0..=MAX_APPEND_BATCH).map(make_notice).collect(),
+                },
+            )
+            .is_err()
+        );
+
+        // 旧版不含 kept_recent_count 的压缩记录仍向后兼容
+        let legacy_compaction: CompactionRecord = serde_json::from_str(
+            r#"{"summary":"旧摘要","compacted_count":4,"before_tokens":500,"after_tokens":50,"created_at":"2026-12-14T00:00:00Z"}"#, 
+        )
+        .unwrap();
+        assert_eq!(legacy_compaction.kept_recent_count, None);
+    }
+
+    #[test]
+    fn persists_plan_on_notice_and_rejects_non_notice_plan() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+        let plan = PlanRecord {
+            title: Some("第二章润色计划".into()),
+            steps: vec![
+                PlanStepRecord {
+                    title: "核对人物口吻".into(),
+                    status: "done".into(),
+                },
+                PlanStepRecord {
+                    title: "润色雨夜对白".into(),
+                    status: "in_progress".into(),
+                },
+            ],
+        };
+        let saved = update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![Message {
+                    role: Role::Notice,
+                    content: "已更新计划：第二章润色计划".into(),
+                    reasoning: None,
+                    model_context: None,
+                    tool_event: None,
+                    compaction: None,
+                    plan: Some(plan.clone()),
+                    attachments: Vec::new(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.messages[0].plan.as_ref(), Some(&plan));
+
+        assert!(
+            update(
+                &db,
+                Area::Manuscript,
+                &id,
+                Update::Append {
+                    messages: vec![Message {
+                        role: Role::Assistant,
+                        content: "非法挂计划".into(),
+                        reasoning: None,
+                        model_context: None,
+                        tool_event: None,
+                        compaction: None,
+                        plan: Some(plan),
+                        attachments: Vec::new(),
+                    }],
+                },
+            )
+            .is_err()
         );
     }
 }

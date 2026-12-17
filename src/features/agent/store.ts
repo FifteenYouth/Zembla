@@ -22,6 +22,7 @@ import { compactConversation } from "./compaction";
 import {
   buildCompactedHistoryPayload,
   emptyTelemetry,
+  extractLatestPlan,
   recordStepMetrics,
   type SessionTelemetry,
 } from "./context";
@@ -42,6 +43,7 @@ import {
 } from "./harness";
 
 const t = zhCN.agent;
+const APPEND_BATCH_SIZE = 48;
 export const agentSettingsChanged = "zembla-agent-settings-changed";
 export const providerModels = {
   deep_seek: ["deepseek-flash", "deepseek-v4-pro"],
@@ -146,7 +148,12 @@ function createAgentSessionStore(
   };
   return createStore<AgentState>((set, get) => {
     const setSession = (session: AgentSession, moveToFront = false) => {
-      set({ session, summary: session.summary });
+      const persistedPlan = extractLatestPlan(session.messages);
+      set({
+        session,
+        summary: session.summary,
+        ...(persistedPlan ? { plan: persistedPlan } : {}),
+      });
       if (moveToFront) onActivity();
     };
     async function perform(task: (isCurrent: () => boolean) => Promise<void>, fallback: string) {
@@ -172,8 +179,18 @@ function createAgentSessionStore(
         }
       }
     }
-    const append = (id: string, messages: AgentMessage[]) =>
-      agentUpdateSession(workId, area, id, { action: "append", messages });
+    const append = async (id: string, messages: AgentMessage[]): Promise<AgentSession> => {
+      if (messages.length <= APPEND_BATCH_SIZE) {
+        return agentUpdateSession(workId, area, id, { action: "append", messages });
+      }
+      let latest: AgentSession | undefined;
+      for (let offset = 0; offset < messages.length; offset += APPEND_BATCH_SIZE) {
+        const batch = messages.slice(offset, offset + APPEND_BATCH_SIZE);
+        latest = await agentUpdateSession(workId, area, id, { action: "append", messages: batch });
+      }
+      if (!latest) throw new Error(t.historyFailed);
+      return latest;
+    };
 
     return {
       ...initial,
@@ -233,6 +250,13 @@ function createAgentSessionStore(
             const updated = await append(id, [notice]);
             if (isCurrent()) {
               setSession(updated, true);
+              set({
+                telemetry: {
+                  ...get().telemetry,
+                  lastPromptTokens: null,
+                  lastCompletionTokens: null,
+                },
+              });
               compacted = true;
             }
           } catch (err) {
@@ -340,6 +364,7 @@ function createAgentSessionStore(
             if (!isCurrent() || controller.signal.aborted) return;
             let modelContext: unknown[] | undefined;
             let finalReasoning: string | undefined;
+            let latestPlanToPersist: AgentPlan | undefined;
             const reply = await runHarness({
               workId,
               area,
@@ -349,13 +374,17 @@ function createAgentSessionStore(
               activePath,
               editorContext,
               skillTree,
+              currentPlan: get().plan,
               allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,
               signal: controller.signal,
               onApply: (proposal, approval) => apply(proposal, approval, controller.signal),
-              onPlan: (plan) => set({ plan }),
+              onPlan: (plan) => {
+                latestPlanToPersist = plan;
+                set({ plan });
+              },
               ...(onNavigate ? { onNavigate } : {}),
               onMetrics: (metrics, visibleText) => {
                 set({ telemetry: recordStepMetrics(get().telemetry, metrics, visibleText) });
@@ -363,6 +392,11 @@ function createAgentSessionStore(
               onCompacted: (notice) => {
                 set({
                   progress: [...get().progress, notice],
+                  telemetry: {
+                    ...get().telemetry,
+                    lastPromptTokens: null,
+                    lastCompletionTokens: null,
+                  },
                   streaming: "",
                   streamingReasoning: "",
                 });
@@ -430,14 +464,24 @@ function createAgentSessionStore(
               onTool: (activeTool, reviewing = false, activeToolTarget = null) =>
                 set({ activeTool, reviewing, activeToolTarget }),
               onNotice: (content, toolEvent) =>
-                set({
-                  progress: [
-                    ...get().progress,
-                    { role: "notice", content, ...(toolEvent ? { tool_event: toolEvent } : {}) },
-                  ],
-                  streaming: "",
-                  streamingReasoning: "",
-                }),
+                (() => {
+                  const plan =
+                    toolEvent?.tool === "update_plan" ? latestPlanToPersist : undefined;
+                  if (plan) latestPlanToPersist = undefined;
+                  set({
+                    progress: [
+                      ...get().progress,
+                      {
+                        role: "notice",
+                        content,
+                        ...(toolEvent ? { tool_event: toolEvent } : {}),
+                        ...(plan ? { plan } : {}),
+                      },
+                    ],
+                    streaming: "",
+                    streamingReasoning: "",
+                  });
+                })(),
             });
             if (reply !== null && isCurrent() && !controller.signal.aborted) {
               set({

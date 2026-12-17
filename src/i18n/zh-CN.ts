@@ -539,6 +539,7 @@ export const zhCN = {
     send: "发送",
     stop: "停止生成",
     stopped: "已停止本轮执行。",
+    lengthTruncatedNotice: "回复已达单次输出上限，已保留已生成内容。发送「继续」即可接着往下写。",
     working: "正在生成回复…",
     thinking: "思考",
     thinkingActive: "思考中…",
