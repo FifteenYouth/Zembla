@@ -332,7 +332,9 @@ function createAgentSessionStore(
             if (isCurrent()) {
               setSession(get().session ?? session);
               const lastPlan = session.latest_plan ?? extractLatestPlan(session.messages);
-              if (lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")) {
+              const lastUserIndex = session.messages.findLastIndex((message) => message.role === "user");
+              const unanswered = lastUserIndex >= 0 && !session.messages.slice(lastUserIndex + 1).some((message) => message.role === "assistant");
+              if (unanswered || lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")) {
                 set({ canContinue: true });
               }
             }
@@ -592,6 +594,7 @@ function createAgentSessionStore(
             let modelContext: unknown[] | undefined;
             let finalReasoning: string | undefined;
             let skipPlanNotice = false;
+            const completedAutoChanges = new Set<string>();
             const reply = await runHarness({
               workId,
               area,
@@ -709,6 +712,22 @@ function createAgentSessionStore(
               onProposalAbandoned: async (intentId) => {
                 await saveRecovery(id!, recoveryRecords.filter((record) => record.id !== intentId));
               },
+              onAutoApplyStart: async (intentId, proposal) => {
+                if (!isCurrent() || controller.signal.aborted) throw new Error(t.stopped);
+                if (!recoveryRecords.some((item) => item.id === intentId)) throw new Error("修改记录已失效。");
+                await saveRecovery(id!, recoveryRecords.map((item) => item.id === intentId
+                  ? { ...item, preview: proposal, state: "in_flight" as const } : item));
+              },
+              onAutoApplyComplete: (intentId) => {
+                completedAutoChanges.add(intentId);
+                return Promise.resolve();
+              },
+              onAutoApplyUncertain: (intentId, proposal) => {
+                if (!isCurrent()) return;
+                const blocked = { ...proposal, id: `recovery:${intentId}`, recovery_blocked: true };
+                recoveryIds.set(blocked.id, intentId);
+                set({ proposals: [...get().proposals, blocked] });
+              },
               onProposal: async (proposal, request, targetArea, intentId) => {
                 if (!isCurrent() || controller.signal.aborted) {
                   await agentDiscardChange(proposal.id).catch(() => undefined);
@@ -743,6 +762,10 @@ function createAgentSessionStore(
                 if (isCurrent()) {
                   setSession(updated, true);
                   set({ progress: [] });
+                  if (completedAutoChanges.size) {
+                    await saveRecovery(id!, recoveryRecords.filter((record) => !completedAutoChanges.has(record.id)));
+                    completedAutoChanges.clear();
+                  }
                 }
               },
               onContext: (context) => {
@@ -809,6 +832,16 @@ function createAgentSessionStore(
             } finally {
               if (activeController === controller) activeController = null;
               if (isCurrent()) {
+                const visible = new Set(recoveryIds.values());
+                const uncertain = recoveryRecords.filter((record) => record.state === "in_flight" && !visible.has(record.id));
+                if (uncertain.length) {
+                  const blocked = uncertain.map((record) => {
+                    const proposal = { ...record.preview, id: `recovery:${record.id}`, recovery_blocked: true };
+                    recoveryIds.set(proposal.id, record.id);
+                    return proposal;
+                  });
+                  set({ proposals: [...get().proposals, ...blocked] });
+                }
                 if (!messageSaved && !get().draft) set({ draft: startDraft || text });
                 set({ running: false, streaming: "", streamingReasoning: "" });
                 onSettled();

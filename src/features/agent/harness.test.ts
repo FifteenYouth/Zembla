@@ -2511,3 +2511,55 @@ it("已有的作品决定不会重复要求确认", async () => {
     expect.stringContaining("already_recorded"), preferences, expect.any(Function),
   );
 });
+
+it.each(["auto", "full"] as const)("%s 模式先保存写入状态，步骤记录后再完成", async (permission) => {
+  const events: string[] = [];
+  const options = scenario(permission);
+  if (permission === "auto") commands.agentComplete.mockResolvedValueOnce(read).mockResolvedValueOnce(approved).mockResolvedValueOnce(edit).mockResolvedValueOnce(approved).mockResolvedValueOnce(done);
+  else commands.agentComplete.mockResolvedValueOnce(read).mockResolvedValueOnce(edit).mockResolvedValueOnce(done);
+  commands.agentReadFile.mockResolvedValue({ text: "原文", hash, read_only: false });
+  commands.agentProposeChange.mockImplementation(() => { events.push("preview"); return Promise.resolve(proposal); });
+  commands.agentApplyChange.mockImplementation(() => { events.push("apply"); return Promise.resolve(); });
+  await runHarness({ ...options,
+    onProposalIntent: () => { events.push("intent"); return Promise.resolve("intent-id"); },
+    onAutoApplyStart: () => { events.push("in_flight"); return Promise.resolve(); },
+    onAutoApplyComplete: () => { events.push("applied"); return Promise.resolve(); },
+    onStepCheckpoint: () => { events.push("checkpoint"); return Promise.resolve(); },
+  });
+  expect(events.indexOf("intent")).toBeLessThan(events.indexOf("preview"));
+  expect(events.indexOf("preview")).toBeLessThan(events.indexOf("in_flight"));
+  expect(events.indexOf("in_flight")).toBeLessThan(events.indexOf("apply"));
+  expect(events.indexOf("apply")).toBeLessThan(events.indexOf("applied"));
+  expect(events.lastIndexOf("checkpoint")).toBeGreaterThan(events.indexOf("applied"));
+});
+
+it("无法保存自动写入状态时，不触发文件修改", async () => {
+  commands.agentComplete.mockResolvedValueOnce(tool("propose_create_file", JSON.stringify({ name: "新稿.md", content: "初稿" }))).mockResolvedValueOnce(done);
+  commands.agentProposeChange.mockResolvedValue({ id: "new", kind: "create", path: "正文/新稿.md", before: null, after: "初稿" });
+  const abandoned = vi.fn().mockResolvedValue(undefined);
+  commands.agentDiscardChange.mockResolvedValue(undefined);
+  await runHarness({ ...scenario("full"),
+    onProposalIntent: vi.fn().mockResolvedValue("intent"),
+    onAutoApplyStart: vi.fn().mockRejectedValue(new Error("记录失败")),
+    onAutoApplyComplete: vi.fn(), onProposalAbandoned: abandoned,
+  });
+  expect(commands.agentApplyChange).not.toHaveBeenCalled();
+  expect(abandoned).toHaveBeenCalledWith("intent");
+});
+
+it("自动写入过程出错时保留待核对状态，不重复执行", async () => {
+  commands.agentComplete.mockResolvedValueOnce(tool("propose_create_file", JSON.stringify({ name: "新稿.md", content: "初稿" }))).mockResolvedValueOnce(done);
+  const creation = { id: "new", kind: "create", path: "正文/新稿.md", before: null, after: "初稿" };
+  commands.agentProposeChange.mockResolvedValue(creation);
+  commands.agentApplyChange.mockRejectedValue(new Error("写入结果未知"));
+  const uncertain = vi.fn();
+  const abandoned = vi.fn();
+  commands.agentDiscardChange.mockResolvedValue(undefined);
+  await runHarness({ ...scenario("full"),
+    onProposalIntent: vi.fn().mockResolvedValue("intent"), onAutoApplyStart: vi.fn().mockResolvedValue(undefined),
+    onAutoApplyComplete: vi.fn(), onAutoApplyUncertain: uncertain, onProposalAbandoned: abandoned,
+  });
+  expect(commands.agentApplyChange).toHaveBeenCalledTimes(1);
+  expect(uncertain).toHaveBeenCalledWith("intent", creation);
+  expect(abandoned).not.toHaveBeenCalled();
+});

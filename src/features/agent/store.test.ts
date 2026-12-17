@@ -873,3 +873,70 @@ it("对话中确认的决定通过存储层保存并更新当前会话", async (
   });
   expect(conv.store.getState().session?.decisions?.[0]?.content).toBe("全书采用第三人称");
 });
+
+it.each(["auto", "full"] as const)("%s 模式修改成功后先保存步骤，再清除恢复记录", async (permission) => {
+  const request = { kind: "edit" as const, path: firstPath, base_hash: "h1", content: "提案" };
+  const proposal: AgentChange = { id: "auto", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    const id = await input.onProposalIntent!(request, "manuscript", firstPath);
+    await input.onAutoApplyStart!(id, proposal);
+    expect(sessions.values().next().value?.session.recovery?.[0]?.state).toBe("in_flight");
+    await input.onAutoApplyComplete!(id);
+    expect(sessions.values().next().value?.session.recovery).toHaveLength(1);
+    input.onNotice("已修改第一章");
+    await input.onStepCheckpoint!();
+    const session = sessions.values().next().value?.session;
+    expect(session?.messages.some((message) => message.content === "已修改第一章")).toBe(true);
+    expect(session?.recovery).toEqual([]);
+    return "完成";
+  });
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  await conv.store.getState().send("修改", firstPath, preferences, permission, apply);
+  expect(conv.store.getState().proposals).toEqual([]);
+});
+
+it("自动修改后、保存进度前中断时重新打开可见且禁止重复应用", async () => {
+  const request = { kind: "edit" as const, path: firstPath, base_hash: "h1", content: "提案" };
+  const proposal: AgentChange = { id: "auto", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    const id = await input.onProposalIntent!(request, "manuscript", firstPath);
+    await input.onAutoApplyStart!(id, proposal);
+    await input.onAutoApplyComplete!(id);
+    return null; // 模拟写入后、步骤落盘前中断
+  });
+  const first = createAgentWorkspace("work").area("manuscript").getState().active;
+  await first.store.getState().send("修改", firstPath, preferences, "full", apply);
+  expect(first.store.getState().proposals[0]?.recovery_blocked).toBe(true);
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reopened = area.getState().history[0];
+  if (!reopened) throw new Error("缺少历史会话");
+  await reopened.store.getState().load();
+  const blocked = reopened.store.getState().proposals[0];
+  expect(blocked?.recovery_blocked).toBe(true);
+  const accept = vi.fn();
+  await reopened.store.getState().decide(blocked?.id, accept);
+  expect(accept).not.toHaveBeenCalled();
+});
+
+it("没有计划的任务中断后，重开会话也能手动继续", async () => {
+  const session = saveSession("manuscript");
+  session.messages = [{ role: "user", content: "检查并修改两章" }, { role: "notice", content: "已检查第一章" }];
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reopened = area.getState().history[0];
+  if (!reopened) throw new Error("缺少历史会话");
+  await reopened.store.getState().load();
+  expect(reopened.store.getState().canContinue).toBe(true);
+});
+
+it("已有最终回复且没有未完成计划时，不误提示继续", async () => {
+  const session = saveSession("manuscript");
+  session.messages = [{ role: "user", content: "你好" }, { role: "assistant", content: "你好" }];
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reopened = area.getState().history[0];
+  if (!reopened) throw new Error("缺少历史会话");
+  await reopened.store.getState().load();
+  expect(reopened.store.getState().canContinue).toBe(false);
+});

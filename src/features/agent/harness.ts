@@ -986,6 +986,9 @@ export async function runHarness({
   onProposal,
   onProposalIntent,
   onProposalAbandoned,
+  onAutoApplyStart,
+  onAutoApplyComplete,
+  onAutoApplyUncertain,
   onStepCheckpoint,
   onText,
   onReasoning,
@@ -1024,6 +1027,9 @@ export async function runHarness({
   onProposal: (proposal: AgentChange, request: AgentChangeRequest, targetArea: WorkspaceArea, intentId?: string) => unknown;
   onProposalIntent?: (request: AgentChangeRequest, targetArea: WorkspaceArea, target: string) => Promise<string>;
   onProposalAbandoned?: (intentId: string) => Promise<void>;
+  onAutoApplyStart?: (intentId: string, proposal: AgentChange) => Promise<void>;
+  onAutoApplyComplete?: (intentId: string) => Promise<void>;
+  onAutoApplyUncertain?: (intentId: string, proposal: AgentChange) => void;
   onStepCheckpoint?: () => Promise<void>;
   onText: (text: string) => void;
   onReasoning?: (text: string) => void;
@@ -1301,7 +1307,8 @@ export async function runHarness({
     const before = beforePath ? docsMap.get(beforePath)?.text : undefined;
     await authorize(tool, target, request, before, targetArea);
     if (!active()) return;
-    const intentId = permission === "strict" && onProposalIntent
+    const recoverAuto = permission !== "strict" && onAutoApplyStart && onAutoApplyComplete;
+    const intentId = onProposalIntent && (permission === "strict" || recoverAuto)
       ? await onProposalIntent(request, targetArea, target)
       : undefined;
     let proposal: AgentChange;
@@ -1331,6 +1338,7 @@ export async function runHarness({
         status: "pending_user_approval",
       };
     }
+    let applyStarted = false;
     try {
       // 模型和用户的批准都只对本次请求的目标和内容有效，Rust 仍会在应用时再次校验基准哈希。
       if (permission === "auto") {
@@ -1375,12 +1383,18 @@ export async function runHarness({
           throw new Error(t.reviewMismatch);
         }
       }
+      if (intentId && onAutoApplyStart) {
+        await onAutoApplyStart(intentId, proposal);
+        applyStarted = true;
+        if (!active()) return;
+      }
       await onApply(
         proposal,
         proposal.kind === "trash"
           ? { kind: "trash", confirmed_path: proposal.path }
           : { kind: "write" },
       );
+      if (intentId && onAutoApplyComplete) await onAutoApplyComplete(intentId);
       if (proposal.kind === "edit" && proposal.after !== null) {
         const currentDoc = docsMap.get(proposal.path);
         if (currentDoc) {
@@ -1394,6 +1408,10 @@ export async function runHarness({
       }
     } catch (err) {
       await agentDiscardChange(proposal.id).catch(() => undefined);
+      if (intentId) {
+        if (applyStarted) onAutoApplyUncertain?.(intentId, proposal);
+        else await onProposalAbandoned?.(intentId).catch(() => undefined);
+      }
       throw new OperationStopped(err instanceof Error ? err.message : t.applyFailed);
     }
     changeResult = t.applied[proposal.kind];
