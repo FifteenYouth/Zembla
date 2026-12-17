@@ -9,7 +9,7 @@
 
 | 范围 | 已实现基线 | 核心代码入口 |
 |---|---|---|
-| **作品与存储底座** | 新建六大空目录、打开与无损导入旧目录、排他 `.zembla/lock`、`atomic_write` + Windows `MoveFileExW` 重试、SQLite WAL（schema v5，12 张表定义，11 张活跃使用含 `conversation_messages` 与 `conversation_recovery`）、`op_log` 崩溃恢复、`watcher`（300ms 去抖 + 2s 自身写入过滤）与整部作品安全回收 | [work_access.rs](crates/storage/src/work_access.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[index.rs](crates/storage/src/index.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
+| **作品与存储底座** | 新建六大空目录、打开与无损导入旧目录、排他 `.zembla/lock`、`atomic_write` + Windows `MoveFileExW` 重试、SQLite WAL（schema v6，13 张表定义，12 张活跃使用含 `conversation_messages`、`conversation_recovery` 与 `work_decisions`）、`op_log` 崩溃恢复、`watcher`（300ms 去抖 + 2s 自身写入过滤）与整部作品安全回收 | [work_access.rs](crates/storage/src/work_access.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[index.rs](crates/storage/src/index.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
 | **双模无损编辑器** | Milkdown 富文本 + CodeMirror 6 源码切换、默认 1.5s 自动保存、300ms 字数统计（中英/标点/emoji/三万字 `<10ms`）、中文 IME 保护、`PropertiesBar` 属性编辑、`AnnotationsPanel` 审稿批注栏与行号定位、`[[双链]]` 高亮、查找替换、外部修改三选一冲突处理与 5s 关窗拦截保存 | [EditorPane.tsx](src/features/editor/EditorPane.tsx)、[AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)、[store.ts](src/features/editor/store.ts)、[file_io.rs](crates/storage/src/file_io.rs)、[lib.rs](src-tauri/src/lib.rs) |
 | **工作区与 Before / Forge** | 欢迎页与顶部标题栏集成的 `Home` 入口（品牌区居中展示书名与当前文档，移除左侧导航栏底部重复作品名）、左侧活动栏（After/Vague/Before/Forge/Tutorial/Preference）；Before 统一由 **Lore** 助手服务，同级呈现「设定分类」卡片与「资料档案」档案袋（Markdown 全文 + PDF/EPUB/DOCX/TXT/HTML/RTF 预览弹窗及一键提炼，兼容历史 `harness_material` 会话）；**Forge** 落地 `zembla.forge/v1` 可扩展工作台规范，支持单文件（`工作台/*.forge.json` / 兼容 `.board.json`）与分离目录包（`工作台/<视图>/forge.json` + `data.json` + `view.html`）以及三层渲染架构（内建 `builtin:graph`/`timeline`/`matrix` + 严格 `sandbox="allow-scripts"` 隔离沙箱 HTML 桥接 `window.ZemblaForge` + `plugin:<id>/<view>` 扩展槽位与降级），**Atlas** 可跨区读取并在 `工作台/` 内受控创建/编辑视图（含写前快照与回收站回收）；**Preference** 落地「全书总纲」元数据与总纲编辑（同步 `zembla.json` 书名）+ 助手与指南总览；**Tutorial** 重塑为「写作指南合集」首屏 + 四卷常驻分区指南（`After · 正文指南` / `Vague · 大纲指南` / `Before · 设定与资料指南` / `Forge · 工作台指南`，兼容旧 `指南/资料/`）+ 卷下「专项技能 / `/指令`」树，全面面向写作者去除工程术语 | [App.tsx](src/app/App.tsx)、[TitleBar.tsx](src/app/TitleBar.tsx)、[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx)、[ForgeWorkspaceView.tsx](src/features/forge/ForgeWorkspaceView.tsx)、[protocol.ts](src/features/forge/protocol.ts)、[forge.rs](crates/core/src/forge.rs)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills.rs](crates/storage/src/skills.rs) |
 | **设置、个性化与全局配色** | 多栏设置页管理多服务商（DeepSeek / OpenAI / 自定义兼容端点 + 上下文窗口/自动压缩阈值配置）、独立「联网考据」搜索设置（DuckDuckGo/Tavily/Brave/Custom）、**「助手个性」设置页**（支持 **个性与记忆**：消极/主动/自由三档动态记忆模式 + 跨作品全局 `user.md` 与 6 位助手各自的[角色档案](CONTEXT.md)编辑，落盘应用配置目录 `agents/`；支持 **助手名称**：英文文学默认命名 `Folio`/`Quill`/`Arc`/`Lore`/`Atlas`/`Rubric` 及全局/单作品两级自定义覆盖）、Windows 凭据管理器存储密钥与三浅三深 6 套配色 | [settings-dialog.tsx](src/features/settings/settings-dialog.tsx)、[agent-settings.tsx](src/features/settings/agent-settings.tsx)、[agent-persona-settings.tsx](src/features/settings/agent-persona-settings.tsx)、[agent-names-settings.tsx](src/features/settings/agent-names-settings.tsx)、[model-settings.tsx](src/features/settings/model-settings.tsx)、[web-search-settings.tsx](src/features/settings/web-search-settings.tsx)、[theme.css](src/ui/theme.css)、[recent.rs](crates/storage/src/recent.rs)、[credentials.rs](crates/llm-proxy/src/credentials.rs) |
@@ -25,12 +25,17 @@
 - [会话管理](src/features/agent/store.ts) 在发送时保存编辑器上下文和权限。后台对话不会主动切换当前文稿。[App.tsx](src/app/App.tsx) 按顺序应用并发会话的文件变更，执行前检查取消信号、作品实例和编辑器状态，再由 Rust 校验提案与基准哈希。
 - [模型等待与取消](src/features/agent/model-request.ts) 与 `agent_cancel_complete` 协同工作：停止或中止信号触发时通过 `CancelToken`（`tokio::select!`）即时断开 Rust 侧底层 HTTP 连接与 SSE 读流。并发回归使用模拟模型响应，真实服务商与 Windows 原生窗口仍需联调。
 
+### 作品决定（实验分支）
+
+- 对话顶部的「作品决定」允许作者手动记录、修改和移除已确认事项；决定按作品保存，各区助手后续发送时获取。记录过多时受上下文预算限制，优先加载最近保存的决定；暂不自动从对话识别、保留修订历史或按语义检索。
+- 迁移 0006 将作品数据库升级到 v6，旧版应用无法打开升级后的数据库；测试前先备份作品。真实 Windows 桌面端和模型服务商仍待验证。
+
 ### 长程可靠性修复（实验分支）
 
 - 压缩输入按预算分段，失败或历史超限时提示；资料重复提取使用缓存。摘要仍可能丢失早期决定，不能代替独立决策账本；预算估算不是精确的模型 tokenizer。
 - 严格模式下，待确认文件修改在生成预览前记录、预览后持久化；重新打开时重新验证，不自动应用。若上次操作的结果不确定，禁止直接重复应用，须检查文件并舍弃后重新生成。
 - 每个工具步骤和更新计划时保存过程记录；最新计划单独存储，不受消息分页影响。只能从已保存的记录手动继续，不能恢复中断时尚未完成的模型回复或自动重放整个任务；自动和完全模式的执行不保证可恢复。
-- 迁移 0005 升级作品数据库至 v5；旧版程序不支持打开 v5 数据库。测试前请备份作品，并优先使用副本。Windows 桌面端和真实服务商场景仍待实测。
+- 迁移 0005 升级作品数据库至 v5（当前另有 0006 升级至 v6）；旧版程序不支持打开更高版本的数据库。测试前请备份作品，并优先使用副本。Windows 桌面端和真实服务商场景仍待实测。
 
 ### 多轮长对话全阶段加固（2026-12-17，Q1–Q10）
 
