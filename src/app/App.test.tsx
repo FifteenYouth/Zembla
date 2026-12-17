@@ -564,8 +564,10 @@ function mockAgentConversation() {
   };
   mocks.agentCreateSession.mockResolvedValue(session);
   mocks.agentUpdateSession.mockImplementation(
-    (_workId, _area, _id, update: { messages: client.AgentMessage[] }) => {
-      session = { ...session, messages: [...session.messages, ...update.messages] };
+    (_workId, _area, _id, update: { action: string; messages?: client.AgentMessage[]; records?: client.AgentRecoveryRecord[] }) => {
+      session = update.action === "recovery"
+        ? { ...session, recovery: update.records ?? [] }
+        : { ...session, messages: [...session.messages, ...(update.messages ?? [])] };
       return Promise.resolve(session);
     },
   );
