@@ -40,6 +40,7 @@ export const commands = {
 	agentCancelComplete: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_cancel_complete", { requestId }, options),
 	agentListSessions: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId, area }, options),
 	agentLoadSession: (workId: string, area: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, area, id }, options),
+	agentLoadSessionMessages: (workId: string, area: string, id: string, beforeSeq: number, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session_messages", { workId, area, id, beforeSeq, limit }, options),
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
 	agentUpdateSession: (workId: string, area: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_update_session", { workId, area, id, input }, options),
 	agentListFiles: (workId: string, area: string, directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_list_files", { workId, area, directory }, options),

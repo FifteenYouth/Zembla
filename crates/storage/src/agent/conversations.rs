@@ -69,6 +69,16 @@ pub enum Role {
     Notice,
 }
 
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Notice => "notice",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolEventStatus {
@@ -131,6 +141,8 @@ pub struct PlanRecord {
     pub steps: Vec<PlanStepRecord>,
 }
 
+pub const DEFAULT_MESSAGE_PAGE_LIMIT: u32 = 80;
+pub const MAX_MESSAGE_PAGE_LIMIT: u32 = 256;
 const MAX_APPEND_BATCH: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +187,17 @@ pub struct Conversation {
     pub summary: Summary,
     pub preferences: Preferences,
     pub messages: Vec<Message>,
+    pub total_messages: u32,
+    pub oldest_seq: u32,
+    pub has_more: bool,
+}
+
+#[derive(Serialize)]
+pub struct MessagePage {
+    pub messages: Vec<Message>,
+    pub total_messages: u32,
+    pub oldest_seq: u32,
+    pub has_more: bool,
 }
 
 #[derive(Deserialize)]
@@ -220,11 +243,15 @@ pub fn list(db: &WorkDb, area: Area) -> Result<Vec<Summary>> {
     })
 }
 
-pub fn load(db: &WorkDb, area: Area, id: &str) -> Result<Conversation> {
-    db.with_conn(|conn| read(conn, area, id))
+fn clamp_page_limit(limit: u32) -> u32 {
+    limit.clamp(1, MAX_MESSAGE_PAGE_LIMIT)
 }
 
-fn read(conn: &rusqlite::Connection, area: Area, id: &str) -> Result<Conversation> {
+fn query_conversation_row(
+    conn: &rusqlite::Connection,
+    area: Area,
+    id: &str,
+) -> Result<(Option<String>, String, String, String)> {
     let row: Option<(Option<String>, String, String, String)> = if area == Area::Entry {
         conn.query_row(
             "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL",
@@ -240,8 +267,256 @@ fn read(conn: &rusqlite::Connection, area: Area, id: &str) -> Result<Conversatio
         )
         .optional()?
     };
-    let (title, updated_at, preferences, messages) =
-        row.ok_or_else(|| Error::InvalidPath("当前区域没有这条助手会话。".into()))?;
+    row.ok_or_else(|| Error::InvalidPath("当前区域没有这条助手会话。".into()))
+}
+
+pub(crate) fn backfill_single_legacy_messages(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+    raw_messages: &str,
+    created_at: &str,
+) -> Result<()> {
+    let trimmed = raw_messages.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Ok(());
+    }
+    let items: Vec<serde_json::Value> = serde_json::from_str(trimmed)?;
+    if !items.is_empty() {
+        let base_seq: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq) + 1, 0) FROM conversation_messages WHERE conversation_id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "INSERT INTO conversation_messages (conversation_id, seq, role, has_compaction, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (offset, item) in items.into_iter().enumerate() {
+            let seq = base_seq + i64::try_from(offset).unwrap_or(i64::MAX);
+            let role = item
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("notice");
+            let has_compaction =
+                i32::from(item.get("compaction").is_some_and(|value| !value.is_null()));
+            let payload = serde_json::to_string(&item)?;
+            stmt.execute(params![
+                conversation_id,
+                seq,
+                role,
+                has_compaction,
+                payload,
+                created_at,
+            ])?;
+        }
+    }
+    conn.execute(
+        "UPDATE conversations SET messages = '[]' WHERE id = ?1",
+        [conversation_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn backfill_all_legacy_messages(conn: &rusqlite::Connection) -> Result<()> {
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, messages, updated_at FROM conversations WHERE TRIM(messages) != '' AND TRIM(messages) != '[]'",
+        )?;
+        let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        mapped.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (id, raw_messages, updated_at) in rows {
+        backfill_single_legacy_messages(conn, &id, &raw_messages, &updated_at)?;
+    }
+    Ok(())
+}
+
+fn legacy_compaction_anchor(messages: &[Message]) -> Option<usize> {
+    for (idx, msg) in messages.iter().enumerate().rev() {
+        let Some(ref comp) = msg.compaction else {
+            continue;
+        };
+        let kept = usize::try_from(comp.kept_recent_count.unwrap_or(0)).unwrap_or(0);
+        if kept == 0 {
+            return Some(idx);
+        }
+        let mut count = 0usize;
+        let mut anchor = idx;
+        for j in (0..idx).rev() {
+            if !matches!(messages[j].role, Role::Notice) {
+                anchor = j;
+                count += 1;
+                if count >= kept {
+                    break;
+                }
+            }
+        }
+        return Some(anchor);
+    }
+    None
+}
+
+pub fn load(db: &WorkDb, area: Area, id: &str) -> Result<Conversation> {
+    db.with_conn(|conn| read_window(conn, area, id, DEFAULT_MESSAGE_PAGE_LIMIT))
+}
+
+pub fn load_older(
+    db: &WorkDb,
+    area: Area,
+    id: &str,
+    before_seq: u32,
+    limit: u32,
+) -> Result<MessagePage> {
+    db.with_conn(|conn| {
+        let (_, _, _, legacy_raw) = query_conversation_row(conn, area, id)?;
+        let total_i64: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let clamped = clamp_page_limit(limit);
+        if total_i64 == 0 {
+            let trimmed = legacy_raw.trim();
+            if trimmed.is_empty() || trimmed == "[]" {
+                return Ok(MessagePage {
+                    messages: Vec::new(),
+                    total_messages: 0,
+                    oldest_seq: 0,
+                    has_more: false,
+                });
+            }
+            let legacy_all: Vec<Message> = serde_json::from_str(trimmed)?;
+            let total = u32::try_from(legacy_all.len()).unwrap_or(u32::MAX);
+            let end = usize::try_from(before_seq.min(total)).unwrap_or(legacy_all.len());
+            let take = usize::try_from(clamped).unwrap_or(legacy_all.len());
+            let start = end.saturating_sub(take);
+            let oldest_seq = u32::try_from(start).unwrap_or(0);
+            return Ok(MessagePage {
+                messages: legacy_all.into_iter().skip(start).take(end - start).collect(),
+                total_messages: total,
+                oldest_seq,
+                has_more: oldest_seq > 0,
+            });
+        }
+
+        let total = u32::try_from(total_i64).unwrap_or(u32::MAX);
+        let rows: Vec<(u32, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT seq, payload FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+            )?;
+            let mapped = stmt.query_map(
+                params![id, i64::from(before_seq), i64::from(clamped)],
+                |row| {
+                    let seq_i64: i64 = row.get(0)?;
+                    let payload: String = row.get(1)?;
+                    Ok((u32::try_from(seq_i64).unwrap_or(0), payload))
+                },
+            )?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut messages = Vec::with_capacity(rows.len());
+        let oldest_seq = rows.last().map(|(seq, _)| *seq).unwrap_or(before_seq);
+        let empty = rows.is_empty();
+        for (_, payload) in rows.into_iter().rev() {
+            messages.push(serde_json::from_str(&payload)?);
+        }
+        Ok(MessagePage {
+            messages,
+            total_messages: total,
+            oldest_seq,
+            has_more: !empty && oldest_seq > 0,
+        })
+    })
+}
+
+fn read_window(
+    conn: &rusqlite::Connection,
+    area: Area,
+    id: &str,
+    limit: u32,
+) -> Result<Conversation> {
+    let (title, updated_at, preferences, legacy_raw) = query_conversation_row(conn, area, id)?;
+    let clamped = clamp_page_limit(limit);
+    let total_i64: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+
+    if total_i64 == 0 {
+        let trimmed = legacy_raw.trim();
+        let all: Vec<Message> = if trimmed.is_empty() || trimmed == "[]" {
+            Vec::new()
+        } else {
+            serde_json::from_str(trimmed)?
+        };
+        let total = u32::try_from(all.len()).unwrap_or(u32::MAX);
+        let page_start = all
+            .len()
+            .saturating_sub(usize::try_from(clamped).unwrap_or(all.len()));
+        let start_idx = legacy_compaction_anchor(&all)
+            .map(|anchor| page_start.min(anchor))
+            .unwrap_or(page_start);
+        let oldest_seq = u32::try_from(start_idx).unwrap_or(0);
+        let messages = all.into_iter().skip(start_idx).collect();
+        return Ok(Conversation {
+            summary: Summary {
+                id: id.into(),
+                title,
+                updated_at,
+            },
+            preferences: serde_json::from_str(&preferences)?,
+            messages,
+            total_messages: total,
+            oldest_seq,
+            has_more: oldest_seq > 0,
+        });
+    }
+
+    let total = u32::try_from(total_i64).unwrap_or(u32::MAX);
+    let page_start = total.saturating_sub(clamped);
+    let latest_compaction: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT seq, payload FROM conversation_messages WHERE conversation_id = ?1 AND has_compaction = 1 ORDER BY seq DESC LIMIT 1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let start_seq = if let Some((comp_seq_i64, comp_payload)) = latest_compaction {
+        let comp_seq = u32::try_from(comp_seq_i64).unwrap_or(0);
+        let comp_msg: Message = serde_json::from_str(&comp_payload)?;
+        let kept = comp_msg
+            .compaction
+            .as_ref()
+            .and_then(|c| c.kept_recent_count)
+            .unwrap_or(0);
+        let anchor = if kept > 0 {
+            let min_seq_i64: i64 = conn.query_row(
+                "SELECT COALESCE(MIN(seq), ?2) FROM (SELECT seq FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2 AND role != 'notice' ORDER BY seq DESC LIMIT ?3)",
+                params![id, comp_seq_i64, i64::from(kept)],
+                |row| row.get(0),
+            )?;
+            comp_seq.min(u32::try_from(min_seq_i64).unwrap_or(comp_seq))
+        } else {
+            comp_seq
+        };
+        page_start.min(anchor)
+    } else {
+        page_start
+    };
+
+    let payloads: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT payload FROM conversation_messages WHERE conversation_id = ?1 AND seq >= ?2 ORDER BY seq ASC",
+        )?;
+        let mapped = stmt.query_map(params![id, i64::from(start_seq)], |row| row.get(0))?;
+        mapped.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut messages = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        messages.push(serde_json::from_str(&payload)?);
+    }
+
     Ok(Conversation {
         summary: Summary {
             id: id.into(),
@@ -249,7 +524,10 @@ fn read(conn: &rusqlite::Connection, area: Area, id: &str) -> Result<Conversatio
             updated_at,
         },
         preferences: serde_json::from_str(&preferences)?,
-        messages: serde_json::from_str(&messages)?,
+        messages,
+        total_messages: total,
+        oldest_seq: start_seq,
+        has_more: start_seq > 0,
     })
 }
 
@@ -259,19 +537,28 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
     let now = current_utc()?;
     db.with_conn(|conn| {
         conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, ?2, ?3, ?3, '[]', ?4)", params![id, area.mode(), now, serde_json::to_string(&preferences)?])?;
-        Ok(Conversation { summary: Summary { id, title: None, updated_at: now }, preferences, messages: Vec::new() })
+        Ok(Conversation {
+            summary: Summary { id, title: None, updated_at: now },
+            preferences,
+            messages: Vec::new(),
+            total_messages: 0,
+            oldest_seq: 0,
+            has_more: false,
+        })
     })
 }
 
 pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conversation> {
     db.with_conn(|conn| {
         let tx = conn.transaction()?;
-        let mut conversation = read(&tx, area, id)?;
+        let (mut title, updated_at, preferences_raw, legacy_raw) =
+            query_conversation_row(&tx, area, id)?;
         match update {
             Update::Append { messages } => {
                 if messages.is_empty() || messages.len() > MAX_APPEND_BATCH {
                     return Err(Error::InvalidPath("会话消息数量无效。".into()));
                 }
+                backfill_single_legacy_messages(&tx, id, &legacy_raw, &updated_at)?;
                 for message in &messages {
                     if message.content.trim().is_empty() || message.content.len() > 2 * 1024 * 1024 {
                         return Err(Error::InvalidPath("会话消息为空或过长。".into()));
@@ -326,22 +613,58 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                     {
                         return Err(Error::InvalidPath("会话附件信息无效或过多。".into()));
                     }
-                    if conversation.summary.title.is_none() && matches!(message.role, Role::User) {
-                        let title: String = message.content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
-                        conversation.summary.title = Some(title);
+                    if title.is_none() && matches!(message.role, Role::User) {
+                        let next_title: String = message
+                            .content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(40)
+                            .collect();
+                        title = Some(next_title);
                     }
                 }
-                conversation.messages.extend(messages);
-                conversation.summary.updated_at = current_utc()?;
-                tx.execute("UPDATE conversations SET title = ?2, updated_at = ?3, messages = ?4 WHERE id = ?1", params![id, conversation.summary.title, conversation.summary.updated_at, serde_json::to_string(&conversation.messages)?])?;
+                let base_seq: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(seq) + 1, 0) FROM conversation_messages WHERE conversation_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                let now = current_utc()?;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO conversation_messages (conversation_id, seq, role, has_compaction, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    )?;
+                    for (offset, message) in messages.iter().enumerate() {
+                        let seq = base_seq + i64::try_from(offset).unwrap_or(i64::MAX);
+                        let payload = serde_json::to_string(message)?;
+                        stmt.execute(params![
+                            id,
+                            seq,
+                            message.role.as_str(),
+                            i32::from(message.compaction.is_some()),
+                            payload,
+                            &now,
+                        ])?;
+                    }
+                }
+                tx.execute(
+                    "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, title, now],
+                )?;
             }
             Update::Options { model, effort } => {
                 validate_model(&model)?;
-                conversation.preferences.model = model;
-                conversation.preferences.effort = effort;
-                tx.execute("UPDATE conversations SET harness_settings = ?2 WHERE id = ?1", params![id, serde_json::to_string(&conversation.preferences)?])?;
+                let mut preferences: Preferences = serde_json::from_str(&preferences_raw)?;
+                preferences.model = model;
+                preferences.effort = effort;
+                tx.execute(
+                    "UPDATE conversations SET harness_settings = ?2 WHERE id = ?1",
+                    params![id, serde_json::to_string(&preferences)?],
+                )?;
             }
         }
+        let conversation = read_window(&tx, area, id, DEFAULT_MESSAGE_PAGE_LIMIT)?;
         tx.commit()?;
         Ok(conversation)
     })
@@ -939,5 +1262,91 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn windows_long_conversations_preserves_compaction_anchor_and_pages_older_messages() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let preferences = Preferences {
+            endpoint: "https://example.com/v1/chat/completions".into(),
+            provider_id: None,
+            model: "default-model".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, preferences)
+            .unwrap()
+            .summary
+            .id;
+
+        // 构造 120 条消息：第 25 条为压缩摘要（kept_recent_count = 2），其前 2 条非 notice 为 23、24
+        let mut batch = Vec::new();
+        for idx in 0..120u32 {
+            if idx == 25 {
+                batch.push(Message {
+                    role: Role::Notice,
+                    content: "已压缩早期对话".into(),
+                    reasoning: None,
+                    model_context: None,
+                    tool_event: None,
+                    compaction: Some(CompactionRecord {
+                        summary: "早期设定".into(),
+                        compacted_count: 23,
+                        before_tokens: 5000,
+                        after_tokens: 400,
+                        created_at: "2026-12-17T00:00:00Z".into(),
+                        kept_recent_count: Some(2),
+                    }),
+                    plan: None,
+                    attachments: Vec::new(),
+                });
+            } else {
+                batch.push(Message {
+                    role: if idx % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    content: format!("消息 #{idx}"),
+                    reasoning: None,
+                    model_context: None,
+                    tool_event: None,
+                    compaction: None,
+                    plan: None,
+                    attachments: Vec::new(),
+                });
+            }
+        }
+
+        let updated = update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append { messages: batch },
+        )
+        .unwrap();
+        assert_eq!(updated.total_messages, 120);
+        // 压缩锚点在第 23 条（比 120-80=40 更早），窗口应回退保底到 seq=23
+        assert_eq!(updated.oldest_seq, 23);
+        assert!(updated.has_more);
+        assert_eq!(updated.messages.len(), 97);
+        assert_eq!(updated.messages[0].content, "消息 #23");
+
+        // 向前分页拉取更早的 [0..23)
+        let page = load_older(&db, Area::Manuscript, &id, updated.oldest_seq, 15).unwrap();
+        assert_eq!(page.total_messages, 120);
+        assert_eq!(page.oldest_seq, 8);
+        assert!(page.has_more);
+        assert_eq!(page.messages.len(), 15);
+        assert_eq!(page.messages[0].content, "消息 #8");
+        assert_eq!(page.messages[14].content, "消息 #22");
+
+        let first_page = load_older(&db, Area::Manuscript, &id, page.oldest_seq, 15).unwrap();
+        assert_eq!(first_page.oldest_seq, 0);
+        assert!(!first_page.has_more);
+        assert_eq!(first_page.messages.len(), 8);
+        assert_eq!(first_page.messages[0].content, "消息 #0");
+        assert_eq!(first_page.messages[7].content, "消息 #7");
     }
 }

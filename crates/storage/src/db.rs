@@ -15,10 +15,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
         3,
         include_str!("../migrations/0003_harness_session_settings.sql"),
     ),
+    (
+        4,
+        include_str!("../migrations/0004_conversation_messages.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 3;
+pub const LATEST_SCHEMA_VERSION: i32 = 4;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -103,6 +107,9 @@ fn apply_migrations(conn: &mut Connection) -> Result<()> {
         }
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        if version == 4 {
+            crate::agent::conversations::backfill_all_legacy_messages(&tx)?;
+        }
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
     }
@@ -213,6 +220,7 @@ mod tests {
                 "snapshots",
                 "work_snapshots",
                 "conversations",
+                "conversation_messages",
                 "annotations",
                 "proposals",
                 "file_ops",
@@ -296,5 +304,60 @@ mod tests {
             .unwrap();
         assert_eq!(files_count, 1);
         assert_eq!(ops_count, 0);
+    }
+
+    #[test]
+    fn migrates_v3_conversations_json_into_conversation_messages_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(include_str!("../migrations/0001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("../migrations/0002_file_ops_log.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!(
+                "../migrations/0003_harness_session_settings.sql"
+            ))
+            .unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO conversations (id, mode, title, created_at, updated_at, messages, harness_settings) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                rusqlite::params![
+                    "conv-v3",
+                    "harness",
+                    "旧会话",
+                    "2026-12-16T00:00:00Z",
+                    r#"[{"role":"user","content":"第一问"},{"role":"notice","content":"压缩","compaction":{"summary":"摘要","compacted_count":1,"before_tokens":100,"after_tokens":20,"created_at":"2026-12-16T00:01:00Z","kept_recent_count":1}},{"role":"assistant","content":"回复"}]"#,
+                    r#"{"endpoint":"https://example.com/v1/chat/completions","model":"default-model","effort":"default"}"#,
+                ],
+            )
+            .unwrap();
+        }
+
+        let db = WorkDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+        db.with_conn(|conn| {
+            let legacy_col: String = conn.query_row(
+                "SELECT messages FROM conversations WHERE id = 'conv-v3'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(legacy_col, "[]");
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = 'conv-v3'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 3);
+            let comp_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = 'conv-v3' AND has_compaction = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(comp_count, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 }

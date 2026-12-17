@@ -18,6 +18,7 @@ const ipc = vi.hoisted(() => ({
   agentDiscardChange: vi.fn(),
   agentListSessions: vi.fn(),
   agentLoadSession: vi.fn(),
+  agentLoadSessionMessages: vi.fn(),
   agentUpdateSession: vi.fn(),
   getAgentSettings: vi.fn(),
   skillTreeGet: vi.fn(),
@@ -555,4 +556,97 @@ it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8�
   // 模拟下一次发送，核对 currentPlan 透传给 runHarness
   await conversation.store.getState().send("继续执行", firstPath, preferences, "strict", apply);
   expect(runFor("继续执行").currentPlan).toEqual(plan);
+});
+
+it("支持向前分页加载更早消息并在增量 append 时保留已加载前缀，且记录步数上限续跑状态（Q10）", async () => {
+  const workspace = createAgentWorkspace("work");
+  const areaStore = workspace.area("manuscript");
+  const oldSummary = { id: "long-1", title: "长对话", updated_at: "2026-12-17T00:00:00Z" };
+  ipc.agentListSessions.mockResolvedValue([oldSummary]);
+  ipc.agentLoadSession.mockResolvedValue({
+    summary: oldSummary,
+    preferences,
+    messages: [
+      { role: "user", content: "第 5 问" },
+      { role: "assistant", content: "第 5 答" },
+    ],
+    total_messages: 4,
+    oldest_seq: 2,
+    has_more: true,
+  });
+  ipc.agentLoadSessionMessages.mockResolvedValueOnce({
+    messages: [
+      { role: "user", content: "第 1 问" },
+      { role: "assistant", content: "第 1 答" },
+    ],
+    total_messages: 4,
+    oldest_seq: 0,
+    has_more: false,
+  });
+
+  await areaStore.getState().refresh();
+  const conv = areaStore
+    .getState()
+    .history.find((item) => item.store.getState().summary?.id === "long-1");
+  if (!conv) throw new Error("未在历史列表找到 long-1");
+  areaStore.getState().select(conv);
+  await conv.store.getState().load();
+  expect(conv.store.getState().session?.oldest_seq).toBe(2);
+
+  await conv.store.getState().loadOlder();
+  expect(ipc.agentLoadSessionMessages).toHaveBeenCalledWith("work", "manuscript", "long-1", 2);
+  expect(conv.store.getState().session?.oldest_seq).toBe(0);
+  expect(conv.store.getState().session?.has_more).toBe(false);
+  expect(conv.store.getState().session?.messages.map((m) => m.content)).toEqual([
+    "第 1 问",
+    "第 1 答",
+    "第 5 问",
+    "第 5 答",
+  ]);
+
+  // 模拟后端 append 后仅返回最新窗口（oldest_seq = 2），前端合并后应保留更早的 2 条并设置 canContinue
+  let appendCallCount = 0;
+  ipc.agentUpdateSession.mockImplementation((_workId, _area, _id, update: { action: string; messages?: AgentMessage[] }) => {
+    appendCallCount += 1;
+    const baseTail: AgentMessage[] = [
+      { role: "user", content: "第 5 问" },
+      { role: "assistant", content: "第 5 答" },
+      { role: "user", content: "继续分析" },
+    ];
+    if (appendCallCount === 1) {
+      return Promise.resolve({
+        summary: oldSummary,
+        preferences,
+        messages: baseTail,
+        total_messages: 5,
+        oldest_seq: 2,
+        has_more: true,
+      });
+    }
+    return Promise.resolve({
+      summary: oldSummary,
+      preferences,
+      messages: [...baseTail, ...(update.messages ?? [])],
+      total_messages: 6,
+      oldest_seq: 2,
+      has_more: true,
+    });
+  });
+
+  harness.mockImplementationOnce((input) => {
+    input.onStepLimitReached?.();
+    return Promise.resolve("本段已总结");
+  });
+
+  await conv.store.getState().send("继续分析", firstPath, preferences, "strict", apply);
+  expect(conv.store.getState().canContinue).toBe(true);
+  expect(conv.store.getState().session?.oldest_seq).toBe(0);
+  expect(conv.store.getState().session?.messages.map((m) => m.content)).toEqual([
+    "第 1 问",
+    "第 1 答",
+    "第 5 问",
+    "第 5 答",
+    "继续分析",
+    "本段已总结",
+  ]);
 });

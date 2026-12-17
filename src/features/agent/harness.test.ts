@@ -2323,3 +2323,58 @@ it("跨轮注入 tool_summary 与进行中的持久化 Plan（Q8）", async () =
   expect(payload.messages[2]?.content).toContain("[上轮工具执行记录]");
   expect(payload.messages[2]?.content).toContain("正文/01.md");
 });
+
+it("临近步数上限时向工具消息追加收尾引导，并在阶段总结或硬停时通知续跑回调（Q10）", async () => {
+  const onNotice = vi.fn();
+  const onStepLimitReached = vi.fn();
+  const capturedPayloads: { role: string; content: string | null }[][] = [];
+  commands.agentListFiles.mockResolvedValue(["正文/01.md"]);
+  commands.agentComplete.mockImplementation((input: string) => {
+    const parsed = JSON.parse(input) as { messages: { role: string; content: string | null }[] };
+    capturedPayloads.push(parsed.messages);
+    if (capturedPayloads.length < 3) {
+      return Promise.resolve(
+        JSON.stringify({
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: `tc_${capturedPayloads.length}`,
+              type: "function",
+              function: { name: "list_files", arguments: "{}" },
+            },
+          ],
+        }),
+      );
+    }
+    return Promise.resolve(
+      JSON.stringify({ role: "assistant", content: "阶段总结：已完成目录扫描，下一步可继续修改第一章。" }),
+    );
+  });
+
+  const reply = await runHarness({
+    workId: "work",
+    area: "manuscript",
+    permission: "full",
+    preferences,
+    activePath: null,
+    maxSteps: 3,
+    history: [{ role: "user", content: "全书核查" }],
+    isCurrent: () => true,
+    onApproval: vi.fn(),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice,
+    onStepLimitReached,
+  });
+
+  expect(reply).toContain("阶段总结");
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.nearMaxSteps);
+  expect(onStepLimitReached).toHaveBeenCalledTimes(1);
+  // 第 2 步与第 3 步收到的工具消息尾部均附带了 System Note（未插在数组中间）
+  expect(capturedPayloads[1]?.at(-1)?.role).toBe("tool");
+  expect(capturedPayloads[1]?.at(-1)?.content).toContain("Only 2 steps remain");
+  expect(capturedPayloads[2]?.at(-1)?.role).toBe("tool");
+  expect(capturedPayloads[2]?.at(-1)?.content).toContain("FINAL step");
+});

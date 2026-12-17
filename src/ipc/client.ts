@@ -435,6 +435,16 @@ const messageAttachmentSchema = z.object({
   hash: z.string(),
   excerpt: z.string().nullable().optional(),
 });
+const agentMessageSchema = z.object({
+  role: z.enum(["user", "assistant", "notice"]),
+  content: z.string(),
+  reasoning: z.string().nullable().optional(),
+  model_context: z.array(z.unknown()).optional(),
+  tool_event: agentToolEventSchema.nullable().optional(),
+  compaction: agentCompactionRecordSchema.nullable().optional(),
+  plan: agentPlanRecordSchema.nullable().optional(),
+  attachments: z.array(messageAttachmentSchema).optional(),
+});
 const agentSessionSchema = z.object({
   summary: agentSessionSummarySchema,
   preferences: z.object({
@@ -443,18 +453,16 @@ const agentSessionSchema = z.object({
     model: z.string(),
     effort: agentEffortSchema,
   }),
-  messages: z.array(
-    z.object({
-      role: z.enum(["user", "assistant", "notice"]),
-      content: z.string(),
-      reasoning: z.string().nullable().optional(),
-      model_context: z.array(z.unknown()).optional(),
-      tool_event: agentToolEventSchema.nullable().optional(),
-      compaction: agentCompactionRecordSchema.nullable().optional(),
-      plan: agentPlanRecordSchema.nullable().optional(),
-      attachments: z.array(messageAttachmentSchema).optional(),
-    }),
-  ),
+  messages: z.array(agentMessageSchema),
+  total_messages: z.number().int().nonnegative().optional(),
+  oldest_seq: z.number().int().nonnegative().optional(),
+  has_more: z.boolean().optional(),
+});
+const agentMessagePageSchema = z.object({
+  messages: z.array(agentMessageSchema),
+  total_messages: z.number().int().nonnegative(),
+  oldest_seq: z.number().int().nonnegative(),
+  has_more: z.boolean(),
 });
 const webSearchProviderSchema = z.enum(["duck_duck_go", "tavily", "brave", "custom"]);
 const webSearchSettingsSchema = z.object({
@@ -536,6 +544,7 @@ export type AgentCompactionRecord = z.infer<typeof agentCompactionRecordSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
 export type AgentMessage = AgentSession["messages"][number];
+export type AgentMessagePage = z.infer<typeof agentMessagePageSchema>;
 export type MessageAttachment = z.infer<typeof messageAttachmentSchema>;
 export type AgentWebSearchProvider = z.infer<typeof webSearchProviderSchema>;
 export type AgentWebSearchSettings = z.infer<typeof webSearchSettingsSchema>;
@@ -641,6 +650,20 @@ export const agentListSessions = async (workId: string, area: string) =>
 export const agentLoadSession = async (workId: string, area: string, id: string) =>
   agentSessionSchema.parse(
     JSON.parse(await call(() => commands.agentLoadSession(workId, area, id))),
+  );
+export const agentLoadSessionMessages = async (
+  workId: string,
+  area: string,
+  id: string,
+  beforeSeq: number,
+  limit?: number | null,
+) =>
+  agentMessagePageSchema.parse(
+    JSON.parse(
+      await call(() =>
+        commands.agentLoadSessionMessages(workId, area, id, beforeSeq, limit ?? null),
+      ),
+    ),
   );
 export const agentCreateSession = async (
   workId: string,

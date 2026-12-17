@@ -6,6 +6,7 @@ import {
   emptyTelemetry,
   estimateTextTokens,
   extractLatestPlan,
+  findArchivedCompactionCutoff,
   formatCompactTokens,
   inferContextWindow,
   recordStepMetrics,
@@ -266,5 +267,36 @@ describe("context metrics and breakdown", () => {
     const plan = extractLatestPlan(messages);
     expect(plan?.title).toBe("第一章润色");
     expect(plan?.steps).toHaveLength(2);
+  });
+
+  it("computes archived compaction cutoff while preserving kept_recent_count turns (Q10)", () => {
+    const emptyCutoff = findArchivedCompactionCutoff([
+      { role: "user", content: "普通一" },
+      { role: "assistant", content: "普通二" },
+    ]);
+    expect(emptyCutoff).toBe(0);
+
+    const msgs = [
+      { role: "user" as const, content: "old-u1" },
+      { role: "assistant" as const, content: "old-a1" },
+      { role: "notice" as const, content: "step-note" },
+      { role: "user" as const, content: "kept-u2" },
+      { role: "assistant" as const, content: "kept-a2" },
+      {
+        role: "notice" as const,
+        content: "已压缩",
+        compaction: {
+          summary: "旧阶段总结",
+          compacted_count: 2,
+          before_tokens: 1000,
+          after_tokens: 200,
+          created_at: "2026-12-17T00:00:00Z",
+          kept_recent_count: 2,
+        },
+      },
+      { role: "user" as const, content: "new-u3" },
+    ];
+    // index 0..2 被折叠，保留 3(kept-u2), 4(kept-a2), 5(compaction), 6(new-u3)
+    expect(findArchivedCompactionCutoff(msgs)).toBe(3);
   });
 });

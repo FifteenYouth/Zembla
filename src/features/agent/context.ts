@@ -185,6 +185,36 @@ export function sliceAfterLatestCompaction(
   };
 }
 
+/** 计算需要默认折叠的已压缩历史截止下标（保留最新压缩节点及其 `kept_recent_count` 前置对话）。 */
+export function findArchivedCompactionCutoff(messages: AgentSession["messages"]): number {
+  let latestCompactionIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.compaction) {
+      latestCompactionIndex = i;
+      break;
+    }
+  }
+  if (latestCompactionIndex <= 0) return 0;
+
+  const kept = Math.max(
+    0,
+    Math.floor(messages[latestCompactionIndex]?.compaction?.kept_recent_count ?? 0),
+  );
+  if (kept === 0) return latestCompactionIndex;
+
+  let preservedNonNotice = 0;
+  let cutoff = latestCompactionIndex;
+  for (let i = latestCompactionIndex - 1; i >= 0; i--) {
+    const item = messages[i];
+    if (item && item.role !== "notice") {
+      cutoff = i;
+      preservedNonNotice += 1;
+      if (preservedNonNotice >= kept) break;
+    }
+  }
+  return cutoff;
+}
+
 function formatCompactToolNote(event: AgentToolEvent): string {
   const parts = [event.tool];
   if (event.target) parts.push(event.target);

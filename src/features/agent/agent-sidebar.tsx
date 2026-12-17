@@ -49,6 +49,7 @@ import { AttachmentThumbnail } from "./attachment-thumbnail";
 import { ComposerOptions } from "./composer-options";
 import {
   computeContextBreakdown,
+  findArchivedCompactionCutoff,
   formatCompactTokens,
   sliceAfterLatestCompaction,
 } from "./context";
@@ -157,6 +158,8 @@ export function AgentSidebar({
     activeToolTarget,
     reviewing,
     compacting,
+    loadingOlder,
+    canContinue,
     approvalRequest,
     userQuestion,
     running,
@@ -492,6 +495,50 @@ export function AgentSidebar({
     onPanelChange("chat");
   }
 
+  function submitPrompt(promptText: string, sentAttachments: MessageAttachment[]) {
+    if (
+      !initialized ||
+      !ready ||
+      readOnly ||
+      busy ||
+      loadingSession ||
+      hasProposals ||
+      userQuestion ||
+      importingAttachments ||
+      !model
+    ) {
+      return;
+    }
+    if (!promptText.trim() && sentAttachments.length === 0) return;
+    followOutput.current = true;
+    void store
+      .getState()
+      .send(
+        promptText.trim() ? promptText : t.defaultAttachmentPrompt,
+        activePath,
+        { provider_id: providerId, endpoint, model, effort },
+        permission,
+        onApply,
+        onNavigate
+          ? async (path, line) => {
+              const view = currentView.current;
+              if (view?.active !== active || view.panel !== "chat" || !view.onNavigate) {
+                return { opened: false, error: t.backgroundNavigation };
+              }
+              return view.onNavigate(path, line);
+            }
+          : undefined,
+        sentAttachments,
+      )
+      .then((ok) => {
+        if (!ok || !sentAttachments.length) return;
+        store.setState((state) => ({
+          attachments: state.attachments.filter((item) => !sentAttachments.includes(item)),
+          attachmentError: "",
+        }));
+      });
+  }
+
   return (
     <aside
       id="writing-assistant"
@@ -637,6 +684,20 @@ export function AgentSidebar({
             className="selectable min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5"
           >
             <div role="log" aria-label={t.output} aria-busy={busy} className="space-y-5">
+              {session?.has_more && (session.oldest_seq ?? 0) > 0 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    disabled={busy || loadingOlder}
+                    onClick={() => void store.getState().loadOlder()}
+                    className="rounded-full border border-line bg-bg-subtle px-3 py-1 text-[11.5px] text-ink-soft hover:border-accent/40 hover:text-ink disabled:opacity-50"
+                  >
+                    {loadingOlder
+                      ? t.loadingOlderMessages
+                      : t.loadOlderMessages(session.oldest_seq ?? 0)}
+                  </button>
+                </div>
+              )}
               {!messages.length && !busy && !loadingSession && (
                 <div className="px-1 py-6">
                   <p className="mb-2 flex items-center gap-2 text-[12px] font-semibold text-accent">
@@ -662,6 +723,7 @@ export function AgentSidebar({
                 </div>
               )}
               <Messages
+                key={viewKey}
                 workId={workId}
                 entries={messages}
                 assistantTitle={title}
@@ -813,6 +875,25 @@ export function AgentSidebar({
                 {t.retryHistory}
               </button>
             )}
+            {!busy &&
+              !readOnly &&
+              ready &&
+              initialized &&
+              canContinue &&
+              !approvalRequest &&
+              !userQuestion &&
+              !hasProposals && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/45 px-3 py-2 text-[12px]">
+                  <span className="text-ink">{t.continueBannerTitle}</span>
+                  <button
+                    type="button"
+                    onClick={() => submitPrompt(t.continuePrompt, [])}
+                    className="shrink-0 rounded-sm bg-accent px-2.5 py-1 font-medium text-white hover:opacity-90"
+                  >
+                    {t.continueButton}
+                  </button>
+                </div>
+              )}
           </div>
 
           <form
@@ -821,34 +902,8 @@ export function AgentSidebar({
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;
-              followOutput.current = true;
               const sentAttachments = message.trim().toLowerCase() === "/compact" ? [] : attachments;
-              void store
-                .getState()
-                .send(
-                  message.trim() ? message : t.defaultAttachmentPrompt,
-                  activePath,
-                  { provider_id: providerId, endpoint, model, effort },
-                  permission,
-                  onApply,
-                  onNavigate
-                    ? async (path, line) => {
-                        const view = currentView.current;
-                        if (view?.active !== active || view.panel !== "chat" || !view.onNavigate) {
-                          return { opened: false, error: t.backgroundNavigation };
-                        }
-                        return view.onNavigate(path, line);
-                      }
-                    : undefined,
-                  sentAttachments,
-                )
-                .then((ok) => {
-                  if (!ok || !sentAttachments.length) return;
-                  store.setState((state) => ({
-                    attachments: state.attachments.filter((item) => !sentAttachments.includes(item)),
-                    attachmentError: "",
-                  }));
-                });
+              submitPrompt(message, sentAttachments);
             }}
           >
             {(readOnly || !ready) && (
@@ -1234,6 +1289,8 @@ function Messages({
   busy: boolean;
   references: ReferenceView;
 }) {
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedCutoff = useMemo(() => findArchivedCompactionCutoff(entries), [entries]);
   const groups: { index: number; entries: AgentMessage[] }[] = [];
   let lastQuestion = -1;
   for (const [index, entry] of entries.entries()) {
@@ -1254,7 +1311,19 @@ function Messages({
 
   return (
     <>
+      {archivedCutoff > 0 && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setShowArchived((prev) => !prev)}
+            className="rounded-full border border-line bg-bg-subtle px-3 py-1 text-[11.5px] text-ink-soft hover:border-accent/40 hover:text-ink"
+          >
+            {showArchived ? t.hideArchivedMessages : t.showArchivedMessages(archivedCutoff)}
+          </button>
+        </div>
+      )}
       {groups.map((group) => {
+        if (!showArchived && group.index < archivedCutoff) return null;
         const entry = group.entries[0];
         if (!entry) return null;
         if (entry.role === "notice" && entry.compaction) {

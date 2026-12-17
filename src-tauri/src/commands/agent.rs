@@ -990,6 +990,33 @@ pub async fn agent_load_session(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_load_session_messages(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    id: String,
+    before_seq: u32,
+    limit: Option<u32>,
+) -> Result<String, AppError> {
+    let manager = services.manager.clone();
+    let area = conversation_area(area)?;
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        let page_limit = limit.unwrap_or(conversations::DEFAULT_MESSAGE_PAGE_LIMIT);
+        session_json(conversations::load_older(
+            work.db(),
+            area,
+            &id,
+            before_seq,
+            page_limit,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn agent_create_session(
     app: AppHandle,
     services: State<'_, WorkServices>,

@@ -944,6 +944,7 @@ export async function runHarness({
   allowShell = false,
   contextWindowTokens,
   autoCompactThreshold,
+  maxSteps,
   isCurrent,
   signal,
   onApproval,
@@ -961,6 +962,7 @@ export async function runHarness({
   onContext,
   onMetrics,
   onCompacted,
+  onStepLimitReached,
 }: {
   workId: string;
   area: WorkspaceArea;
@@ -974,6 +976,7 @@ export async function runHarness({
   currentPlan?: AgentPlan | null | undefined;
   contextWindowTokens?: number | null;
   autoCompactThreshold?: number | null;
+  maxSteps?: number;
   isCurrent: () => boolean;
   signal?: AbortSignal;
   onApproval: (tool: ToolName, target: string, fallback?: ApprovalFallback) => Promise<boolean>;
@@ -991,6 +994,7 @@ export async function runHarness({
   onContext?: (context: unknown[]) => void;
   onMetrics?: (metrics: StepMetrics, visibleText: string) => void;
   onCompacted?: (notice: AgentMessage) => void;
+  onStepLimitReached?: () => void;
 }): Promise<string | null> {
   const active = () => isCurrent() && !signal?.aborted;
   const thinking =
@@ -1929,7 +1933,10 @@ export async function runHarness({
     }
   }
 
-  for (let step = 0; step < MAX_STEPS; step++) {
+  const effectiveMaxSteps = Math.max(1, Math.floor(maxSteps ?? MAX_STEPS));
+  let wrapUpPrompted = false;
+
+  for (let step = 0; step < effectiveMaxSteps; step++) {
     if (signal?.aborted) {
       if (isCurrent()) onNotice(t.stopped);
       return null;
@@ -2050,6 +2057,9 @@ export async function runHarness({
       if (finishReason === "length") {
         onNotice(t.lengthTruncatedNotice);
       }
+      if (wrapUpPrompted) {
+        onStepLimitReached?.();
+      }
       return reply.content?.trim() || changeResult || t.emptyReply;
     }
     if (new Set(reply.tool_calls.map((call) => call.id)).size !== reply.tool_calls.length)
@@ -2115,6 +2125,25 @@ export async function runHarness({
         content: serializeToolResult(result),
       });
     }
+    const remainingSteps = effectiveMaxSteps - 1 - step;
+    if (remainingSteps === 2 || remainingSteps === 1) {
+      const lastToolMsg = messages.at(-1);
+      if (lastToolMsg && lastToolMsg.role === "tool" && typeof lastToolMsg.content === "string") {
+        if (remainingSteps === 2) {
+          if (!wrapUpPrompted) {
+            wrapUpPrompted = true;
+            onNotice(t.nearMaxSteps);
+          }
+          lastToolMsg.content +=
+            "\n\n[System Note: Only 2 steps remain in this run before hitting the step limit. Prioritize wrapping up pending edits and updating update_plan so remaining tasks can continue smoothly next run.]";
+        } else {
+          wrapUpPrompted = true;
+          lastToolMsg.content +=
+            "\n\n[System Note: This is your FINAL step in this run before the step limit. Do not explore new files; immediately write a clear stage summary covering completed work, unfinished items, and the recommended next action.]";
+        }
+      }
+    }
   }
+  onStepLimitReached?.();
   return changeResult || t.maxSteps;
 }

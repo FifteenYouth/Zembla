@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   agentCreateSession: vi.fn(),
   agentListSessions: vi.fn(),
   agentLoadSession: vi.fn(),
+  agentLoadSessionMessages: vi.fn(),
   agentUpdateSession: vi.fn(),
   agentComplete: vi.fn(),
   agentReadFile: vi.fn(),
@@ -136,6 +137,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentCreateSession: mocks.agentCreateSession,
   agentListSessions: mocks.agentListSessions,
   agentLoadSession: mocks.agentLoadSession,
+  agentLoadSessionMessages: mocks.agentLoadSessionMessages,
   agentUpdateSession: mocks.agentUpdateSession,
   agentComplete: mocks.agentComplete,
   agentReadFile: mocks.agentReadFile,
@@ -3415,5 +3417,147 @@ describe("一级目录导航", () => {
       container.querySelector('#writing-assistant form ul[aria-label="附件"]')?.textContent,
     ).toContain("资料.pdf");
     expect(input.value).toBe("请阅读附件");
+  });
+
+  it("长对话支持加载更早消息、默认折叠旧压缩段并支持达上限后一键继续执行（Q10）", async () => {
+    let storedMessages: client.AgentSession["messages"] = [
+      { role: "user", content: "早期折叠前问句" },
+      { role: "assistant", content: "早期折叠前答复" },
+      { role: "user", content: "保留的近轮问句" },
+      {
+        role: "notice",
+        content: "已压缩早期对话",
+        compaction: {
+          summary: "前两章设定摘要",
+          compacted_count: 2,
+          before_tokens: 1200,
+          after_tokens: 200,
+          created_at: "2026-12-17T00:00:00Z",
+          kept_recent_count: 1,
+        },
+      },
+      { role: "assistant", content: "最新活跃回复" },
+    ];
+    const baseSummary: client.AgentSessionSummary = {
+      id: "long-q10",
+      title: "超长会话",
+      updated_at: "2026-12-17T00:00:00Z",
+    };
+    const basePrefs: client.AgentSession["preferences"] = {
+      endpoint: deepSeek.endpoint,
+      model: "deepseek-flash",
+      effort: "default",
+    };
+
+    mocks.agentListSessions.mockResolvedValue([baseSummary]);
+    mocks.agentLoadSession.mockImplementation(() =>
+      Promise.resolve({
+        summary: baseSummary,
+        preferences: basePrefs,
+        messages: storedMessages,
+        total_messages: storedMessages.length + 2,
+        oldest_seq: 2,
+        has_more: true,
+      }),
+    );
+    mocks.agentLoadSessionMessages.mockResolvedValueOnce({
+      messages: [
+        { role: "user", content: "最开头第一问" },
+        { role: "assistant", content: "最开头第一答" },
+      ],
+      total_messages: storedMessages.length + 2,
+      oldest_seq: 0,
+      has_more: false,
+    });
+    mocks.agentUpdateSession.mockImplementation(
+      (
+        _workId: string,
+        _area: string,
+        _id: string,
+        update: { action: string; messages?: client.AgentSession["messages"] },
+      ) => {
+        if (update.action === "append" && update.messages) {
+          storedMessages = [...storedMessages, ...update.messages];
+        }
+        return Promise.resolve({
+          summary: baseSummary,
+          preferences: basePrefs,
+          messages: storedMessages,
+          total_messages: storedMessages.length + 2,
+          oldest_seq: 2,
+          has_more: true,
+        });
+      },
+    );
+
+    await click("Quill");
+    await actAndFlush(() => {});
+    const assistant = container.querySelector('aside[aria-label="Quill"]');
+    const sessionButton = Array.from(
+      assistant?.querySelectorAll<HTMLButtonElement>("li button") ?? [],
+    ).find((item) => item.textContent?.includes("超长会话"));
+    if (!sessionButton) throw new Error("找不到超长会话");
+    await actAndFlush(() => sessionButton.click());
+    await actAndFlush(() => {});
+
+    expect(assistant?.textContent).toContain("加载更早消息（还有 2 条）");
+    expect(assistant?.textContent).toContain("展开更早的 2 条已压缩消息");
+    expect(assistant?.textContent).not.toContain("早期折叠前问句");
+    expect(assistant?.textContent).toContain("保留的近轮问句");
+    expect(assistant?.textContent).toContain("前两章设定摘要");
+
+    await click("展开更早的 2 条已压缩消息");
+    expect(assistant?.textContent).toContain("早期折叠前问句");
+
+    await click("加载更早消息（还有 2 条）");
+    await actAndFlush(() => {});
+    expect(assistant?.textContent).toContain("最开头第一问");
+    expect(assistant?.textContent).not.toContain("加载更早消息");
+
+    mocks.agentListFiles.mockResolvedValue([firstDraft]);
+    let callIdx = 0;
+    mocks.agentComplete.mockImplementation(() => {
+      callIdx += 1;
+      if (callIdx <= 20) {
+        return Promise.resolve(
+          JSON.stringify({
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: `step_tc_${callIdx}`,
+                type: "function",
+                function: { name: "list_files", arguments: "{}" },
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(
+        JSON.stringify({ role: "assistant", content: "已续跑完成剩余章节。" }),
+      );
+    });
+
+    await click("权限模式 · 严格模式");
+    await click("完全模式");
+    const input = container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea");
+    if (!input) throw new Error("找不到助手输入框");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        "开始长任务",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("发送");
+    await vi.waitFor(() => expect(assistant?.textContent).toContain("继续执行"), {
+      timeout: 3000,
+    });
+    expect(assistant?.textContent).toContain("本轮接近步数上限");
+
+    await click("继续执行");
+    await vi.waitFor(() => expect(assistant?.textContent).toContain("已续跑完成剩余章节。"), {
+      timeout: 3000,
+    });
   });
 });

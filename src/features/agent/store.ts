@@ -6,6 +6,7 @@ import {
   agentDiscardChange,
   agentListSessions,
   agentLoadSession,
+  agentLoadSessionMessages,
   agentUpdateSession,
   getAgentSettings,
   skillTreeGet,
@@ -80,6 +81,8 @@ interface AgentState {
   activeToolTarget: string | null;
   reviewing: boolean;
   compacting: boolean;
+  loadingOlder: boolean;
+  canContinue: boolean;
   approvalRequest: {
     tool: ToolName;
     target: string;
@@ -91,6 +94,7 @@ interface AgentState {
   busy: boolean;
   error: string;
   load: () => Promise<void>;
+  loadOlder: () => Promise<void>;
   setDraft: (value: string) => void;
   setModelChoice: (providerId: string, model: string) => void;
   setEffortChoice: (effort: AgentEffort) => void;
@@ -109,6 +113,21 @@ interface AgentState {
   decide: (changeId?: string, apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   decideAll: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   reset: () => void;
+}
+
+function mergeUpdatedSession(previous: AgentSession | null, next: AgentSession): AgentSession {
+  if (!previous || previous.summary.id !== next.summary.id) return next;
+  const prevOldest = previous.oldest_seq ?? 0;
+  const nextOldest = next.oldest_seq ?? 0;
+  if (nextOldest <= prevOldest) return next;
+  const extraPrefixCount = nextOldest - prevOldest;
+  if (extraPrefixCount > previous.messages.length) return next;
+  return {
+    ...next,
+    messages: [...previous.messages.slice(0, extraPrefixCount), ...next.messages],
+    oldest_seq: prevOldest,
+    has_more: previous.has_more ?? prevOldest > 0,
+  };
 }
 
 function createAgentSessionStore(
@@ -140,6 +159,8 @@ function createAgentSessionStore(
     activeToolTarget: null,
     reviewing: false,
     compacting: false,
+    loadingOlder: false,
+    canContinue: false,
     approvalRequest: null,
     userQuestion: null,
     running: false,
@@ -148,10 +169,11 @@ function createAgentSessionStore(
   };
   return createStore<AgentState>((set, get) => {
     const setSession = (session: AgentSession, moveToFront = false) => {
-      const persistedPlan = extractLatestPlan(session.messages);
+      const merged = mergeUpdatedSession(get().session, session);
+      const persistedPlan = extractLatestPlan(merged.messages);
       set({
-        session,
-        summary: session.summary,
+        session: merged,
+        summary: merged.summary,
         ...(persistedPlan ? { plan: persistedPlan } : {}),
       });
       if (moveToFront) onActivity();
@@ -201,6 +223,54 @@ function createAgentSessionStore(
           const session = await agentLoadSession(workId, area, summary.id);
           if (isCurrent()) setSession(session);
         }, t.historyFailed);
+      },
+      loadOlder: async () => {
+        const currentSession = get().session;
+        const currentOldest = currentSession?.oldest_seq ?? 0;
+        if (
+          !currentSession ||
+          !currentSession.has_more ||
+          currentOldest === 0 ||
+          get().busy ||
+          get().loadingOlder
+        ) {
+          return;
+        }
+        const requestGeneration = generation;
+        const sessionId = currentSession.summary.id;
+        set({ loadingOlder: true, error: "" });
+        try {
+          const page = await agentLoadSessionMessages(workId, area, sessionId, currentOldest);
+          const latest = get().session;
+          if (
+            requestGeneration !== generation ||
+            !latest ||
+            latest.summary.id !== sessionId ||
+            (latest.oldest_seq ?? 0) !== currentOldest
+          ) {
+            return;
+          }
+          set({
+            session: {
+              ...latest,
+              messages: [...page.messages, ...latest.messages],
+              total_messages: Math.max(
+                latest.total_messages ?? latest.messages.length,
+                page.total_messages,
+              ),
+              oldest_seq: page.oldest_seq,
+              has_more: page.has_more,
+            },
+          });
+        } catch (err) {
+          if (requestGeneration === generation) {
+            set({ error: err instanceof Error ? err.message : t.historyFailed });
+          }
+        } finally {
+          if (requestGeneration === generation) {
+            set({ loadingOlder: false });
+          }
+        }
       },
       setDraft: (draft) => set({ draft }),
       setModelChoice: (providerId, model) => set({ modelChoice: { providerId, model } }),
@@ -312,7 +382,12 @@ function createAgentSessionStore(
           const controller = new AbortController();
           activeController = controller;
           const startDraft = get().draft;
-          set({ running: true, pendingTitle: text.trim().slice(0, 60), draft: "" });
+          set({
+            running: true,
+            canContinue: false,
+            pendingTitle: text.trim().slice(0, 60),
+            draft: "",
+          });
           onActivity();
           let id: string | undefined;
           try {
@@ -400,6 +475,9 @@ function createAgentSessionStore(
                   streaming: "",
                   streamingReasoning: "",
                 });
+              },
+              onStepLimitReached: () => {
+                if (isCurrent()) set({ canContinue: true });
               },
               onApproval: (tool, target, fallback) =>
                 new Promise<boolean>((resolve) => {
