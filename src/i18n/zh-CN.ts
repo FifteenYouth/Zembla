@@ -880,7 +880,7 @@ export const zhCN = {
     nearMaxSteps: "本轮接近步数上限，正在提示助手总结当前进度并衔接后续操作。",
     continueBannerTitle: "还有后续工作，可以继续执行",
     continueButton: "继续执行",
-    continuePrompt: "请基于上一步阶段总结与当前执行计划，继续完成剩余任务。",
+    continuePrompt: "请根据已保存的对话、执行记录和当前计划（如有）继续任务。先核对已经完成的操作，不要重复执行；如果无法确定上次操作是否完成，请先询问我。",
     loadOlderMessages: (remaining: number) => `加载更早消息（还有 ${remaining} 条）`,
     loadingOlderMessages: "正在加载更早消息…",
     showArchivedMessages: (count: number) => `展开更早的 ${count} 条已压缩消息`,
