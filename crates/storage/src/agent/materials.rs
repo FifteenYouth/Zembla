@@ -6,13 +6,63 @@ use quick_xml::{
     events::{BytesStart, Event},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{ErrorKind, Read},
+    sync::{Arc, Mutex, OnceLock},
 };
 use zembla_core::{naming::comparison_key, path::WorkPath, work::Manifest};
 
 const MAX_MATERIAL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+// 仅保存在本进程内，不将资料正文写入缓存文件；容量有界。
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 16;
+
+type CachedMaterial = Arc<(String, Option<String>)>;
+
+#[derive(Default)]
+struct MaterialCache {
+    values: HashMap<String, CachedMaterial>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+impl MaterialCache {
+    fn get(&mut self, key: &str) -> Option<CachedMaterial> {
+        let value = self.values.get(key)?.clone();
+        self.order.retain(|entry| entry != key);
+        self.order.push_back(key.to_owned());
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: CachedMaterial) {
+        let size = value.0.len() + value.1.as_ref().map_or(0, String::len);
+        if size > MAX_CACHE_BYTES {
+            return;
+        }
+        if let Some(old) = self.values.remove(&key) {
+            self.bytes -= old.0.len() + old.1.as_ref().map_or(0, String::len);
+            self.order.retain(|entry| entry != &key);
+        }
+        while self.bytes + size > MAX_CACHE_BYTES || self.values.len() >= MAX_CACHE_ENTRIES {
+            let Some(old_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.values.remove(&old_key) {
+                self.bytes -= old.0.len() + old.1.as_ref().map_or(0, String::len);
+            }
+        }
+        self.bytes += size;
+        self.order.push_back(key.clone());
+        self.values.insert(key, value);
+    }
+}
+
+static MATERIAL_CACHE: OnceLock<Mutex<MaterialCache>> = OnceLock::new();
+
+fn material_cache_key(ext: &str, bytes: &[u8]) -> String {
+    format!("{ext}:{}", blake3::hash(bytes))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterialItem {
@@ -189,26 +239,37 @@ pub fn extract_material(
     let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let ext = extension_of(path.as_str());
 
-    let (raw_text, warning) = match ext.as_str() {
-        "md" | "txt" | "csv" | "tsv" | "json" | "log" => (decode_text_bytes(&bytes)?, None),
-        "html" | "htm" | "xml" => {
-            let decoded = decode_text_bytes(&bytes)?;
-            (extract_markup_text(&decoded), None)
+    let key = material_cache_key(&ext, &bytes);
+    let cache = MATERIAL_CACHE.get_or_init(|| Mutex::new(MaterialCache::default()));
+    let cached = cache.lock().ok().and_then(|mut cache| cache.get(&key));
+    let parsed = if let Some(cached) = cached {
+        cached
+    } else {
+        let (raw_text, warning) = match ext.as_str() {
+            "md" | "txt" | "csv" | "tsv" | "json" | "log" => (decode_text_bytes(&bytes)?, None),
+            "html" | "htm" | "xml" => {
+                let decoded = decode_text_bytes(&bytes)?;
+                (extract_markup_text(&decoded), None)
+            }
+            "rtf" => (extract_rtf_text(&bytes)?, None),
+            "docx" => (extract_docx_text(&bytes)?, None),
+            "pdf" => extract_pdf_text(&bytes)?,
+            "epub" => extract_epub_text(&bytes)?,
+            _ => {
+                return Err(Error::InvalidPath(format!(
+                    "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf / epub。"
+                )));
+            }
+        };
+        let parsed = Arc::new((normalize_to_lf(&raw_text), warning));
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(key, parsed.clone());
         }
-        "rtf" => (extract_rtf_text(&bytes)?, None),
-        "docx" => (extract_docx_text(&bytes)?, None),
-        "pdf" => extract_pdf_text(&bytes)?,
-        "epub" => extract_epub_text(&bytes)?,
-        _ => {
-            return Err(Error::InvalidPath(format!(
-                "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf / epub。"
-            )));
-        }
+        parsed
     };
-
-    let normalized = normalize_to_lf(&raw_text);
     let (sliced, total_lines, start, end, truncated) =
-        slice_text_lines(&normalized, start_line, end_line);
+        slice_text_lines(&parsed.0, start_line, end_line);
+    let warning = parsed.1.clone();
 
     Ok(ExtractedMaterial {
         path: path.clone(),
@@ -1356,6 +1417,50 @@ mod tests {
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
     use zembla_core::work::Manifest;
+
+    #[test]
+    fn material_cache_is_bounded_and_keyed_by_content_and_format() {
+        let mut cache = MaterialCache::default();
+        let first = material_cache_key("pdf", b"first");
+        let changed = material_cache_key("pdf", b"changed");
+        let other_format = material_cache_key("txt", b"first");
+        cache.insert(
+            first.clone(),
+            Arc::new(("正文".into(), Some("提示".into()))),
+        );
+        assert_eq!(cache.get(&first).unwrap().0, "正文");
+        assert!(cache.get(&changed).is_none());
+        assert!(cache.get(&other_format).is_none());
+        for index in 0..MAX_CACHE_ENTRIES {
+            cache.insert(index.to_string(), Arc::new(("文".into(), None)));
+        }
+        assert!(cache.get(&first).is_none());
+        assert_eq!(cache.values.len(), MAX_CACHE_ENTRIES);
+        cache.insert(
+            "large".into(),
+            Arc::new(("a".repeat(MAX_CACHE_BYTES + 1), None)),
+        );
+        assert!(cache.get("large").is_none());
+    }
+
+    #[test]
+    fn material_pagination_reflects_updated_file_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::work::create_work(tmp.path(), "缓存测试", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let path = WorkPath::new("资料/缓存测试.txt").unwrap();
+        root.write(&path, "旧第一行\n旧第二行".as_bytes()).unwrap();
+        let first = extract_material(&root, &manifest, &path, Some(1), Some(1)).unwrap();
+        let second = extract_material(&root, &manifest, &path, Some(2), Some(2)).unwrap();
+        assert_eq!(first.text.trim(), "旧第一行");
+        assert_eq!(second.text.trim(), "旧第二行");
+        root.write(&path, "新第一行\n新第二行".as_bytes()).unwrap();
+        let updated = extract_material(&root, &manifest, &path, Some(2), Some(2)).unwrap();
+        assert_eq!(updated.text.trim(), "新第二行");
+    }
 
     fn build_minimal_docx(document_xml: &str) -> Vec<u8> {
         let name = b"word/document.xml";
