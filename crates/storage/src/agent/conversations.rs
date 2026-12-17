@@ -182,11 +182,31 @@ pub struct Summary {
     pub updated_at: String,
 }
 
+// 这只是可恢复的操作草稿，不代表已获得审批；真正写入时仍须走原来的校验。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecoveryRecord {
+    pub id: String,
+    pub area: String,
+    pub request: serde_json::Value,
+    pub preview: serde_json::Value,
+    pub state: RecoveryState,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryState {
+    Preparing,
+    Pending,
+    InFlight,
+}
+
 #[derive(Serialize)]
 pub struct Conversation {
     pub summary: Summary,
     pub preferences: Preferences,
     pub messages: Vec<Message>,
+    pub recovery: Vec<RecoveryRecord>,
+    pub latest_plan: Option<PlanRecord>,
     pub total_messages: u32,
     pub oldest_seq: u32,
     pub has_more: bool,
@@ -205,6 +225,7 @@ pub struct MessagePage {
 pub enum Update {
     Append { messages: Vec<Message> },
     Options { model: String, effort: Effort },
+    Recovery { records: Vec<RecoveryRecord> },
 }
 
 fn validate_model(model: &str) -> Result<()> {
@@ -436,6 +457,20 @@ fn read_window(
     limit: u32,
 ) -> Result<Conversation> {
     let (title, updated_at, preferences, legacy_raw) = query_conversation_row(conn, area, id)?;
+    let recovery_row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT payload, latest_plan FROM conversation_recovery WHERE conversation_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (recovery, latest_plan): (Vec<RecoveryRecord>, Option<PlanRecord>) = match recovery_row {
+        Some((raw, plan)) => (
+            serde_json::from_str(&raw)?,
+            plan.map(|raw| serde_json::from_str(&raw)).transpose()?,
+        ),
+        None => (Vec::new(), None),
+    };
     let clamped = clamp_page_limit(limit);
     let total_i64: i64 = conn.query_row(
         "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
@@ -467,6 +502,8 @@ fn read_window(
             },
             preferences: serde_json::from_str(&preferences)?,
             messages,
+            recovery,
+            latest_plan,
             total_messages: total,
             oldest_seq,
             has_more: oldest_seq > 0,
@@ -525,6 +562,8 @@ fn read_window(
         },
         preferences: serde_json::from_str(&preferences)?,
         messages,
+        recovery,
+        latest_plan,
         total_messages: total,
         oldest_seq: start_seq,
         has_more: start_seq > 0,
@@ -541,6 +580,8 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
             summary: Summary { id, title: None, updated_at: now },
             preferences,
             messages: Vec::new(),
+            recovery: Vec::new(),
+            latest_plan: None,
             total_messages: 0,
             oldest_seq: 0,
             has_more: false,
@@ -648,10 +689,37 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                         ])?;
                     }
                 }
+                if let Some(plan) = messages.iter().rev().find_map(|message| message.plan.as_ref()) {
+                    tx.execute(
+                        "INSERT INTO conversation_recovery (conversation_id, payload, latest_plan) VALUES (?1, '[]', ?2) ON CONFLICT(conversation_id) DO UPDATE SET latest_plan = excluded.latest_plan",
+                        params![id, serde_json::to_string(plan)?],
+                    )?;
+                }
                 tx.execute(
                     "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
                     params![id, title, now],
                 )?;
+            }
+            Update::Recovery { records } => {
+                let payload = serde_json::to_string(&records)?;
+                let invalid = records.len() > 16 || payload.len() > 8 * 1024 * 1024
+                    || records.iter().any(|record| {
+                        record.id.is_empty() || record.id.len() > 128
+                            || !matches!(record.area.as_str(), "manuscript" | "outline" | "entry" | "material" | "guide" | "board" | "preference")
+                            || !record.request.is_object() || !record.preview.is_object()
+                    });
+                if invalid {
+                    return Err(Error::InvalidPath("待确认修改的恢复数据无效或过多。".into()));
+                }
+                if records.is_empty() {
+                    tx.execute("UPDATE conversation_recovery SET payload = '[]' WHERE conversation_id = ?1", [id])?;
+                    tx.execute("DELETE FROM conversation_recovery WHERE conversation_id = ?1 AND latest_plan IS NULL", [id])?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO conversation_recovery (conversation_id, payload) VALUES (?1, ?2) ON CONFLICT(conversation_id) DO UPDATE SET payload = excluded.payload",
+                        params![id, payload],
+                    )?;
+                }
             }
             Update::Options { model, effort } => {
                 validate_model(&model)?;
@@ -673,6 +741,95 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_records_survive_reopen_are_scoped_and_can_be_cleared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let prefs = Preferences {
+            endpoint: "https://example.com".into(),
+            provider_id: None,
+            model: "demo".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, Area::Manuscript, prefs).unwrap().summary.id;
+        let record = RecoveryRecord {
+            id: "proposal-1".into(),
+            area: "manuscript".into(),
+            request: serde_json::json!({"kind":"edit","base_hash":"old","content":"新"}),
+            preview: serde_json::json!({"path":"正文/第一章.md"}),
+            state: RecoveryState::Pending,
+        };
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Append {
+                messages: vec![Message {
+                    role: Role::Notice,
+                    content: "计划".into(),
+                    reasoning: None,
+                    model_context: None,
+                    tool_event: None,
+                    compaction: None,
+                    plan: Some(PlanRecord {
+                        title: Some("待完成".into()),
+                        steps: vec![PlanStepRecord {
+                            title: "继续".into(),
+                            status: "pending".into(),
+                        }],
+                    }),
+                    attachments: Vec::new(),
+                }],
+            },
+        )
+        .unwrap();
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Recovery {
+                records: vec![record.clone()],
+            },
+        )
+        .unwrap();
+        assert!(load(&db, Area::Outline, &id).is_err());
+        drop(db);
+        let db = WorkDb::open(&path).unwrap();
+        let loaded = load(&db, Area::Manuscript, &id).unwrap();
+        assert_eq!(loaded.recovery.len(), 1);
+        assert_eq!(loaded.recovery[0].request["content"], "新");
+        assert!(matches!(loaded.recovery[0].state, RecoveryState::Pending));
+        let mut in_flight = record;
+        in_flight.state = RecoveryState::InFlight;
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Recovery {
+                records: vec![in_flight],
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            load(&db, Area::Manuscript, &id).unwrap().recovery[0].state,
+            RecoveryState::InFlight
+        ));
+        update(
+            &db,
+            Area::Manuscript,
+            &id,
+            Update::Recovery { records: vec![] },
+        )
+        .unwrap();
+        let cleared = load(&db, Area::Manuscript, &id).unwrap();
+        assert!(cleared.recovery.is_empty());
+        assert_eq!(
+            cleared.latest_plan.unwrap().title.as_deref(),
+            Some("待完成")
+        );
+    }
 
     #[test]
     fn reopens_independent_conversations_with_their_models_and_messages() {
