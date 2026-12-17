@@ -479,6 +479,7 @@ export const zhCN = {
   },
   agent: {
     decisionsTitle: "作品决定",
+    decisionsApprovalReason: "确认后将保存到当前作品，供后续对话参考。",
     decisionsIntro: "记录你确认的写作决定，供各个助手后续参考。记录较多时，会优先参考最近保存的内容。",
     decisionsPlaceholder: "输入一条已经确认的决定",
     decisionsSave: "保存决定",
@@ -613,6 +614,7 @@ export const zhCN = {
       delegate_research: "只读调研",
       delegate_guide: "请 Rubric 处理",
       run_command: "运行命令",
+      propose_work_decision: "记录作品决定",
       update_agent_memory: "写入个人记忆",
     },
     delegateGuideVerb: (name: string) => `请 ${name} 处理`,
@@ -870,6 +872,7 @@ export const zhCN = {
       delegate_research: "分派只读调研子任务",
       delegate_guide: "请 Rubric 修改指南",
       run_command: "执行本机命令行",
+      propose_work_decision: "记录作品决定",
       update_agent_memory: "写入个人记忆",
     },
     delegateGuideLabel: (name: string) => `请 ${name} 修改指南`,
