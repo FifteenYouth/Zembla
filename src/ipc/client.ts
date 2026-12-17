@@ -160,6 +160,7 @@ const agentChangeSchema = z.object({
   after: z.string().nullable(),
   diff: z.string().nullable().optional(),
   target_path: z.string().nullable().optional(),
+  recovery_blocked: z.boolean().optional(),
 });
 const agentDirectoryEntrySchema = z.object({
   path: z.string(),
@@ -445,6 +446,13 @@ const agentMessageSchema = z.object({
   plan: agentPlanRecordSchema.nullable().optional(),
   attachments: z.array(messageAttachmentSchema).optional(),
 });
+const agentRecoveryRecordSchema = z.object({
+  id: z.string(),
+  area: z.enum(["manuscript", "outline", "entry", "material", "guide", "board", "preference"]),
+  request: z.unknown(),
+  preview: agentChangeSchema,
+  state: z.enum(["preparing", "pending", "in_flight"]),
+});
 const agentSessionSchema = z.object({
   summary: agentSessionSummarySchema,
   preferences: z.object({
@@ -454,6 +462,8 @@ const agentSessionSchema = z.object({
     effort: agentEffortSchema,
   }),
   messages: z.array(agentMessageSchema),
+  recovery: z.array(agentRecoveryRecordSchema).optional(),
+  latest_plan: agentPlanRecordSchema.nullable().optional(),
   total_messages: z.number().int().nonnegative().optional(),
   oldest_seq: z.number().int().nonnegative().optional(),
   has_more: z.boolean().optional(),
@@ -541,6 +551,7 @@ export type AgentEffort = z.infer<typeof agentEffortSchema>;
 export type AgentShellEvent = z.infer<typeof agentShellEventSchema>;
 export type AgentToolEvent = z.infer<typeof agentToolEventSchema>;
 export type AgentCompactionRecord = z.infer<typeof agentCompactionRecordSchema>;
+export type AgentRecoveryRecord = z.infer<typeof agentRecoveryRecordSchema>;
 export type AgentSession = z.infer<typeof agentSessionSchema>;
 export type AgentSessionSummary = z.infer<typeof agentSessionSummarySchema>;
 export type AgentMessage = AgentSession["messages"][number];
@@ -686,7 +697,8 @@ export const agentUpdateSession = async (
   id: string,
   update:
     | { action: "append"; messages: AgentMessage[] }
-    | { action: "options"; model: string; effort: AgentEffort },
+    | { action: "options"; model: string; effort: AgentEffort }
+    | { action: "recovery"; records: AgentRecoveryRecord[] },
 ) =>
   agentSessionSchema.parse(
     JSON.parse(
