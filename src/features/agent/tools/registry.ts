@@ -290,6 +290,11 @@ export const toolArgs = {
       timeout_seconds: z.number().int().min(1).max(120).optional(),
     })
     .strict(),
+  propose_work_decision: z
+    .object({
+      content: z.string().trim().min(1).max(1000),
+    })
+    .strict(),
   update_agent_memory: z
     .object({
       target: z.enum(["soul", "user"]),
@@ -567,6 +572,13 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     areas: nonPreferenceAreas,
     description:
       "Execute a shell command inside the active work directory using the detected Windows shell. Prefer dedicated file tools for reading, searching, or editing managed Markdown.",
+  },
+  propose_work_decision: {
+    name: "propose_work_decision",
+    risk: "workspace_write",
+    areas: "all",
+    description:
+      "Propose recording one important, durable decision for this work when the author explicitly asks to remember it or clearly confirms it. The author must approve before it is saved. Do not record speculation, routine ideas, temporary instructions, duplicates, or cross-work personal preferences. Do not claim it was saved if rejected or unavailable.",
   },
   update_agent_memory: {
     name: "update_agent_memory",
