@@ -478,6 +478,16 @@ export const zhCN = {
     settingsMark: "Zembla",
   },
   agent: {
+    decisionsTitle: "作品决定",
+    decisionsIntro: "记录你确认的写作决定，供各个助手后续参考。记录较多时，会优先参考最近保存的内容。",
+    decisionsPlaceholder: "输入一条已经确认的决定",
+    decisionsSave: "保存决定",
+    decisionsUpdate: "保存修改",
+    decisionsCancel: "取消编辑",
+    decisionsEdit: "修改",
+    decisionsRemove: "移除",
+    decisionsNeedsSession: "先开始一段对话，再记录作品决定。",
+    decisionsSaveFailed: "保存作品决定失败，请重试。",
     titles: {
       manuscript: "Quill",
       outline: "Arc",
