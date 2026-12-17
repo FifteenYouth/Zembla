@@ -200,6 +200,27 @@ pub enum RecoveryState {
     InFlight,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkDecision {
+    pub id: String,
+    pub content: String,
+    pub source_conversation_id: String,
+    pub updated_at: String,
+}
+
+fn read_decisions(conn: &rusqlite::Connection) -> Result<Vec<WorkDecision>> {
+    let mut stmt = conn.prepare("SELECT id, content, source_conversation_id, updated_at FROM work_decisions ORDER BY updated_at DESC, id DESC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(WorkDecision {
+            id: row.get(0)?,
+            content: row.get(1)?,
+            source_conversation_id: row.get(2)?,
+            updated_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 #[derive(Serialize)]
 pub struct Conversation {
     pub summary: Summary,
@@ -207,6 +228,7 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     pub recovery: Vec<RecoveryRecord>,
     pub latest_plan: Option<PlanRecord>,
+    pub decisions: Vec<WorkDecision>,
     pub total_messages: u32,
     pub oldest_seq: u32,
     pub has_more: bool,
@@ -226,6 +248,8 @@ pub enum Update {
     Append { messages: Vec<Message> },
     Options { model: String, effort: Effort },
     Recovery { records: Vec<RecoveryRecord> },
+    SaveDecision { id: Option<String>, content: String },
+    RemoveDecision { id: String },
 }
 
 fn validate_model(model: &str) -> Result<()> {
@@ -471,6 +495,7 @@ fn read_window(
         ),
         None => (Vec::new(), None),
     };
+    let decisions = read_decisions(conn)?;
     let clamped = clamp_page_limit(limit);
     let total_i64: i64 = conn.query_row(
         "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
@@ -504,6 +529,7 @@ fn read_window(
             messages,
             recovery,
             latest_plan,
+            decisions,
             total_messages: total,
             oldest_seq,
             has_more: oldest_seq > 0,
@@ -564,6 +590,7 @@ fn read_window(
         messages,
         recovery,
         latest_plan,
+        decisions,
         total_messages: total,
         oldest_seq: start_seq,
         has_more: start_seq > 0,
@@ -582,6 +609,7 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
             messages: Vec::new(),
             recovery: Vec::new(),
             latest_plan: None,
+            decisions: read_decisions(conn)?,
             total_messages: 0,
             oldest_seq: 0,
             has_more: false,
@@ -721,6 +749,25 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                     )?;
                 }
             }
+            Update::SaveDecision { id: decision_id, content } => {
+                let content = content.trim();
+                if content.is_empty() || content.chars().count() > 1000 {
+                    return Err(Error::InvalidPath("作品决定不能为空或超过 1000 字。".into()));
+                }
+                let now = current_utc()?;
+                match decision_id {
+                    Some(decision_id) => {
+                        let count = tx.execute("UPDATE work_decisions SET content = ?2, source_conversation_id = ?3, updated_at = ?4 WHERE id = ?1", params![decision_id, content, id, now])?;
+                        if count == 0 { return Err(Error::InvalidPath("找不到这条作品决定。".into())); }
+                    }
+                    None => {
+                        tx.execute("INSERT INTO work_decisions (id, content, source_conversation_id, updated_at) VALUES (?1, ?2, ?3, ?4)", params![ulid::Ulid::generate().to_string(), content, id, now])?;
+                    }
+                }
+            }
+            Update::RemoveDecision { id: decision_id } => {
+                tx.execute("DELETE FROM work_decisions WHERE id = ?1", [decision_id])?;
+            }
             Update::Options { model, effort } => {
                 validate_model(&model)?;
                 let mut preferences: Preferences = serde_json::from_str(&preferences_raw)?;
@@ -828,6 +875,80 @@ mod tests {
         assert_eq!(
             cleared.latest_plan.unwrap().title.as_deref(),
             Some("待完成")
+        );
+    }
+
+    #[test]
+    fn decisions_are_shared_between_sessions_survive_reopen_and_can_be_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let prefs = Preferences {
+            endpoint: "https://example.com".into(),
+            provider_id: None,
+            model: "demo".into(),
+            effort: Effort::Default,
+        };
+        let first = create(&db, Area::Manuscript, prefs.clone())
+            .unwrap()
+            .summary
+            .id;
+        let saved = update(
+            &db,
+            Area::Manuscript,
+            &first,
+            Update::SaveDecision {
+                id: None,
+                content: "叙事采用第三人称".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.decisions.len(), 1);
+        let decision_id = saved.decisions[0].id.clone();
+        let second = create(&db, Area::Outline, prefs).unwrap().summary.id;
+        assert_eq!(
+            load(&db, Area::Outline, &second).unwrap().decisions[0].content,
+            "叙事采用第三人称"
+        );
+        update(
+            &db,
+            Area::Outline,
+            &second,
+            Update::SaveDecision {
+                id: Some(decision_id.clone()),
+                content: "改为第一人称".into(),
+            },
+        )
+        .unwrap();
+        drop(db);
+        let reopened = WorkDb::open(&path).unwrap();
+        let loaded = load(&reopened, Area::Manuscript, &first).unwrap();
+        assert_eq!(loaded.decisions[0].content, "改为第一人称");
+        assert_eq!(loaded.decisions[0].source_conversation_id, second);
+        update(
+            &reopened,
+            Area::Manuscript,
+            &first,
+            Update::RemoveDecision { id: decision_id },
+        )
+        .unwrap();
+        assert!(
+            load(&reopened, Area::Outline, &second)
+                .unwrap()
+                .decisions
+                .is_empty()
+        );
+        assert!(
+            update(
+                &reopened,
+                Area::Outline,
+                &second,
+                Update::SaveDecision {
+                    id: None,
+                    content: " ".into()
+                }
+            )
+            .is_err()
         );
     }
 
