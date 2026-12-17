@@ -453,6 +453,9 @@ const agentRecoveryRecordSchema = z.object({
   preview: agentChangeSchema,
   state: z.enum(["preparing", "pending", "in_flight"]),
 });
+const workDecisionSchema = z.object({
+  id: z.string(), content: z.string(), source_conversation_id: z.string(), updated_at: z.string(),
+});
 const agentSessionSchema = z.object({
   summary: agentSessionSummarySchema,
   preferences: z.object({
@@ -464,6 +467,7 @@ const agentSessionSchema = z.object({
   messages: z.array(agentMessageSchema),
   recovery: z.array(agentRecoveryRecordSchema).optional(),
   latest_plan: agentPlanRecordSchema.nullable().optional(),
+  decisions: z.array(workDecisionSchema).optional(),
   total_messages: z.number().int().nonnegative().optional(),
   oldest_seq: z.number().int().nonnegative().optional(),
   has_more: z.boolean().optional(),
@@ -529,6 +533,7 @@ const extractedMaterialSchema = z.object({
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AgentSettingsStatus = z.infer<typeof agentSettingsStatusSchema>;
 export type AgentChange = z.infer<typeof agentChangeSchema>;
+export type WorkDecision = z.infer<typeof workDecisionSchema>;
 export type AgentDirectoryListing = z.infer<typeof agentDirectoryListingSchema>;
 export type AgentSearchResult = z.infer<typeof agentSearchResultSchema>;
 export type AgentShellInfo = z.infer<typeof agentShellInfoSchema>;
@@ -698,7 +703,9 @@ export const agentUpdateSession = async (
   update:
     | { action: "append"; messages: AgentMessage[] }
     | { action: "options"; model: string; effort: AgentEffort }
-    | { action: "recovery"; records: AgentRecoveryRecord[] },
+    | { action: "recovery"; records: AgentRecoveryRecord[] }
+    | { action: "save_decision"; id: string | null; content: string }
+    | { action: "remove_decision"; id: string },
 ) =>
   agentSessionSchema.parse(
     JSON.parse(
