@@ -31,6 +31,10 @@ pub enum Error {
     /// 上游返回了无法解析的响应。
     #[error("上游响应无法解析：{0}")]
     Parse(String),
+
+    /// 对话上下文超出上游模型窗口上限。
+    #[error("上下文超出模型上限：{0}")]
+    ContextLength(String),
 }
 
 /// `llm-proxy` 层结果类型。

@@ -372,6 +372,21 @@ pub enum AgentStreamChunk {
     Reasoning(String),
 }
 
+struct RequestGuard {
+    requests: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, zembla_llm_proxy::CancelToken>>,
+    >,
+    id: String,
+}
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.requests.lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_complete(
@@ -383,6 +398,31 @@ pub async fn agent_complete(
 ) -> Result<String, AppError> {
     let store = settings(&app, &services)?;
     let effort = parse_effort(route.effort)?;
+    let request_id = route
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .map(str::to_owned);
+    let (token, _guard) = if let Some(id) = request_id {
+        let token = zembla_llm_proxy::CancelToken::new();
+        {
+            let mut guard = services
+                .agent_requests
+                .lock()
+                .map_err(|_| AppError::new(ErrorCode::Internal, "模型请求管理状态不可用。"))?;
+            guard.insert(id.clone(), token.clone());
+        }
+        (
+            Some(token),
+            Some(RequestGuard {
+                requests: std::sync::Arc::clone(&services.agent_requests),
+                id,
+            }),
+        )
+    } else {
+        (None, None)
+    };
     let config = blocking(move || {
         let config = configured(&store, route.provider_id.as_deref())?.config(&route.model)?;
         check_endpoint(&config, &route.endpoint)?;
@@ -396,7 +436,38 @@ pub async fn agent_complete(
         };
         let _ = output.send(chunk);
     };
-    Ok(zembla_llm_proxy::complete(&config, &input, effort.as_str(), Some(&mut emit)).await?)
+    Ok(zembla_llm_proxy::complete_cancellable(
+        &config,
+        &input,
+        effort.as_str(),
+        Some(&mut emit),
+        token.as_ref(),
+    )
+    .await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_cancel_complete(
+    services: State<'_, WorkServices>,
+    request_id: String,
+) -> Result<bool, AppError> {
+    let id = request_id.trim();
+    if id.is_empty() || id.len() > 128 {
+        return Ok(false);
+    }
+    let token = {
+        let guard = services
+            .agent_requests
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal, "模型请求管理状态不可用。"))?;
+        guard.get(id).cloned()
+    };
+    if let Some(token) = token {
+        token.cancel();
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -405,6 +476,8 @@ pub struct AgentRoute {
     pub endpoint: String,
     pub model: String,
     pub effort: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 pub(crate) struct PendingChange {

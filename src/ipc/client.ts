@@ -411,6 +411,15 @@ const agentCompactionRecordSchema = z.object({
   before_tokens: z.number().int(),
   after_tokens: z.number().int(),
   created_at: z.string(),
+  kept_recent_count: z.number().int().nonnegative().nullable().optional(),
+});
+const agentPlanStepSchema = z.object({
+  title: z.string(),
+  status: z.enum(["pending", "in_progress", "done", "skipped"]),
+});
+const agentPlanRecordSchema = z.object({
+  title: z.string().nullable().optional(),
+  steps: z.array(agentPlanStepSchema),
 });
 const agentSessionSummarySchema = z.object({
   id: z.string(),
@@ -442,6 +451,7 @@ const agentSessionSchema = z.object({
       model_context: z.array(z.unknown()).optional(),
       tool_event: agentToolEventSchema.nullable().optional(),
       compaction: agentCompactionRecordSchema.nullable().optional(),
+      plan: agentPlanRecordSchema.nullable().optional(),
       attachments: z.array(messageAttachmentSchema).optional(),
     }),
   ),
@@ -580,6 +590,7 @@ export const agentComplete = async (
   preferences: AgentSession["preferences"],
   onText: (text: string) => void,
   onReasoning?: (text: string) => void,
+  signal?: AbortSignal,
 ) => {
   const output = new Channel<AgentStreamChunk>();
   output.onmessage = (chunk) => {
@@ -587,18 +598,42 @@ export const agentComplete = async (
     if (parsed.kind === "reasoning") onReasoning?.(parsed.text);
     else onText(parsed.text);
   };
-  return z
-    .string()
-    .parse(
-      await call(() =>
-        commands.agentComplete(
-          input,
-          { ...preferences, provider_id: preferences.provider_id ?? null },
-          output,
+  const canCancel = Boolean(signal && typeof commands.agentCancelComplete === "function");
+  const requestId = canCancel ? crypto.randomUUID() : null;
+  const onAbort = () => {
+    if (requestId) {
+      void agentCancelComplete(requestId).catch(() => undefined);
+    }
+  };
+  if (signal && requestId) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+  try {
+    return z
+      .string()
+      .parse(
+        await call(() =>
+          commands.agentComplete(
+            input,
+            {
+              ...preferences,
+              provider_id: preferences.provider_id ?? null,
+              request_id: requestId,
+            },
+            output,
+          ),
         ),
-      ),
-    );
+      );
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 };
+export const agentCancelComplete = async (requestId: string) =>
+  z.boolean().parse(await call(() => commands.agentCancelComplete(requestId)));
 export const agentListSessions = async (workId: string, area: string) =>
   agentSessionSummarySchema
     .array()

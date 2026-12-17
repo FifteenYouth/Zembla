@@ -230,6 +230,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::agent::agent_discover_models,
             commands::agent::agent_test_connection,
             commands::agent::agent_complete,
+            commands::agent::agent_cancel_complete,
             commands::agent::agent_list_sessions,
             commands::agent::agent_load_session,
             commands::agent::agent_create_session,

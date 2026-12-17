@@ -4,12 +4,20 @@ const mocks = vi.hoisted(() => ({
   attachmentImport: vi.fn(),
   attachmentImageData: vi.fn(),
   agentGetSettings: vi.fn(),
+  agentComplete: vi.fn(),
+  agentCancelComplete: vi.fn(),
 }));
 
 vi.mock("./bindings", () => ({ commands: mocks }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage: ((value: unknown) => void) | null = null;
+  },
+}));
 
 import {
   AppErrorException,
+  agentComplete,
   attachmentImageData,
   attachmentImport,
   getAgentSettings,
@@ -122,5 +130,40 @@ describe("provider settings schema", () => {
     ]);
     const statuses = await getAgentSettings();
     expect(statuses[0]?.settings.advanced.supports_vision).toBe(false);
+  });
+});
+
+describe("agentComplete cancellation", () => {
+  beforeEach(() => {
+    mocks.agentComplete.mockReset();
+    mocks.agentCancelComplete.mockReset();
+  });
+
+  it("传递 request_id 并在 AbortSignal 中止时调用 agentCancelComplete", async () => {
+    const controller = new AbortController();
+    let capturedRequestId: string | null = null;
+    let resolveRequest: ((value: string) => void) | undefined;
+    mocks.agentComplete.mockImplementationOnce(
+      (_input: string, route: { request_id?: string | null }) => {
+        capturedRequestId = route.request_id ?? null;
+        return new Promise((resolve) => {
+          resolveRequest = resolve;
+        });
+      },
+    );
+    mocks.agentCancelComplete.mockResolvedValue(true);
+
+    const pending = agentComplete(
+      "{}",
+      { endpoint: "https://api.deepseek.com/chat/completions", model: "demo", effort: "default" },
+      () => {},
+      undefined,
+      controller.signal,
+    );
+    expect(typeof capturedRequestId).toBe("string");
+    controller.abort();
+    expect(mocks.agentCancelComplete).toHaveBeenCalledWith(capturedRequestId);
+    resolveRequest?.("{}");
+    await pending;
   });
 });

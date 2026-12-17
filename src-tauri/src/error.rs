@@ -155,6 +155,7 @@ impl From<zembla_llm_proxy::Error> for AppError {
             zembla_llm_proxy::Error::RateLimit => ErrorCode::RateLimit,
             zembla_llm_proxy::Error::Cancelled => ErrorCode::Cancelled,
             zembla_llm_proxy::Error::Parse(_) => ErrorCode::Parse,
+            zembla_llm_proxy::Error::ContextLength(_) => ErrorCode::InvalidPath,
         };
         Self::new(code, err.to_string()).with_detail(err.to_string())
     }

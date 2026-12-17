@@ -4,19 +4,62 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
 
 mod stream;
 
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
 const MAX_MULTIMODAL_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
+const MAX_RETRIES: usize = 2;
+const MAX_RETRY_AFTER_SECS: u64 = 5;
 const IMAGE_DATA_URL_PREFIXES: [&str; 4] = [
     "data:image/png;base64,",
     "data:image/jpeg;base64,",
     "data:image/webp;base64,",
     "data:image/gif;base64,",
 ];
+
+/// 跨任务协作式取消令牌，用于在用户停止生成时立刻断开底层 HTTP 请求。
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
@@ -233,23 +276,45 @@ fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo
         .into_iter()
         .next()
         .ok_or_else(|| Error::Parse("服务商没有返回候选结果。".into()))?;
-    if !matches!(choice.finish_reason.as_str(), "stop" | "tool_calls") {
-        return Err(Error::Parse("回复未完整结束，请缩短请求后重试。".into()));
-    }
     let mut message = choice.message;
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return Err(Error::Parse("回复角色无效。".into()));
     }
-    if choice.finish_reason == "tool_calls" {
-        if !message
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .is_some_and(|calls| !calls.is_empty() && calls.len() <= 8)
-        {
-            return Err(Error::Parse("工具调用数量无效。".into()));
+    match choice.finish_reason.as_str() {
+        "stop" => {
+            if let Some(object) = message.as_object_mut() {
+                object.remove("tool_calls");
+            }
         }
-    } else if let Some(object) = message.as_object_mut() {
-        object.remove("tool_calls");
+        "tool_calls" => {
+            if !message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty() && calls.len() <= 8)
+            {
+                return Err(Error::Parse("工具调用数量无效。".into()));
+            }
+        }
+        "length" => {
+            let has_tool_calls = message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty());
+            let has_text = message
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            if has_tool_calls || !has_text {
+                return Err(Error::Parse("回复未完整结束，请缩短请求后重试。".into()));
+            }
+            if let Some(object) = message.as_object_mut() {
+                object.remove("tool_calls");
+                object.insert("_finish_reason".into(), json!("length"));
+            }
+        }
+        _ => {
+            return Err(Error::Parse("回复未完整结束，请缩短请求后重试。".into()));
+        }
     }
     Ok((message.to_string(), usage))
 }
@@ -263,8 +328,22 @@ pub async fn complete(
     config: &Config,
     input: &str,
     effort: &str,
-    mut output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
+    output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
 ) -> Result<String> {
+    complete_cancellable(config, input, effort, output, None).await
+}
+
+/// 代理一个模型步骤，支持协作式取消、读流空闲超时与瞬时错误退避重试。
+pub async fn complete_cancellable(
+    config: &Config,
+    input: &str,
+    effort: &str,
+    mut output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
+    cancel: Option<&CancelToken>,
+) -> Result<String> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(Error::Cancelled);
+    }
     let payload_len = input.len();
     let may_contain_image = input.contains("\"image_url\"");
     if payload_len > MAX_MULTIMODAL_PAYLOAD || (!may_contain_image && payload_len > MAX_PAYLOAD) {
@@ -339,12 +418,15 @@ pub async fn complete(
     if output.is_some() && matches!(config.provider, Provider::OpenAi | Provider::DeepSeek) {
         body["stream_options"] = json!({"include_usage": true});
     }
-    let client = client(config.options.timeout)?;
+    let client = client()?;
+    let idle_timeout = config.options.timeout;
     let started = Instant::now();
-    let response = send(
-        client.post(config.endpoint.clone()).json(&body),
+    let response = send_with_retry(
+        || client.post(config.endpoint.clone()).json(&body),
         &config.endpoint,
         config.profile.as_deref(),
+        idle_timeout,
+        cancel,
     )
     .await?;
     if response
@@ -354,9 +436,16 @@ pub async fn complete(
         .is_some_and(|value| value.starts_with("text/event-stream"))
     {
         let mut ignore = |_: StreamDelta| {};
-        return stream::read(response, started, output.take().unwrap_or(&mut ignore)).await;
+        return stream::read(
+            response,
+            started,
+            idle_timeout,
+            cancel,
+            output.take().unwrap_or(&mut ignore),
+        )
+        .await;
     }
-    let bytes = read_bytes(response).await?;
+    let bytes = read_bytes(response, idle_timeout, cancel).await?;
     let duration_ms = saturating_ms(started.elapsed());
     let (message, usage) = parse_completion_with_usage(&bytes)?;
     if let Some(output) = output {
@@ -374,51 +463,200 @@ pub async fn complete(
     attach_metrics(&message, usage.as_ref(), None, duration_ms)
 }
 
-fn client(timeout: Duration) -> Result<Client> {
+fn client() -> Result<Client> {
     Client::builder()
         .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| Error::Network("无法初始化模型连接。".into()))
 }
 
-async fn send(
-    mut request: RequestBuilder,
+async fn wait_retry_delay(delay: Duration, cancel: Option<&CancelToken>) -> Result<()> {
+    if let Some(token) = cancel {
+        tokio::select! {
+            () = token.cancelled() => Err(Error::Cancelled),
+            () = tokio::time::sleep(delay) => Ok(()),
+        }
+    } else {
+        tokio::time::sleep(delay).await;
+        Ok(())
+    }
+}
+
+fn parse_retry_after(response: &Response) -> Option<Duration> {
+    let raw = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())?
+        .trim();
+    let secs = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs.clamp(1, MAX_RETRY_AFTER_SECS)))
+}
+
+fn extract_error_snippet(bytes: &[u8]) -> Option<String> {
+    let raw = if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
+        json.get("error")
+            .and_then(|err| {
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| err.as_str())
+            })
+            .or_else(|| json.get("message").and_then(Value::as_str))
+            .map(str::to_owned)
+    } else {
+        None
+    }
+    .or_else(|| {
+        let text = String::from_utf8_lossy(bytes).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    })?;
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+    Some(compact.chars().take(240).collect())
+}
+
+fn is_context_length_error(status: StatusCode, snippet: &str) -> bool {
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY
+    ) {
+        return false;
+    }
+    let lower = snippet.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "too many tokens",
+        "token limit",
+        "reduce the length",
+        "input is too long",
+        "prompt is too long",
+        "exceeds the maximum",
+        "上下文长度",
+        "超出最大长度",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+async fn read_error_snippet(mut response: Response) -> Option<String> {
+    let mut buf = Vec::new();
+    while let Ok(Ok(Some(chunk))) =
+        tokio::time::timeout(Duration::from_secs(3), response.chunk()).await
+    {
+        let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() >= MAX_ERROR_BODY_BYTES {
+            break;
+        }
+    }
+    extract_error_snippet(&buf)
+}
+
+async fn send_with_retry(
+    build_request: impl Fn() -> RequestBuilder,
     credential_endpoint: &Url,
     profile: Option<&str>,
+    idle_timeout: Duration,
+    cancel: Option<&CancelToken>,
 ) -> Result<Response> {
     let key = read_key(credential_endpoint, profile)?;
     if key.is_none() && credential_endpoint.scheme() != "http" {
         return Err(Error::Auth("请先在设置中添加此端点的 API Key。".into()));
     }
-    if let Some(key) = key.as_ref() {
-        request = request.bearer_auth(key.as_str());
-    }
-    let response = request.send().await.map_err(|err| {
-        Error::Network(
-            if err.is_timeout() {
-                "模型请求超时。"
-            } else {
-                "无法连接到配置的模型端点。"
+    for attempt in 0..=MAX_RETRIES {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
+        let mut request = build_request();
+        if let Some(key) = key.as_ref() {
+            request = request.bearer_auth(key.as_str());
+        }
+        let send_result = if let Some(token) = cancel {
+            tokio::select! {
+                () = token.cancelled() => return Err(Error::Cancelled),
+                res = tokio::time::timeout(idle_timeout, request.send()) => res,
             }
-            .into(),
-        )
-    })?;
-    match response.status() {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err(Error::Auth("服务商拒绝了此凭据。".into()));
+        } else {
+            tokio::time::timeout(idle_timeout, request.send()).await
+        };
+        let response = match send_result {
+            Ok(Ok(response)) => response,
+            Ok(Err(err)) => {
+                let is_timeout = err.is_timeout();
+                if attempt < MAX_RETRIES && (is_timeout || err.is_connect()) {
+                    wait_retry_delay(Duration::from_secs((attempt as u64) + 1), cancel).await?;
+                    continue;
+                }
+                return Err(Error::Network(
+                    if is_timeout {
+                        "模型请求超时。"
+                    } else {
+                        "无法连接到配置的模型端点。"
+                    }
+                    .into(),
+                ));
+            }
+            Err(_) => {
+                if attempt < MAX_RETRIES {
+                    wait_retry_delay(Duration::from_secs((attempt as u64) + 1), cancel).await?;
+                    continue;
+                }
+                return Err(Error::Network("模型请求超时。".into()));
+            }
+        };
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(Error::Auth("服务商拒绝了此凭据。".into()));
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                if attempt < MAX_RETRIES {
+                    let delay = parse_retry_after(&response)
+                        .unwrap_or_else(|| Duration::from_secs((attempt as u64) + 1));
+                    wait_retry_delay(delay, cancel).await?;
+                    continue;
+                }
+                return Err(Error::RateLimit);
+            }
+            StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => {
+                if attempt < MAX_RETRIES {
+                    let delay = parse_retry_after(&response)
+                        .unwrap_or_else(|| Duration::from_secs((attempt as u64) + 1));
+                    wait_retry_delay(delay, cancel).await?;
+                    continue;
+                }
+                let code = response.status().as_u16();
+                let snippet = read_error_snippet(response).await;
+                return Err(Error::Network(match snippet {
+                    Some(detail) => format!("服务商返回 HTTP {code}：{detail}"),
+                    None => format!("服务商返回 HTTP {code}，请稍后重试。"),
+                }));
+            }
+            status if !status.is_success() => {
+                let code = status.as_u16();
+                let snippet = read_error_snippet(response).await;
+                if let Some(detail) = snippet.as_deref()
+                    && is_context_length_error(status, detail)
+                {
+                    return Err(Error::ContextLength(detail.to_owned()));
+                }
+                return Err(Error::Network(match snippet {
+                    Some(detail) => format!("服务商返回 HTTP {code}：{detail}"),
+                    None => format!("服务商返回 HTTP {code}，请检查接口地址、参数和访问权限。"),
+                }));
+            }
+            _ => return Ok(response),
         }
-        StatusCode::TOO_MANY_REQUESTS => return Err(Error::RateLimit),
-        status if !status.is_success() => {
-            return Err(Error::Network(format!(
-                "服务商返回 HTTP {}，请检查接口地址、参数和访问权限。",
-                status.as_u16()
-            )));
-        }
-        _ => {}
     }
-    Ok(response)
+    Err(Error::Network("模型请求失败，请稍后重试。".into()))
 }
 
 fn validate_content_parts(messages: &Value) -> Result<usize> {
@@ -486,13 +724,27 @@ fn is_supported_image_data_url(url: &str) -> bool {
     })
 }
 
-async fn read_bytes(mut response: Response) -> Result<Vec<u8>> {
+async fn read_bytes(
+    mut response: Response,
+    idle_timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Error::Network("读取模型回复时连接中断。".into()))?
-    {
+    loop {
+        let next = if let Some(token) = cancel {
+            tokio::select! {
+                () = token.cancelled() => return Err(Error::Cancelled),
+                res = tokio::time::timeout(idle_timeout, response.chunk()) => res,
+            }
+        } else {
+            tokio::time::timeout(idle_timeout, response.chunk()).await
+        };
+        let chunk = match next {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) => return Err(Error::Network("读取模型回复时连接中断。".into())),
+            Err(_) => return Err(Error::Network("读取模型回复超时。".into())),
+        };
         if bytes.len() + chunk.len() > MAX_PAYLOAD {
             return Err(Error::Parse("模型回复过大。".into()));
         }
@@ -520,9 +772,17 @@ pub async fn list_models(
     let path = endpoint.path().trim_end_matches("/chat/completions");
     let mut url = endpoint.clone();
     url.set_path(&format!("{path}/models"));
-    let client = client(Duration::from_secs(30))?;
-    let response = send(client.get(url), &endpoint, profile).await?;
-    let bytes = read_bytes(response).await?;
+    let client = client()?;
+    let timeout = Duration::from_secs(30);
+    let response = send_with_retry(
+        || client.get(url.clone()),
+        &endpoint,
+        profile,
+        timeout,
+        None,
+    )
+    .await?;
+    let bytes = read_bytes(response, timeout, None).await?;
     let models: Models = serde_json::from_slice(&bytes)
         .map_err(|_| Error::Parse("服务商没有返回有效的模型列表。".into()))?;
     let mut ids: Vec<_> = models
@@ -772,5 +1032,137 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("图片"), "{}", err);
+    }
+
+    #[test]
+    fn preserves_text_on_length_truncation_while_rejecting_empty_or_tool_truncation() {
+        let text_truncated = parse_completion(
+            r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"雨夜未完的长章正文"}}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&text_truncated).unwrap();
+        assert_eq!(parsed["content"], "雨夜未完的长章正文");
+        assert_eq!(parsed["_finish_reason"], "length");
+
+        assert!(
+            parse_completion(
+                br#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"   "}}]}"#,
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_transient_429_and_classifies_context_length_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 第 1 次返回 429，第 2 次返回 200
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                if attempt == 0 {
+                    let err_body = r#"{"error":{"message":"rate limited"}}"#;
+                    write!(
+                        &mut stream,
+                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+                        err_body.len()
+                    )
+                    .unwrap();
+                } else {
+                    let ok_body = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"重试成功"}}]}"#;
+                    write!(
+                        &mut stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+                        ok_body.len()
+                    )
+                    .unwrap();
+                }
+            }
+            // 第 3 次返回 400 上下文超长
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            let mut length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let ctx_err =
+                r#"{"error":{"message":"This model's maximum context length is 128000 tokens."}}"#;
+            write!(
+                &mut stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ctx_err}",
+                ctx_err.len()
+            )
+            .unwrap();
+        });
+
+        let config =
+            Config::new(Provider::Compatible, &format!("http://{addr}/v1"), "demo").unwrap();
+        let reply = complete(&config, INPUT, "default", None).await.unwrap();
+        assert!(reply.contains("重试成功"));
+
+        let err = complete(&config, INPUT, "default", None).await.unwrap_err();
+        assert!(
+            matches!(err, Error::ContextLength(_)),
+            "unexpected error: {err}"
+        );
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancels_in_flight_http_request_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                thread::sleep(Duration::from_millis(800));
+                drop(stream);
+            }
+        });
+        let config =
+            Config::new(Provider::Compatible, &format!("http://{addr}/v1"), "demo").unwrap();
+        let token = CancelToken::new();
+        let cancel_clone = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            cancel_clone.cancel();
+        });
+        let started = Instant::now();
+        let err = complete_cancellable(&config, INPUT, "default", None, Some(&token))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_millis(600));
+        server.join().unwrap();
     }
 }

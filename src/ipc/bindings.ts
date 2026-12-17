@@ -37,6 +37,7 @@ export const commands = {
 	agentDiscoverModels: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_discover_models", { profileId, provider, baseUrl }, options),
 	agentTestConnection: (profileId: string, expectedEndpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_test_connection", { profileId, expectedEndpoint }, options),
 	agentComplete: (input: string, route: AgentRoute_Deserialize, output: Channel<AgentStreamChunk>, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_complete", { input, route, output }, options),
+	agentCancelComplete: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_cancel_complete", { requestId }, options),
 	agentListSessions: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId, area }, options),
 	agentLoadSession: (workId: string, area: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, area, id }, options),
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
@@ -599,6 +600,7 @@ export type AgentRoute_Deserialize = {
 	endpoint: string,
 	model: string,
 	effort: string,
+	request_id?: string | null,
 };
 
 export type AgentRoute_Serialize = {
@@ -606,6 +608,7 @@ export type AgentRoute_Serialize = {
 	endpoint: string,
 	model: string,
 	effort: string,
+	request_id: string | null,
 };
 
 export type AgentSearchMatch = {

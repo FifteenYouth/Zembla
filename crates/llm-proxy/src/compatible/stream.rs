@@ -1,11 +1,11 @@
 use super::{
-    MAX_PAYLOAD, StreamDelta, UsageInfo, attach_metrics, parse_completion, parse_usage,
-    saturating_ms,
+    CancelToken, MAX_PAYLOAD, StreamDelta, UsageInfo, attach_metrics, parse_completion,
+    parse_usage, saturating_ms,
 };
 use crate::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 struct Event {
@@ -139,6 +139,7 @@ impl Reply {
         let finish_reason = self
             .finish_reason
             .ok_or_else(|| Error::Parse("模型回复未完整结束，请重试。".into()))?;
+        let has_partial_tools = self.tools.iter().any(Option::is_some);
         let mut calls = Vec::new();
         if finish_reason == "tool_calls" {
             for tool in self.tools.into_iter().flatten() {
@@ -149,6 +150,8 @@ impl Reply {
                     "name": tool.name, "arguments": tool.arguments,
                 }}));
             }
+        } else if finish_reason == "length" && has_partial_tools {
+            return Err(Error::Parse("回复未完整结束，请缩短请求后重试。".into()));
         }
         let mut message = json!({"role": "assistant", "content": self.content});
         if !self.reasoning.is_empty() {
@@ -165,17 +168,29 @@ impl Reply {
 pub(super) async fn read(
     mut response: reqwest::Response,
     started: Instant,
+    idle_timeout: Duration,
+    cancel: Option<&CancelToken>,
     output: &mut (dyn FnMut(StreamDelta) + Send),
 ) -> Result<String> {
     let mut reply = Reply::default();
     let mut pending = Vec::new();
     let mut payload = Vec::new();
     let mut total = 0;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Error::Network("读取模型回复时连接中断。".into()))?
-    {
+    loop {
+        let next = if let Some(token) = cancel {
+            tokio::select! {
+                () = token.cancelled() => return Err(Error::Cancelled),
+                res = tokio::time::timeout(idle_timeout, response.chunk()) => res,
+            }
+        } else {
+            tokio::time::timeout(idle_timeout, response.chunk()).await
+        };
+        let chunk = match next {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) => return Err(Error::Network("读取模型回复时连接中断。".into())),
+            Err(_) => return Err(Error::Network("读取模型回复超时。".into())),
+        };
         total += chunk.len();
         if total > MAX_PAYLOAD {
             return Err(Error::Parse("模型回复过大。".into()));
