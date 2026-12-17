@@ -7,10 +7,13 @@ import {
   agentListSessions,
   agentLoadSession,
   agentLoadSessionMessages,
+  agentProposeChange,
   agentUpdateSession,
   getAgentSettings,
   skillTreeGet,
   type AgentChange,
+  type AgentChangeRequest,
+  type AgentRecoveryRecord,
   type AgentEffort,
   type AgentMessage,
   type AgentSession,
@@ -130,6 +133,19 @@ function mergeUpdatedSession(previous: AgentSession | null, next: AgentSession):
   };
 }
 
+function preparingPreview(id: string, request: AgentChangeRequest, target: string): AgentChange {
+  const kind: AgentChange["kind"] = request.kind === "patch" || request.kind === "frontmatter_edit" || request.kind === "restore_snapshot"
+    ? "edit" : request.kind === "rename_or_move" ? "rename" : request.kind === "create_directory" ? "create_dir" : request.kind;
+  return {
+    id: `recovery:${id}`,
+    path: request.kind === "create" || request.kind === "create_directory" ? target : request.path,
+    kind,
+    before: null,
+    after: request.kind === "edit" || request.kind === "create" ? request.content : null,
+    ...(request.kind === "rename_or_move" ? { target_path: request.destination } : {}),
+  };
+}
+
 function createAgentSessionStore(
   workId: string,
   area: WorkspaceArea,
@@ -139,6 +155,8 @@ function createAgentSessionStore(
 ) {
   let generation = 0;
   let activeController: AbortController | null = null;
+  let recoveryRecords: AgentRecoveryRecord[] = [];
+  const recoveryIds = new Map<string, string>();
   const initial = {
     summary,
     session: null,
@@ -170,7 +188,11 @@ function createAgentSessionStore(
   return createStore<AgentState>((set, get) => {
     const setSession = (session: AgentSession, moveToFront = false) => {
       const merged = mergeUpdatedSession(get().session, session);
-      const persistedPlan = extractLatestPlan(merged.messages);
+      const storedPlan = merged.latest_plan;
+      const persistedPlan = storedPlan ? {
+        ...(storedPlan.title ? { title: storedPlan.title } : {}),
+        steps: storedPlan.steps,
+      } : extractLatestPlan(merged.messages);
       set({
         session: merged,
         summary: merged.summary,
@@ -214,6 +236,87 @@ function createAgentSessionStore(
       return latest;
     };
 
+    async function saveRecovery(id: string, records: AgentRecoveryRecord[]) {
+      const currentGeneration = generation;
+      const updated = await agentUpdateSession(workId, area, id, { action: "recovery", records });
+      if (currentGeneration !== generation) throw new Error("会话已关闭。");
+      recoveryRecords = records;
+      setSession(updated);
+    }
+
+    async function restoreRecovery(session: AgentSession, isCurrent: () => boolean) {
+      recoveryRecords = session.recovery ?? [];
+      recoveryIds.clear();
+      const restored: AgentChange[] = [];
+      for (const record of recoveryRecords) {
+        let proposal: AgentChange | undefined;
+        if (record.state === "pending" || record.state === "preparing") {
+          let candidate: AgentChange | undefined;
+          try {
+            candidate = await agentProposeChange(workId, record.area, record.request as AgentChangeRequest);
+            const old = record.preview;
+            const samePreview = candidate.kind === old.kind && candidate.path === old.path &&
+              candidate.before === old.before && candidate.after === old.after &&
+              (candidate.diff ?? null) === (old.diff ?? null) &&
+              (candidate.target_path ?? null) === (old.target_path ?? null);
+            if (record.state === "preparing") {
+              if (!isCurrent()) throw new Error("会话已关闭");
+              await saveRecovery(session.summary.id, recoveryRecords.map((item) => item.id === record.id
+                ? { ...item, preview: candidate!, state: "pending" as const } : item));
+              proposal = candidate;
+            } else if (samePreview) proposal = candidate;
+            else await agentDiscardChange(candidate.id);
+          } catch {
+            if (candidate) await agentDiscardChange(candidate.id).catch(() => undefined);
+            // 保留原预览供作者检查，绝不能把校验失败的提案当作可直接应用。
+          }
+        }
+        if (!isCurrent()) {
+          if (proposal) await agentDiscardChange(proposal.id).catch(() => undefined);
+          for (const item of restored) if (!item.recovery_blocked) {
+            await agentDiscardChange(item.id).catch(() => undefined);
+          }
+          return;
+        }
+        proposal ??= { ...record.preview, id: `recovery:${record.id}`, recovery_blocked: true };
+        recoveryIds.set(proposal.id, record.id);
+        restored.push(proposal);
+      }
+      if (isCurrent()) set({ proposals: restored });
+    }
+
+    async function processProposal(id: string, proposal: AgentChange, isCurrent: () => boolean, apply?: (proposal: AgentChange) => Promise<void>) {
+      const recoveryId = recoveryIds.get(proposal.id);
+      if (!recoveryId) throw new Error("无法确认这条修改的保存状态，请重新生成。");
+      if (proposal.recovery_blocked && apply) throw new Error("请先检查文件，不能直接应用这条修改。");
+      if (!proposal.recovery_blocked) {
+        await saveRecovery(id, recoveryRecords.map((record) =>
+          record.id === recoveryId ? { ...record, state: "in_flight" as const } : record));
+        if (!isCurrent()) return;
+        try {
+          if (apply) await apply(proposal);
+          else await agentDiscardChange(proposal.id);
+          if (!isCurrent()) return;
+        } catch (error) {
+          await agentDiscardChange(proposal.id).catch(() => undefined);
+          if (isCurrent()) set({ proposals: get().proposals.map((item) =>
+            item.id === proposal.id ? { ...item, recovery_blocked: true } : item) });
+          throw error;
+        }
+      }
+      try {
+        await saveRecovery(id, recoveryRecords.filter((record) => record.id !== recoveryId));
+      } catch (error) {
+        if (!proposal.recovery_blocked) await agentDiscardChange(proposal.id).catch(() => undefined);
+        if (isCurrent()) set({ proposals: get().proposals.map((item) =>
+          item.id === proposal.id ? { ...item, recovery_blocked: true } : item) });
+        throw error;
+      }
+      if (!isCurrent()) return;
+      recoveryIds.delete(proposal.id);
+      set({ proposals: get().proposals.filter((item) => item.id !== proposal.id) });
+    }
+
     return {
       ...initial,
       load: async () => {
@@ -221,7 +324,16 @@ function createAgentSessionStore(
         if (!summary || session) return;
         await perform(async (isCurrent) => {
           const session = await agentLoadSession(workId, area, summary.id);
-          if (isCurrent()) setSession(session);
+          if (isCurrent()) {
+            if (session.recovery?.length) await restoreRecovery(session, isCurrent);
+            if (isCurrent()) {
+              setSession(get().session ?? session);
+              const lastPlan = session.latest_plan ?? extractLatestPlan(session.messages);
+              if (lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")) {
+                set({ canContinue: true });
+              }
+            }
+          }
         }, t.historyFailed);
       },
       loadOlder: async () => {
@@ -321,6 +433,7 @@ function createAgentSessionStore(
               preferences,
               keepRecentTurns: 2,
               contextWindowTokens: provider?.settings.advanced.context_window_tokens ?? null,
+              maxOutputTokens: provider?.settings.advanced.max_output_tokens ?? null,
               mode: "manual",
               signal: controller.signal,
             });
@@ -447,7 +560,7 @@ function createAgentSessionStore(
             if (!isCurrent() || controller.signal.aborted) return;
             let modelContext: unknown[] | undefined;
             let finalReasoning: string | undefined;
-            let latestPlanToPersist: AgentPlan | undefined;
+            let skipPlanNotice = false;
             const reply = await runHarness({
               workId,
               area,
@@ -460,13 +573,32 @@ function createAgentSessionStore(
               currentPlan: get().plan,
               allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
+              maxOutputTokens: activeAdvanced?.max_output_tokens ?? null,
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,
               signal: controller.signal,
               onApply: (proposal, approval) => apply(proposal, approval, controller.signal),
-              onPlan: (plan) => {
-                latestPlanToPersist = plan;
+              onPlan: async (plan) => {
+                const previousPlan = get().plan;
+                const target = plan.title ?? t.planTitle;
+                const summary = t.toolPlanSteps(plan.steps.length);
+                const notice: AgentMessage = {
+                  role: "notice", content: [t.tools.update_plan, target, summary].join(" · "),
+                  tool_event: { tool: "update_plan", target, status: "ok", summary, shell: null }, plan,
+                };
+                const buffered = get().progress;
                 set({ plan });
+                try {
+                  const updated = await append(id!, [...buffered, notice]);
+                  if (isCurrent()) {
+                    setSession(updated, true);
+                    set({ progress: [] });
+                    skipPlanNotice = true;
+                  }
+                } catch (error) {
+                  if (isCurrent()) set({ plan: previousPlan });
+                  throw error;
+                }
               },
               ...(onNavigate ? { onNavigate } : {}),
               onMetrics: (metrics, visibleText) => {
@@ -526,12 +658,54 @@ function createAgentSessionStore(
                     streamingReasoning: "",
                   });
                 }),
-              onProposal: (proposal) => {
+              onProposalIntent: async (request, targetArea, target) => {
+                if (!isCurrent() || controller.signal.aborted) throw new Error(t.stopped);
+                const recoveryId = crypto.randomUUID();
+                const record: AgentRecoveryRecord = {
+                  id: recoveryId, area: targetArea, request,
+                  preview: preparingPreview(recoveryId, request, target), state: "preparing",
+                };
+                await saveRecovery(id!, [...recoveryRecords, record]);
+                return recoveryId;
+              },
+              onProposalAbandoned: async (intentId) => {
+                await saveRecovery(id!, recoveryRecords.filter((record) => record.id !== intentId));
+              },
+              onProposal: async (proposal, request, targetArea, intentId) => {
                 if (!isCurrent() || controller.signal.aborted) {
-                  void agentDiscardChange(proposal.id).catch(() => undefined);
+                  await agentDiscardChange(proposal.id).catch(() => undefined);
                   return;
                 }
+                const recoveryId = intentId ?? crypto.randomUUID();
+                const record: AgentRecoveryRecord = {
+                  id: recoveryId, area: targetArea, request, preview: proposal, state: "pending",
+                };
+                try {
+                  const next = intentId
+                    ? recoveryRecords.map((item) => item.id === intentId ? record : item)
+                    : [...recoveryRecords, record];
+                  if (intentId && !recoveryRecords.some((item) => item.id === intentId)) throw new Error("待确认修改的记录已失效。");
+                  await saveRecovery(id!, next);
+                } catch (error) {
+                  await agentDiscardChange(proposal.id).catch(() => undefined);
+                  throw error;
+                }
+                if (!isCurrent()) {
+                  await agentDiscardChange(proposal.id).catch(() => undefined);
+                  return;
+                }
+                recoveryIds.set(proposal.id, record.id);
                 set({ proposals: [...get().proposals, proposal] });
+              },
+              onStepCheckpoint: async () => {
+                if (!isCurrent()) return;
+                const buffered = get().progress;
+                if (!buffered.length) return;
+                const updated = await append(id!, buffered);
+                if (isCurrent()) {
+                  setSession(updated, true);
+                  set({ progress: [] });
+                }
               },
               onContext: (context) => {
                 modelContext = context;
@@ -551,9 +725,10 @@ function createAgentSessionStore(
                 set({ activeTool, reviewing, activeToolTarget }),
               onNotice: (content, toolEvent) =>
                 (() => {
-                  const plan =
-                    toolEvent?.tool === "update_plan" ? latestPlanToPersist : undefined;
-                  if (plan) latestPlanToPersist = undefined;
+                  if (toolEvent?.tool === "update_plan" && toolEvent.status === "ok" && skipPlanNotice) {
+                    skipPlanNotice = false;
+                    return;
+                  }
                   set({
                     progress: [
                       ...get().progress,
@@ -561,7 +736,6 @@ function createAgentSessionStore(
                         role: "notice",
                         content,
                         ...(toolEvent ? { tool_event: toolEvent } : {}),
-                        ...(plan ? { plan } : {}),
                       },
                     ],
                     streaming: "",
@@ -609,62 +783,28 @@ function createAgentSessionStore(
       decide: async (changeId, apply) => {
         const id = get().session?.summary.id;
         if (!id) return;
-        const list = get().proposals;
-        const proposal = changeId ? list.find((item) => item.id === changeId) : list[0];
+        const proposal = changeId ? get().proposals.find((item) => item.id === changeId) : get().proposals[0];
         if (!proposal) return;
         await perform(async (isCurrent) => {
-          if (apply) await apply(proposal);
-          else await agentDiscardChange(proposal.id);
+          await processProposal(id, proposal, isCurrent, apply);
           if (!isCurrent()) return;
-          set({ proposals: get().proposals.filter((item) => item.id !== proposal.id) });
-          const content = apply
-            ? `${proposal.path} · ${t.applied[proposal.kind]}`
-            : `${proposal.path} · ${t.discarded}`;
-          set({ progress: [{ role: "notice", content }] });
+          const content = apply ? `${proposal.path} · ${t.applied[proposal.kind]}` : `${proposal.path} · ${t.discarded}`;
           const updated = await append(id, [{ role: "notice", content }]);
-          if (isCurrent()) {
-            setSession(updated, true);
-            set({ progress: [] });
-          }
+          if (isCurrent()) setSession(updated, true);
         }, t.applyFailed);
       },
       decideAll: async (apply) => {
         const id = get().session?.summary.id;
         if (!id) return;
-        const list = get().proposals;
-        if (!list.length) return;
+        const targets = apply ? get().proposals.filter((item) => item.kind !== "trash" && !item.recovery_blocked) : get().proposals;
+        if (!targets.length) return;
         await perform(async (isCurrent) => {
-          const targets = apply ? list.filter((item) => item.kind !== "trash") : list;
-          if (!targets.length) return;
-          const processedIds = new Set<string>();
-          const notices: AgentMessage[] = [];
-          try {
-            for (const proposal of targets) {
-              if (apply) {
-                await apply(proposal);
-                notices.push({
-                  role: "notice",
-                  content: `${proposal.path} · ${t.applied[proposal.kind]}`,
-                });
-              } else {
-                await agentDiscardChange(proposal.id);
-              }
-              processedIds.add(proposal.id);
-              if (!isCurrent()) return;
-            }
-            if (!apply) {
-              notices.push({ role: "notice", content: t.discarded });
-            }
-          } finally {
-            if (isCurrent() && processedIds.size > 0) {
-              set({ proposals: get().proposals.filter((item) => !processedIds.has(item.id)) });
-              if (notices.length) {
-                const updated = await append(id, notices).catch(() => null);
-                if (updated && isCurrent()) {
-                  setSession(updated, true);
-                }
-              }
-            }
+          for (const proposal of targets) {
+            await processProposal(id, proposal, isCurrent, apply);
+            if (!isCurrent()) return;
+            const content = apply ? `${proposal.path} · ${t.applied[proposal.kind]}` : `${proposal.path} · ${t.discarded}`;
+            const updated = await append(id, [{ role: "notice", content }]);
+            if (isCurrent()) setSession(updated, true);
           }
         }, t.applyFailed);
       },
@@ -675,8 +815,10 @@ function createAgentSessionStore(
         get().approvalRequest?.decide(false);
         get().userQuestion?.respond({ answered: false, skipped: true });
         for (const proposal of get().proposals) {
-          void agentDiscardChange(proposal.id).catch(() => undefined);
+          if (!proposal.recovery_blocked) void agentDiscardChange(proposal.id).catch(() => undefined);
         }
+        recoveryIds.clear();
+        recoveryRecords = [];
         set(initial);
       },
     };

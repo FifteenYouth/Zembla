@@ -952,6 +952,7 @@ export async function runHarness({
   currentPlan,
   allowShell = false,
   contextWindowTokens,
+  maxOutputTokens,
   autoCompactThreshold,
   maxSteps,
   isCurrent,
@@ -962,6 +963,9 @@ export async function runHarness({
   onNavigate,
   onApply,
   onProposal,
+  onProposalIntent,
+  onProposalAbandoned,
+  onStepCheckpoint,
   onText,
   onReasoning,
   onStepThinking,
@@ -984,16 +988,20 @@ export async function runHarness({
   skillTree?: SkillTree | null | undefined;
   currentPlan?: AgentPlan | null | undefined;
   contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
   autoCompactThreshold?: number | null;
   maxSteps?: number;
   isCurrent: () => boolean;
   signal?: AbortSignal;
   onApproval: (tool: ToolName, target: string, fallback?: ApprovalFallback) => Promise<boolean>;
   onAskUser?: (request: UserQuestionRequest) => Promise<UserQuestionAnswer>;
-  onPlan?: (plan: AgentPlan) => void;
+  onPlan?: (plan: AgentPlan) => unknown;
   onNavigate?: (path: string, line?: number) => Promise<NavigateResult>;
   onApply: ApplyChange;
-  onProposal: (proposal: AgentChange) => void;
+  onProposal: (proposal: AgentChange, request: AgentChangeRequest, targetArea: WorkspaceArea, intentId?: string) => unknown;
+  onProposalIntent?: (request: AgentChangeRequest, targetArea: WorkspaceArea, target: string) => Promise<string>;
+  onProposalAbandoned?: (intentId: string) => Promise<void>;
+  onStepCheckpoint?: () => Promise<void>;
   onText: (text: string) => void;
   onReasoning?: (text: string) => void;
   onStepThinking?: (reasoning: string) => void;
@@ -1049,6 +1057,7 @@ export async function runHarness({
   const systemMessageContent = [
     role,
     systemInstructions,
+    "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",
     truncated ? "Some earlier conversation was omitted due to size limits. Do not assume missing context is known; ask the author or inspect relevant source documents." : "",
     personalizationBlock,
     skillPromptBlock,
@@ -1132,6 +1141,7 @@ export async function runHarness({
       keptPersistedCount,
       preferences,
       contextWindowTokens: contextWindowTokens ?? null,
+      maxOutputTokens: maxOutputTokens ?? null,
       mode: "auto",
       ...(signal ? { signal } : {}),
     });
@@ -1266,12 +1276,22 @@ export async function runHarness({
     const before = beforePath ? docsMap.get(beforePath)?.text : undefined;
     await authorize(tool, target, request, before, targetArea);
     if (!active()) return;
-    const proposal = await agentProposeChange(workId, targetArea, request);
+    const intentId = permission === "strict" && onProposalIntent
+      ? await onProposalIntent(request, targetArea, target)
+      : undefined;
+    let proposal: AgentChange;
+    try {
+      proposal = await agentProposeChange(workId, targetArea, request);
+    } catch (error) {
+      if (intentId) await onProposalAbandoned?.(intentId).catch(() => undefined);
+      throw error;
+    }
     meta.target = proposal.target_path
       ? `${proposal.path} → ${proposal.target_path}`
       : proposal.path;
     if (!active()) {
       await agentDiscardChange(proposal.id).catch(() => undefined);
+      if (intentId) await onProposalAbandoned?.(intentId).catch(() => undefined);
       return;
     }
     if (permission === "strict") {
@@ -1279,7 +1299,7 @@ export async function runHarness({
       for (const key of keys) pendingTargets.add(key);
       pendingTargets.add(proposal.path.toLowerCase());
       changeResult = t.proposalReady;
-      onProposal(proposal);
+      await onProposal(proposal, request, targetArea, intentId);
       return {
         path: proposal.path,
         ...(proposal.target_path ? { target_path: proposal.target_path } : {}),
@@ -1740,7 +1760,7 @@ export async function runHarness({
         const parsed = toolArgs.update_plan.parse(args);
         meta.target = parsed.title ?? t.planTitle;
         onTool?.(name, false, meta.target);
-        onPlan?.({
+        await onPlan?.({
           ...(parsed.title !== undefined ? { title: parsed.title } : {}),
           steps: parsed.steps,
         });
@@ -2142,6 +2162,7 @@ export async function runHarness({
         onTool?.(null);
         const notice = buildToolNotice(name, result, meta, shellInfo);
         onNotice(notice.text, notice.event);
+        await onStepCheckpoint?.();
       }
       messages.push({
         role: "tool",

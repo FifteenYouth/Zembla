@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type {
   AgentChange,
   AgentMessage,
+  AgentRecoveryRecord,
   AgentSession,
   AgentSettingsStatus,
   MessageAttachment,
@@ -19,6 +20,7 @@ const ipc = vi.hoisted(() => ({
   agentListSessions: vi.fn(),
   agentLoadSession: vi.fn(),
   agentLoadSessionMessages: vi.fn(),
+  agentProposeChange: vi.fn(),
   agentUpdateSession: vi.fn(),
   getAgentSettings: vi.fn(),
   skillTreeGet: vi.fn(),
@@ -132,10 +134,14 @@ beforeEach(() => {
     Promise.resolve(sessions.get(id)?.session),
   );
   ipc.agentUpdateSession.mockImplementation(
-    (_workId, area: WorkspaceArea, id: string, update: { messages: AgentMessage[] }) => {
+    (_workId, area: WorkspaceArea, id: string, update: { action: string; messages?: AgentMessage[]; records?: AgentRecoveryRecord[] }) => {
       const entry = sessions.get(id);
       if (!entry || entry.area !== area) throw new Error("会话已切区");
-      const messages = [...entry.session.messages, ...update.messages];
+      if (update.action === "recovery") {
+        entry.session = { ...entry.session, recovery: update.records ?? [] };
+        return Promise.resolve(entry.session);
+      }
+      const messages = [...entry.session.messages, ...(update.messages ?? [])];
       entry.session = {
         ...entry.session,
         messages,
@@ -224,7 +230,7 @@ it("新会话落库期间仍能并发启动同区和跨区的会话，刷新历�
 
   runFor("第一轮").onText("仅第一轮可见");
   runFor("同工作区").onReasoning?.("仅第二轮思考");
-  runFor("跨工作区").onPlan?.({ steps: [{ title: "独立计划", status: "pending" }] });
+  await runFor("跨工作区").onPlan?.({ steps: [{ title: "独立计划", status: "pending" }] });
   expect(first.store.getState().streaming).toBe("仅第一轮可见");
   expect(second.store.getState().streaming).toBe("");
   expect(second.store.getState().streamingReasoning).toBe("仅第二轮思考");
@@ -236,7 +242,7 @@ it("新会话落库期间仍能并发启动同区和跨区的会话，刷新历�
   expect(await Promise.all([sendFirst, sendSecond, sendOutline])).toEqual([true, true, true]);
   for (const conversation of [first, second, outline.active]) {
     const messages = conversation.store.getState().session?.messages ?? [];
-    expect(messages.map(({ role }) => role)).toEqual(["user", "assistant"]);
+    expect(messages.filter(({ role }) => role !== "notice").map(({ role }) => role)).toEqual(["user", "assistant"]);
   }
 });
 
@@ -259,7 +265,7 @@ it("会话的审批、追问、草稿、提案、压缩和停止互不影响", a
   };
   harness
     .mockImplementationOnce(async (input) => {
-      if (await input.onApproval("list_files", "正文")) input.onProposal(proposal);
+      if (await input.onApproval("list_files", "正文")) await input.onProposal(proposal, { kind: "edit", path: firstPath, base_hash: "hash", content: "提案" }, "manuscript");
       return null;
     })
     .mockImplementationOnce(async (input) => {
@@ -534,8 +540,8 @@ it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8�
     ],
   };
   harness
-    .mockImplementationOnce((input) => {
-      input.onPlan?.(plan);
+    .mockImplementationOnce(async (input) => {
+      await input.onPlan?.(plan);
       input.onNotice("更新计划 · 终稿润色", {
         tool: "update_plan",
         target: "终稿润色",
@@ -543,7 +549,7 @@ it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8�
         summary: "2 步",
         shell: null,
       });
-      return Promise.resolve("已立好计划");
+      return "已立好计划";
     })
     .mockResolvedValueOnce("继续润色结尾");
 
@@ -649,4 +655,174 @@ it("支持向前分页加载更早消息并在增量 append 时保留已加载�
     "继续分析",
     "本段已总结",
   ]);
+});
+
+it("严格模式提案先持久化，重开后重新核对，再由作者决定是否应用", async () => {
+  const proposal: AgentChange = { id: "old-id", kind: "edit", path: firstPath, before: "原稿", after: "提案" };
+  const request = { kind: "edit" as const, path: firstPath, base_hash: "h1", content: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    await input.onProposal(proposal, request, "manuscript");
+    return "已准备提案";
+  });
+  const first = createAgentWorkspace("work").area("manuscript").getState().active;
+  await first.store.getState().send("修改", firstPath, preferences, "strict", apply);
+  const id = first.store.getState().session?.summary.id;
+  if (!id) throw new Error("会话未创建");
+  expect(sessions.get(id)?.session.recovery?.[0]?.request).toEqual(request);
+  expect(first.store.getState().proposals).toEqual([proposal]);
+
+  ipc.agentProposeChange.mockResolvedValue({ ...proposal, id: "new-id" });
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reloaded = area.getState().history[0];
+  if (!reloaded) throw new Error("缺少历史会话");
+  await reloaded.store.getState().load();
+  expect(ipc.agentProposeChange).toHaveBeenCalledWith("work", "manuscript", request);
+  expect(reloaded.store.getState().proposals[0]?.id).toBe("new-id");
+  const accept = vi.fn().mockResolvedValue(undefined);
+  await reloaded.store.getState().decide("new-id", accept);
+  expect(accept).toHaveBeenCalledOnce();
+  expect(sessions.get(id)?.session.recovery).toEqual([]);
+});
+
+it("恢复时文件变化或上次应用中断，不允许重复应用", async () => {
+  const session = saveSession("manuscript");
+  const preview: AgentChange = { id: "old", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  const request = { kind: "edit" as const, path: firstPath, base_hash: "h1", content: "提案" };
+  session.recovery = [
+    { id: "stale", area: "manuscript", request, preview, state: "pending" },
+    { id: "uncertain", area: "manuscript", request, preview, state: "in_flight" },
+  ];
+  ipc.agentProposeChange.mockResolvedValue({ ...preview, id: "changed", before: "已变化" });
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const conv = area.getState().history[0];
+  if (!conv) throw new Error("缺少历史会话");
+  await conv.store.getState().load();
+  expect(ipc.agentProposeChange).toHaveBeenCalledTimes(1);
+  expect(ipc.agentDiscardChange).toHaveBeenCalledWith("changed");
+  expect(conv.store.getState().proposals.every((item) => item.recovery_blocked)).toBe(true);
+  const accept = vi.fn().mockResolvedValue(undefined);
+  await conv.store.getState().decide("recovery:uncertain", accept);
+  expect(accept).not.toHaveBeenCalled();
+  expect(session.recovery).toHaveLength(2);
+  await conv.store.getState().decide("recovery:uncertain");
+  expect(sessions.get(session.summary.id)?.session.recovery).toHaveLength(1);
+});
+
+it("无法保存待审提案时丢弃内存提案，不向用户展示可审批项", async () => {
+  const proposal: AgentChange = { id: "not-saved", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  const baseUpdate = ipc.agentUpdateSession.getMockImplementation();
+  ipc.agentUpdateSession.mockImplementation((...args: unknown[]) => {
+    if ((args[3] as { action: string }).action === "recovery") return Promise.reject(new Error("磁盘不可用"));
+    if (!baseUpdate) throw new Error("missing mock");
+    return baseUpdate(...args) as Promise<AgentSession>;
+  });
+  harness.mockImplementationOnce(async (input) => {
+    await input.onProposal(proposal, { kind: "edit", path: firstPath, base_hash: "h1", content: "提案" }, "manuscript");
+    return null;
+  });
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  await conv.store.getState().send("修改", firstPath, preferences, "strict", apply);
+  expect(ipc.agentDiscardChange).toHaveBeenCalledWith("not-saved");
+  expect(conv.store.getState().proposals).toEqual([]);
+  expect(conv.store.getState().error).toContain("磁盘不可用");
+});
+
+it("生成预览前中断时保留原始请求，重开后重新验证并等待审批", async () => {
+  const request = { kind: "edit" as const, path: firstPath, base_hash: "h1", content: "提案" };
+  const fresh: AgentChange = { id: "verified", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    await input.onProposalIntent?.(request, "manuscript", firstPath);
+    return null;
+  });
+  const original = createAgentWorkspace("work").area("manuscript").getState().active;
+  await original.store.getState().send("修改", firstPath, preferences, "strict", apply);
+  const id = original.store.getState().session?.summary.id;
+  if (!id) throw new Error("会话未创建");
+  expect(sessions.get(id)?.session.recovery?.[0]?.state).toBe("preparing");
+  ipc.agentProposeChange.mockResolvedValue(fresh);
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const conv = area.getState().history[0];
+  if (!conv) throw new Error("缺少历史会话");
+  await conv.store.getState().load();
+  expect(conv.store.getState().proposals).toEqual([fresh]);
+  expect(sessions.get(id)?.session.recovery?.[0]?.state).toBe("pending");
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it("写入结果不确定时禁止重复应用", async () => {
+  const proposal: AgentChange = { id: "safe", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    await input.onProposal(proposal, { kind: "edit", path: firstPath, base_hash: "h1", content: "提案" }, "manuscript");
+    return null;
+  });
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  await conv.store.getState().send("修改", firstPath, preferences, "strict", apply);
+  const id = conv.store.getState().session?.summary.id;
+  if (!id) throw new Error("会话未创建");
+  const accept = vi.fn().mockRejectedValue(new Error("连接中断"));
+  await conv.store.getState().decide("safe", accept);
+  expect(accept).toHaveBeenCalledTimes(1);
+  expect(sessions.get(id)?.session.recovery?.[0]?.state).toBe("in_flight");
+  expect(conv.store.getState().proposals[0]?.recovery_blocked).toBe(true);
+  await conv.store.getState().decide("safe", accept);
+  expect(accept).toHaveBeenCalledTimes(1);
+});
+
+it("保存处理状态失败时不触发实际写入", async () => {
+  const proposal: AgentChange = { id: "safe-write", path: firstPath, kind: "edit", before: "原稿", after: "提案" };
+  harness.mockImplementationOnce(async (input) => {
+    await input.onProposal(proposal, { kind: "edit", path: firstPath, base_hash: "h1", content: "提案" }, "manuscript");
+    return null;
+  });
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  await conv.store.getState().send("修改", firstPath, preferences, "strict", apply);
+  const baseUpdate = ipc.agentUpdateSession.getMockImplementation();
+  ipc.agentUpdateSession.mockImplementation((...args: unknown[]) => {
+    const update = args[3] as { action: string; records?: AgentRecoveryRecord[] };
+    if (update.action === "recovery" && update.records?.some((r) => r.state === "in_flight")) {
+      return Promise.reject(new Error("保存失败"));
+    }
+    if (!baseUpdate) throw new Error("missing mock");
+    return baseUpdate(...args) as Promise<AgentSession>;
+  });
+  const accept = vi.fn().mockResolvedValue(undefined);
+  await conv.store.getState().decide("safe-write", accept);
+  expect(accept).not.toHaveBeenCalled();
+  expect(conv.store.getState().proposals).toEqual([proposal]);
+  expect(conv.store.getState().error).toContain("保存失败");
+});
+
+it("任务尚未结束时已保存每步进度与计划", async () => {
+  const waiting = deferred<string>();
+  harness.mockImplementationOnce(async (input) => {
+    input.onNotice("已经读取原稿");
+    await input.onStepCheckpoint?.();
+    await input.onPlan?.({ title: "未完成计划", steps: [{ title: "继续", status: "pending" }] });
+    return waiting.promise;
+  });
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  const sending = conv.store.getState().send("长任务", firstPath, preferences, "strict", apply);
+  await vi.waitFor(() => expect(conv.store.getState().session?.messages.some((m) => m.plan?.title === "未完成计划")).toBe(true));
+  expect(conv.store.getState().busy).toBe(true);
+  expect(conv.store.getState().session?.messages.some((m) => m.content === "已经读取原稿")).toBe(true);
+  waiting.resolve("完成");
+  await sending;
+});
+
+it("最新计划位于分页窗口之外时仍能恢复并继续", async () => {
+  const session = saveSession("manuscript");
+  session.messages = [{ role: "user", content: "最近对话" }];
+  session.oldest_seq = 80;
+  session.has_more = true;
+  session.latest_plan = { title: "旧页中的计划", steps: [{ title: "后续工作", status: "pending" }] };
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const conv = area.getState().history[0];
+  if (!conv) throw new Error("缺少历史会话");
+  await conv.store.getState().load();
+  expect(conv.store.getState().plan?.title).toBe("旧页中的计划");
+  expect(conv.store.getState().canContinue).toBe(true);
 });

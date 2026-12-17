@@ -107,3 +107,17 @@ it("内容过大时在请求前停止，避免产生无限次模型调用", asyn
   })).rejects.toThrow("需要整理的内容过多");
   expect(agentComplete).not.toHaveBeenCalled();
 });
+
+it("预留配置的输出空间，不足时不发出压缩请求", async () => {
+  const input = [{ role: "user" as const, content: "正文".repeat(1500) }];
+  await expect(compactConversation({ messages: input, preferences, contextWindowTokens: 4096, maxOutputTokens: 4000, mode: "manual" })).rejects.toThrow("空间不足");
+  expect(agentComplete).not.toHaveBeenCalled();
+  await compactConversation({ messages: input, preferences, contextWindowTokens: 8192, maxOutputTokens: 6000, mode: "manual" });
+  const requests = agentComplete.mock.calls.map(([raw]) => JSON.parse(String(raw)) as {messages: {content: string}[]});
+  expect(requests.length).toBeGreaterThan(1);
+  for (const req of requests) {
+    const encoder = new TextEncoder();
+    const inputBytes = req.messages.reduce((sum, msg) => sum + encoder.encode(msg.content).length, 0);
+    expect(inputBytes + 6000 + 512).toBeLessThanOrEqual(8192);
+  }
+});

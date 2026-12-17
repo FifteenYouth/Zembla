@@ -20,14 +20,15 @@ const summaryResponseSchema = z.object({
 });
 
 const compactSystemPrompt = [
-  "你是长篇写作助手的会话摘要器。请将以下尚未归档的历史对话压缩为高密度中文工作记忆，供后续写作与审稿无损接续。",
+  "你是长篇写作助手的会话摘要器。请将以下尚未归档的历史对话压缩为高密度中文工作记忆，供后续写作与审稿尽可能准确地接续；摘要可能遗漏细节。",
   "必须保留以下 5 类关键信息（每类仅写确认存在的事实，不得编造）：",
   "1. 作品核心设定、时间线与人物当前状态；",
   "2. 作者已明确确认的剧情走向、文风要求与禁改约束；",
   "3. 本阶段涉及的作品相对路径（`正文/...`、`设定/...`、`资料/...`）、重要改动结果或待处理提案；",
   "4. 尚未解决的审稿意见、伏笔核查结论与待办步骤；",
   "5. 外部考据的关键事实与来源链接。",
-  "直接输出简洁结构化的中文摘要，控制在 800 字以内。",
+  "不确定的信息须标明不确定；不要把助手的推测写成作者确认的决定。",
+  "直接输出简洁结构化的中文摘要，保留证据与未解决事项。",
 ].join("\n");
 
 // 对输入使用保守的 UTF-8 字节预算，并为系统指令、摘要和模型输出留出空间。
@@ -36,13 +37,24 @@ async function summarizeTranscript(
   transcriptParts: string[],
   preferences: AgentSession["preferences"],
   contextWindowTokens?: number | null,
+  maxOutputTokens?: number | null,
   signal?: AbortSignal,
 ): Promise<string> {
   const encoder = new TextEncoder();
+  const window = inferContextWindow(preferences.model, contextWindowTokens);
+  const outputReserve = typeof maxOutputTokens === "number" && maxOutputTokens > 0
+    ? Math.ceil(maxOutputTokens)
+    : Math.min(2048, Math.floor(window * 0.25));
+  // Tokens are provider-specific. UTF-8 bytes form a conservative input budget;
+  // explicitly reserve configured output and protocol overhead, then fail closed.
   const budget = Math.min(
     24_000,
-    Math.floor(inferContextWindow(preferences.model, contextWindowTokens) * 0.4),
+    Math.floor(window * 0.4),
+    window - outputReserve - encoder.encode(compactSystemPrompt).length - 1024,
   );
+  if (budget < 256) throw new Error(tc.compactNoSpace);
+  const summaryLimit = Math.max(40, Math.min(800, Math.floor(budget / 8)));
+  const systemPrompt = `${compactSystemPrompt}\n摘要尽量控制在 ${summaryLimit} 字以内。`;
   const transcript = transcriptParts.join("\n\n---\n\n");
   // Avoid an unexpectedly unbounded number of paid model requests. The original
   // conversation remains available if this conservative limit is exceeded.
@@ -73,7 +85,7 @@ async function summarizeTranscript(
     if (!chunk.length) throw new Error(tc.compactFailed);
     const payload = JSON.stringify({
       messages: [
-        { role: "system", content: compactSystemPrompt },
+        { role: "system", content: systemPrompt },
         { role: "user", content: prefix + chunk.join("") },
       ],
       tools: [],
@@ -102,11 +114,13 @@ export async function compactConversation({
   signal,
   onUsage,
   contextWindowTokens,
+  maxOutputTokens,
 }: {
   messages: AgentMessage[];
   preferences: AgentSession["preferences"];
   keepRecentTurns?: number;
   contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
   mode: "auto" | "manual";
   signal?: AbortSignal;
   onUsage?: (beforeTokens: number, afterTokens: number) => void;
@@ -159,6 +173,7 @@ export async function compactConversation({
     transcriptParts,
     preferences,
     contextWindowTokens,
+    maxOutputTokens,
     signal,
   );
 
@@ -194,10 +209,12 @@ export async function compactRuntimeMessages({
   signal,
   onUsage,
   contextWindowTokens,
+  maxOutputTokens,
 }: {
   messagesToCompact: RuntimeModelMessage[];
   keptPersistedCount?: number;
   contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
   preferences: AgentSession["preferences"];
   mode: "auto" | "manual";
   signal?: AbortSignal;
@@ -251,6 +268,7 @@ export async function compactRuntimeMessages({
     transcriptParts,
     preferences,
     contextWindowTokens,
+    maxOutputTokens,
     signal,
   );
 

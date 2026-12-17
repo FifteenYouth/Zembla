@@ -1768,6 +1768,11 @@ function Proposal({
           {t.pendingApproval}
         </span>
       </div>
+      {proposal.recovery_blocked && (
+        <p role="alert" className="text-[12px] text-danger">
+          上次处理可能中断，或文件已发生变化。请先检查文件；这条修改不能直接应用，可查看预览后舍弃并重新生成。
+        </p>
+      )}
       <ChangePreview proposal={proposal} />
       <div className="flex justify-end gap-2">
         <button type="button" disabled={disabled} onClick={() => onDecide()} className={button}>
@@ -1776,7 +1781,7 @@ function Proposal({
         {isTrash ? (
           <button
             type="button"
-            disabled={disabled || readOnly}
+            disabled={disabled || readOnly || proposal.recovery_blocked}
             onClick={() => trashDialog.current?.showModal()}
             className={button}
           >
@@ -1785,7 +1790,7 @@ function Proposal({
         ) : (
           <button
             type="button"
-            disabled={disabled || readOnly}
+            disabled={disabled || readOnly || proposal.recovery_blocked}
             onClick={() => onDecide({ kind: "write" })}
             className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
           >
@@ -1842,7 +1847,7 @@ function ChangeSetItem({
           {isTrash ? (
             <button
               type="button"
-              disabled={disabled || readOnly}
+              disabled={disabled || readOnly || proposal.recovery_blocked}
               onClick={() => trashDialog.current?.showModal()}
               className="rounded-sm border border-danger/40 px-2 py-1 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
             >
@@ -1851,7 +1856,7 @@ function ChangeSetItem({
           ) : (
             <button
               type="button"
-              disabled={disabled || readOnly}
+              disabled={disabled || readOnly || proposal.recovery_blocked}
               onClick={() => onDecide({ kind: "write" })}
               className="rounded-sm bg-accent px-2 py-1 text-[11px] text-white hover:opacity-90 disabled:opacity-50"
             >
@@ -1860,6 +1865,9 @@ function ChangeSetItem({
           )}
         </div>
       </div>
+      {proposal.recovery_blocked && (
+        <p role="alert" className="text-[12px] text-danger">上次处理可能中断，或文件已变化。请检查文件；此修改不能直接应用，可查看预览后舍弃并重新生成。</p>
+      )}
       {hasPreview && (
         <details className="text-[12px]">
           <summary className="cursor-pointer text-[11px] text-ink-soft hover:text-ink">
@@ -1955,7 +1963,7 @@ function ChangeSetPanel({
 }) {
   const title = t.changeSetTitle(proposals.length);
   const hasTrash = proposals.some((item) => item.kind === "trash");
-  const hasNonTrash = proposals.some((item) => item.kind !== "trash");
+  const hasNonTrash = proposals.some((item) => item.kind !== "trash" && !item.recovery_blocked);
 
   return (
     <section

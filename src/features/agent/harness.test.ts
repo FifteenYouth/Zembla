@@ -121,7 +121,7 @@ it("读稿并生成修改建议，工具循环不执行写入", async () => {
     base_hash: hash,
     content: "改稿",
   });
-  expect(onProposal).toHaveBeenCalledWith(proposal);
+  expect(onProposal).toHaveBeenCalledWith(proposal, expect.any(Object), "manuscript", undefined);
   expect(commands.agentApplyChange).not.toHaveBeenCalled();
   expect(commands.agentComplete).toHaveBeenNthCalledWith(
     1,
@@ -1141,7 +1141,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
       snapshot_id: "snap-1",
       base_hash: hash,
     });
-    expect(onProposal).toHaveBeenCalledWith(restoreProposal);
+    expect(onProposal).toHaveBeenCalledWith(restoreProposal, expect.any(Object), "manuscript", undefined);
     expect(commands.agentAddAnnotation).toHaveBeenCalledWith("work", "manuscript", {
       file: path,
       quote: "旧句",
@@ -1293,7 +1293,7 @@ it("在接近上下文上限时触发自动压缩并向主循环注入摘要", a
     { length: 8 },
     (_, idx) => ({
       role: idx % 2 === 0 ? "user" : "assistant",
-      content: `第 ${idx + 1} 轮长段落：${"雨夜灯影与人物对话细节。".repeat(220)}`,
+      content: `第 ${idx + 1} 轮长段落：${"雨夜灯影与人物对话细节。".repeat(120)}`,
     }),
   );
 
@@ -2432,4 +2432,21 @@ it("单条最新消息超出体积限制时拒绝请求，不发送不完整内�
     onProposal: vi.fn(), onText: vi.fn(), onNotice: vi.fn(),
   })).rejects.toThrow(zhCN.agent.contextWindow.latestMessageTooLarge);
   expect(commands.agentComplete).not.toHaveBeenCalled();
+});
+
+it("严格模式先保存提案意图，再生成预览并保存待确认状态", async () => {
+  const events: string[] = [];
+  const options = scenario("strict");
+  options.onApproval.mockResolvedValue(true);
+  commands.agentComplete.mockResolvedValueOnce(read).mockResolvedValueOnce(edit).mockResolvedValueOnce(done);
+  commands.agentReadFile.mockResolvedValue({ text: "原文", hash, read_only: false });
+  commands.agentProposeChange.mockImplementation(() => { events.push("preview"); return Promise.resolve(proposal); });
+  await runHarness({ ...options,
+    onProposalIntent: () => { events.push("intent"); return Promise.resolve("intent-id"); },
+    onProposal: (_proposal, _request, _area, id) => { expect(id).toBe("intent-id"); events.push("saved"); return Promise.resolve(); },
+    onStepCheckpoint: () => { events.push("checkpoint"); return Promise.resolve(); },
+  });
+  expect(events.indexOf("intent")).toBeLessThan(events.indexOf("preview"));
+  expect(events.indexOf("preview")).toBeLessThan(events.indexOf("saved"));
+  expect(events.lastIndexOf("checkpoint")).toBeGreaterThan(events.indexOf("saved"));
 });
