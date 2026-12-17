@@ -20,23 +20,26 @@
 
 ### Home 与后台会话（2026-12-16）
 
-- Home 入口迁至顶部标题栏品牌右侧，左侧栏集中展示六个作品分区的目录和文件，右侧直接进入总领助手 **Folio**。原 Preference 会话继续使用 `preference` 区域键，保留历史记录。Folio 可用 16 项工具，含资料列举与文本提取，不能直接改稿。Preference 保留作品概况、全书总纲和助手/指南总览。
+- Home 入口迁至顶部标题栏品牌右侧，左侧栏集中展示六个作品分区的目录和文件，右侧直接进入总领助手 **Folio**。原 Preference 会话继续使用 `preference` 区域键，保留历史记录。Folio 可用 17 项工具，含作品决定提议、资料列举与文本提取，不能直接改稿。Preference 保留作品概况、全书总纲和助手/指南总览。
 - 分区助手可在侧栏与右侧全宽之间切换。展开时保留编辑器实例。切区、收起面板和切换对话均保留运行任务，历史列表标出运行和待处理状态。每个会话独立管理草稿、流式消息、审批、提案和停止操作。关闭作品时清理任务，退出应用后不继续执行。
 - [会话管理](src/features/agent/store.ts) 在发送时保存编辑器上下文和权限。后台对话不会主动切换当前文稿。[App.tsx](src/app/App.tsx) 按顺序应用并发会话的文件变更，执行前检查取消信号、作品实例和编辑器状态，再由 Rust 校验提案与基准哈希。
 - [模型等待与取消](src/features/agent/model-request.ts) 与 `agent_cancel_complete` 协同工作：停止或中止信号触发时通过 `CancelToken`（`tokio::select!`）即时断开 Rust 侧底层 HTTP 连接与 SSE 读流。并发回归使用模拟模型响应，真实服务商与 Windows 原生窗口仍需联调。
 
-### 作品决定（实验分支）
+### 作品决定
 
 - 对话顶部的「作品决定」允许作者手动记录、修改和移除已确认事项；决定按作品保存，各区助手后续发送时获取。记录过多时受上下文预算限制，优先加载最近保存的决定；暂不自动从对话识别、保留修订历史或按语义检索。
-- 迁移 0006 将作品数据库升级到 v6，旧版应用无法打开升级后的数据库；测试前先备份作品。真实 Windows 桌面端和模型服务商仍待验证。
+- 助手提议的决定由作者逐条确认。预览标明「作品决定内容」，过程卡片单独展示作品决定及处理结果，与跨作品个人记忆分开。
+- 迁移 0006 将作品数据库升级到 v6，旧版应用无法打开升级后的数据库。试用前先备份作品。已用 Windows 桌面端和本机模拟服务验证，真实模型服务商仍待验证。
 
-### 长程可靠性修复（实验分支）
+### 长程会话与中断恢复
 
+- 界面默认加载最近 80 条消息。发送、续跑和手动压缩共用 [历史读取逻辑](src/features/agent/store.ts)，没有摘要时向前补齐历史，有摘要时使用存储层保留的最新摘要、保留轮次及后续消息。分页不连续时中止操作并保留草稿。请求因体积限制截断时提醒作者，禁止用截断片段生成新的自动压缩记录。
+- [会话存储](crates/storage/src/agent/conversations.rs) 在会话 JSON 中返回 `has_unanswered_user`，按整段会话最后一条非过程消息判断。即使首屏全是工具记录也能提示手动继续，无需额外迁移。旧版本已生成的摘要不会自动重写。
 - 压缩输入按预算分段，失败或历史超限时提示；资料重复提取使用缓存。摘要仍可能丢失早期决定，不能代替独立决策账本；预算估算不是精确的模型 tokenizer。
 - 严格模式下，待确认文件修改在生成预览前记录、预览后持久化；重新打开时重新验证，不自动应用。若上次操作的结果不确定，禁止直接重复应用，须检查文件并舍弃后重新生成。
 - 自动和完全模式的文件修改也在预览前保存意图、写入前记录进行中，步骤结果落盘后才清除记录。中断或写入结果不确定时展示原预览并禁止直接重复应用，须检查文件后处理；不自动重放。Shell 和其他外部副作用不在此保障范围。
 - 每个工具步骤和更新计划时保存过程记录；最新计划单独存储，不受消息分页影响。重开时未得到最终回复的会话可手动继续，不能恢复中断时尚未完成的模型回复或自动重放整个任务。
-- 迁移 0005 升级作品数据库至 v5（当前另有 0006 升级至 v6）；旧版程序不支持打开更高版本的数据库。测试前请备份作品，并优先使用副本。Windows 桌面端和真实服务商场景仍待实测。
+- 迁移 0005 新增会话恢复表并回填最新计划。在 Windows 桌面端用本机模拟服务复测了 182 条记录的跨页续跑、92 条消息的手动压缩和 88 条连续工具记录后的恢复。重启后仍能带入首条约束或其摘要。
 
 ### 多轮长对话全阶段加固（2026-12-17，Q1–Q10）
 
@@ -81,8 +84,8 @@
 ## 4. 验证状态与回归测试入口
 
 - **最近一次验证结果（`2026-12-17`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**21 个测试文件 / 221 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**205/205 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (17/17)、`zembla-snapshot` (9/9)、`zembla-storage --lib` (115/115)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**22 个测试文件 / 258 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**211/211 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (17/17)、`zembla-snapshot` (9/9)、`zembla-storage --lib` (121/121)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
 - **核心回归入口**：
   - 前端：[App.test.tsx](src/app/App.test.tsx)、[Forge 协议](src/features/forge/protocol.test.ts)、[会话隔离](src/features/agent/store.test.ts)、[Home 文件树](src/features/workspace/home-file-tree.test.tsx)、[harness.test.ts](src/features/agent/harness.test.ts)、[Editor.test.tsx](src/features/editor/Editor.test.tsx)、[Welcome.test.tsx](src/features/welcome/Welcome.test.tsx)、[roundtrip.test.ts](src/features/editor/roundtrip.test.ts)
   - 后端：[flat_work_folders.rs](crates/storage/tests/flat_work_folders.rs)、[t2_1a_recovery.rs](crates/storage/tests/t2_1a_recovery.rs)、[t2_5_links.rs](crates/storage/tests/t2_5_links.rs)、[t3_1_file_io.rs](crates/storage/tests/t3_1_file_io.rs)、[t3_5_watcher_conflict.rs](crates/storage/tests/t3_5_watcher_conflict.rs)

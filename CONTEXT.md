@@ -42,7 +42,7 @@
 
 | 术语 | 含义与行为 |
 |---|---|
-| **Harness** | 按工作区域绑定的写作 AI 助手体系，默认命名为 **Folio / Quill / Arc / Lore / Atlas / Rubric**（支持全局与仅当前作品自定义覆盖），现已落地 P0–P3、共享指南委派与跨作品记忆共 **38 项工具**（前端循环、压缩监控与调研/指南子任务在 `src/features/agent/`，工具与资料后端在 `crates/storage/src/agent*`、`crates/snapshot/`、`crates/llm-proxy/`） |
+| **Harness** | 按工作区域绑定的写作 AI 助手体系，默认命名为 **Folio / Quill / Arc / Lore / Atlas / Rubric**（支持全局与仅当前作品自定义覆盖），现已落地 P0–P3、共享指南委派、跨作品记忆与作品决定共 **39 项工具**（前端循环、压缩监控与调研/指南子任务在 `src/features/agent/`，工具与资料后端在 `crates/storage/src/agent*`、`crates/snapshot/`、`crates/llm-proxy/`） |
 | **跨作品个性档案与动态记忆** | 应用配置目录 `agents/` 中的 `user.md` 由所有助手共享。界面称为 `soul.md` 的个性档案按角色保存为 `preference.md`、`manuscript.md`、`outline.md`、`entry.md`、`board.md`、`guide.md`，每份档案上限 32 KiB。所有助手都可调用 `update_agent_memory`。消极模式仅按要求提议，主动模式可自行提议，两者均需确认。自由模式自动写入。冲突时以当前作品指南为准。 |
 | **附件与引用** | 上传或粘贴文件会在作品资料目录的 `附件/` 下生成副本。拖入作品文件即可按原路径引用，右键引用选区会捕获当时的文本。图片在会话中显示缩略图。移除草稿中的附件或引用不会删除作品文件。 |
 | **后台会话** | 当前作品中暂时离开对话界面后仍在执行的会话。不同会话可以并发，同一会话一次只运行一轮。审批、追问、提案、草稿和停止信号分别归属各自的会话 |
