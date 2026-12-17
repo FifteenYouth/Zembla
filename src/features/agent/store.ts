@@ -98,6 +98,9 @@ interface AgentState {
   error: string;
   load: () => Promise<void>;
   loadOlder: () => Promise<void>;
+  refreshDecisions: () => Promise<void>;
+  saveDecision: (content: string, id?: string) => Promise<boolean>;
+  removeDecision: (id: string) => Promise<void>;
   setDraft: (value: string) => void;
   setModelChoice: (providerId: string, model: string) => void;
   setEffortChoice: (effort: AgentEffort) => void;
@@ -336,6 +339,34 @@ function createAgentSessionStore(
           }
         }, t.historyFailed);
       },
+      refreshDecisions: async () => {
+        const session = get().session;
+        if (!session || get().busy) return;
+        await perform(async (isCurrent) => {
+          const updated = await agentLoadSession(workId, area, session.summary.id);
+          if (isCurrent()) setSession(updated);
+        }, t.decisionsSaveFailed);
+      },
+      saveDecision: async (content, decisionId) => {
+        const session = get().session;
+        if (!session || get().busy || !content.trim()) return false;
+        let saved = false;
+        await perform(async (isCurrent) => {
+          const updated = await agentUpdateSession(workId, area, session.summary.id, {
+            action: "save_decision", id: decisionId ?? null, content: content.trim(),
+          });
+          if (isCurrent()) { setSession(updated); saved = true; }
+        }, t.decisionsSaveFailed);
+        return saved;
+      },
+      removeDecision: async (decisionId) => {
+        const session = get().session;
+        if (!session || get().busy) return;
+        await perform(async (isCurrent) => {
+          const updated = await agentUpdateSession(workId, area, session.summary.id, { action: "remove_decision", id: decisionId });
+          if (isCurrent()) setSession(updated);
+        }, t.decisionsSaveFailed);
+      },
       loadOlder: async () => {
         const currentSession = get().session;
         const currentOldest = currentSession?.oldest_seq ?? 0;
@@ -571,6 +602,7 @@ function createAgentSessionStore(
               editorContext,
               skillTree,
               currentPlan: get().plan,
+              workDecisions: saved.decisions ?? [],
               allowShell: usePreferences.getState().prefs.shell,
               contextWindowTokens: activeAdvanced?.context_window_tokens ?? null,
               maxOutputTokens: activeAdvanced?.max_output_tokens ?? null,

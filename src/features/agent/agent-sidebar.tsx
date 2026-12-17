@@ -171,6 +171,9 @@ export function AgentSidebar({
     [folders, area, panel],
   );
   const references = { lookup, onOpen: onOpenReference };
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
+  const [decisionDraft, setDecisionDraft] = useState("");
+  const [editingDecision, setEditingDecision] = useState<string | undefined>();
   const [providers, setProviders] = useState<AgentSettingsStatus[]>([]);
   const [configError, setConfigError] = useState("");
   const [areaSkills, setAreaSkills] = useState<{
@@ -590,6 +593,10 @@ export function AgentSidebar({
             <MessageSquare size={16} strokeWidth={1.6} aria-hidden="true" />
           </button>
         )}
+        {panel === "chat" && (
+          <button type="button" className={button} aria-expanded={decisionsOpen}
+            onClick={() => { if (!decisionsOpen) void store.getState().refreshDecisions(); setDecisionsOpen(!decisionsOpen); }}>{t.decisionsTitle}</button>
+        )}
         {onToggleExpanded && (
           <button
             type="button"
@@ -618,6 +625,29 @@ export function AgentSidebar({
           </button>
         )}
       </header>
+
+      {panel === "chat" && decisionsOpen && (
+        <section aria-label={t.decisionsTitle} className="shrink-0 max-h-64 overflow-y-auto border-b border-line p-3 text-[12px]">
+          <p className="mb-2 text-ink-soft">{t.decisionsIntro}</p>
+          {!session && <p className="text-ink-soft">{t.decisionsNeedsSession}</p>}
+          {session && <>
+            <ul className="space-y-2">{(session.decisions ?? []).map((decision) => (
+              <li key={decision.id} className="rounded border border-line p-2">
+                <p className="whitespace-pre-wrap">{decision.content}</p>
+                {!readOnly && <div className="mt-1 flex gap-2">
+                  <button type="button" disabled={busy} className={button} onClick={() => { setEditingDecision(decision.id); setDecisionDraft(decision.content); }}>{t.decisionsEdit}</button>
+                  <button type="button" disabled={busy} className={button} onClick={() => void store.getState().removeDecision(decision.id)}>{t.decisionsRemove}</button>
+                </div>}
+              </li>
+            ))}</ul>
+            {!readOnly && <div className="mt-2 space-y-2">
+              <textarea aria-label={t.decisionsPlaceholder} placeholder={t.decisionsPlaceholder} maxLength={1000} value={decisionDraft} onChange={(event) => setDecisionDraft(event.target.value)} className="w-full rounded border border-line bg-bg p-2" />
+              <button type="button" className={button} disabled={busy || !decisionDraft.trim()} onClick={() => { void store.getState().saveDecision(decisionDraft, editingDecision).then((saved) => { if (saved) { setDecisionDraft(""); setEditingDecision(undefined); } }); }}>{editingDecision ? t.decisionsUpdate : t.decisionsSave}</button>
+              {editingDecision && <button type="button" className={button} onClick={() => { setDecisionDraft(""); setEditingDecision(undefined); }}>{t.decisionsCancel}</button>}
+            </div>}
+          </>}
+        </section>
+      )}
 
       {panel === "history" && (
         <div className="min-h-0 flex-1 overflow-auto px-3 py-3">

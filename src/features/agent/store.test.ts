@@ -826,3 +826,24 @@ it("最新计划位于分页窗口之外时仍能恢复并继续", async () => {
   expect(conv.store.getState().plan?.title).toBe("旧页中的计划");
   expect(conv.store.getState().canContinue).toBe(true);
 });
+
+it("作者保存的决定在下一轮对话交给助手参考", async () => {
+  const conv = createAgentWorkspace("work").area("manuscript").getState().active;
+  harness.mockResolvedValue("好的");
+  await conv.store.getState().send("开始", firstPath, preferences, "strict", apply);
+  const base = ipc.agentUpdateSession.getMockImplementation();
+  ipc.agentUpdateSession.mockImplementation((...args: unknown[]) => {
+    const update = args[3] as { action: string; content?: string };
+    if (update.action === "save_decision") {
+      const entry = sessions.get(String(args[2]));
+      if (!entry) throw new Error("没有会话");
+      entry.session = { ...entry.session, decisions: [{ id: "d1", content: update.content ?? "", source_conversation_id: entry.session.summary.id, updated_at: "2026-12-17" }] };
+      return Promise.resolve(entry.session);
+    }
+    if (!base) throw new Error("没有模拟");
+    return base(...args) as Promise<AgentSession>;
+  });
+  expect(await conv.store.getState().saveDecision("固定第三人称")).toBe(true);
+  await conv.store.getState().send("继续", firstPath, preferences, "strict", apply);
+  expect(runFor("继续").workDecisions?.[0]?.content).toBe("固定第三人称");
+});
