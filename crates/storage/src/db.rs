@@ -19,10 +19,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
         4,
         include_str!("../migrations/0004_conversation_messages.sql"),
     ),
+    (
+        5,
+        include_str!("../migrations/0005_conversation_recovery.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 4;
+pub const LATEST_SCHEMA_VERSION: i32 = 5;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -221,6 +225,7 @@ mod tests {
                 "work_snapshots",
                 "conversations",
                 "conversation_messages",
+                "conversation_recovery",
                 "annotations",
                 "proposals",
                 "file_ops",
@@ -259,6 +264,38 @@ mod tests {
             .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn migrates_v4_latest_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            for &(_, sql) in &MIGRATIONS[..4] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.execute("INSERT INTO conversations (id, mode, title, created_at, updated_at, messages, harness_settings) VALUES ('conv-v4', 'harness', '旧会话', '2026-12-16', '2026-12-16', '[]', '{}')", []).unwrap();
+            for (seq, title) in [(0, "旧计划"), (1, "最新计划")] {
+                let payload = serde_json::json!({"role":"notice", "content":"计划", "plan":{"title":title, "steps":[{"title":"继续", "status":"pending"}]}}).to_string();
+                conn.execute("INSERT INTO conversation_messages (conversation_id, seq, role, payload, created_at) VALUES ('conv-v4', ?1, 'notice', ?2, '2026-12-16')", rusqlite::params![seq, payload]).unwrap();
+            }
+        }
+        let db = WorkDb::open(&db_path).unwrap();
+        db.with_conn(|conn| {
+            let plan: String = conn.query_row(
+                "SELECT latest_plan FROM conversation_recovery WHERE conversation_id = 'conv-v4'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&plan)?["title"],
+                "最新计划"
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
