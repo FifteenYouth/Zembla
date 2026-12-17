@@ -28,7 +28,7 @@ d:\Codes\Zembla\
 │   ├── ipc/                     # tauri-specta 生成绑定 bindings.ts（禁手改）与 client.ts
 │   ├── ui/theme.css             # 六套浅/深全局配色令牌与编辑器 CSS
 │   └── i18n/zh-CN.ts            # 统一简体中文文案词典
-├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 109 命令注册、WorkServices、CSP/Capabilities）
+├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 110 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Forge 视图规范、Skill 元数据/解析、Agent 个性档案、frontmatter、大纲、双链、字数，无 I/O）
 │   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / attachment / skills & materials 后端）
@@ -43,12 +43,12 @@ d:\Codes\Zembla\
 
 ---
 
-## 2. 分层架构、入口与 109 个 IPC 命令
+## 2. 分层架构、入口与 110 个 IPC 命令
 
 ```text
 React / Zustand ──► src/ipc/client.ts (Zod) ──► src/ipc/bindings.ts
                                                       │
-src-tauri/src/lib.rs (build_bindings: 109 命令) ◄─────┘
+src-tauri/src/lib.rs (build_bindings: 110 命令) ◄─────┘
         ├──► crates/llm-proxy          (无内部存储依赖)
         ├──► crates/snapshot ──┐
         └──► crates/storage ◄──┘──► crates/core (纯逻辑，零 I/O)
@@ -56,7 +56,7 @@ src-tauri/src/lib.rs (build_bindings: 109 命令) ◄─────┘
 
 - **双进程启动与关窗拦截**：[main.rs](src-tauri/src/main.rs) → [lib.rs](src-tauri/src/lib.rs) 设置 Windows `AppUserModelID` 与任务栏大小图标、注入 `WorkServices`（[state.rs](src-tauri/src/state.rs) 持有 `manager`、`settings`、`watcher`、`agent_changes`、`agent_commands`、`allow_close`），Debug 启动自动导出 [bindings.ts](src/ipc/bindings.ts)。关闭主窗口时若 `allow_close == false`，先拦截并发出 `app:close-requested`（[events.rs](src-tauri/src/events.rs)），等待前端保存未落盘正文（最多 5 秒）后再调 `app_confirm_close` 退出。
 - **权限隔离**：[main.json](src-tauri/capabilities/main.json) 不赋予前端 `tauri-plugin-fs` 权限；[tauri.conf.json](src-tauri/tauri.conf.json) 的 CSP 禁用前端直连外网（仅放行 `frame-src 'self' blob:;` 用于严格沙箱化 `<iframe sandbox="allow-scripts">` 渲染工作台自定义 HTML 视图）。
-- **109 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L317)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（45，新增 `agent_cancel_complete`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
+- **110 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L318)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（46，含 `agent_cancel_complete` 与 `agent_load_session_messages`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
 - **原生事件**（[events.rs](src-tauri/src/events.rs)）：活跃发出 `fs:changed`、`fs:renamed`、`app:close-requested`；`work:validated` 与 `index:progress` 为预留常量。
 
 ---
@@ -66,7 +66,7 @@ src-tauri/src/lib.rs (build_bindings: 109 命令) ◄─────┘
 - **欢迎页与作品会话**：[Welcome.tsx](src/features/welcome/Welcome.tsx) 经 [work.rs](src-tauri/src/commands/work.rs) 与 [work_access.rs](crates/storage/src/work_access.rs) 处理创建、打开、无损导入已有文件夹与整部作品移入 Windows 回收站。打开时由 [WorkSession](crates/storage/src/work_session.rs) 与 [WorkManager](crates/storage/src/work_manager.rs) 获取 `.zembla/lock` 排他锁、执行 SQL 迁移（[db.rs](crates/storage/src/db.rs)）、`recover_pending_ops()`（[op_log.rs](crates/storage/src/op_log.rs)）、`scan_work()`（[index.rs](crates/storage/src/index.rs)）并启动 [WorkWatcher](crates/storage/src/watcher.rs)。
 - **工作区、Before、Forge、Tutorial 与 Preference**：[TitleBar.tsx](src/app/TitleBar.tsx) 承接 `Home` 全局视图按钮；[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx) 复用 `ActivityRailView`（[ActivityRail.tsx](src/features/tree/ActivityRail.tsx)）渲染可折叠可调宽导航栏，提供 After/Vague/Before/Forge/Tutorial/Preference 六个一级栏位。Before 下的设定与资料由 **Lore** 共同服务，拆成两个视图。加上标题栏的 Home，全局共 8 项 `WorkspaceView`。[Home 文件树](src/features/workspace/home-file-tree.tsx) 展示六个分区，右侧常驻 **Folio**。After/Vague 使用 [writing-file-tree.tsx](src/features/workspace/writing-file-tree.tsx) 与 [work_folders.rs](crates/storage/src/work_folders.rs)；Before 由 [entry-library.tsx](src/features/workspace/entry-library.tsx)、[entry-dialog.tsx](src/features/workspace/entry-dialog.tsx) 与 [material-shelf.tsx](src/features/workspace/material-shelf.tsx)、[material-library.tsx](src/features/workspace/material-library.tsx) 支撑；**Forge**（[ForgeSidebar.tsx](src/features/forge/ForgeSidebar.tsx)、[ForgeWorkspaceView.tsx](src/features/forge/ForgeWorkspaceView.tsx)、[forge/store.ts](src/features/forge/store.ts)、[renderers/registry.ts](src/features/forge/renderers/registry.ts) 与后端 [core/forge.rs](crates/core/src/forge.rs)、[storage/forge.rs](crates/storage/src/forge.rs)、[commands/forge.rs](src-tauri/src/commands/forge.rs)）支持单文件 `*.forge.json` 与 `forge.json + data.json + view.html` 交互包，提供关系图/时间线/矩阵内建原语、`sandbox:html` 隔离 `Blob` iframe 桥接及 `plugin:*/*` 扩展注册槽位；**Preference**（[PreferenceSidebar.tsx](src/features/preference/PreferenceSidebar.tsx)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)）展示与编辑全书元数据、全书总纲 `指南/SKILL.md`（同步 `zembla.json` 书名）与助手/指南总览；**Tutorial**（[SkillTreeSidebar.tsx](src/features/skills/SkillTreeSidebar.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills/store.ts](src/features/skills/store.ts)）默认呈现「写作指南合集」总览，管理四大分卷指南（兼容旧 `指南/资料/`）及其任意深度专项技能。切区由 [useWorkspaceFolder.ts](src/features/workspace/useWorkspaceFolder.ts) 保护未保存稿件。
 - **双模编辑器与往返**：[EditorPane.tsx](src/features/editor/EditorPane.tsx) 挂载 [EditEditor.tsx](src/features/editor/EditEditor.tsx)（Milkdown）或 [SourceEditor.tsx](src/features/editor/SourceEditor.tsx)（CodeMirror 6）以及可折叠批注栏 [AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)。[editor/store.ts](src/features/editor/store.ts) 维护 默认 1.5s 自动保存、300ms 字数统计防抖（前后端共享口径：[wordcount.ts](src/features/editor/wordcount.ts) / [wordcount.rs](crates/core/src/wordcount.rs)）、IME 保护、并发保存合并、行号滚动定位与实时选区上下文；[markdown.ts](src/features/editor/markdown.ts)、[markdown-source.ts](src/features/editor/markdown-source.ts)、[frontmatter.ts](src/features/editor/frontmatter.ts) 与 [outline.ts](src/features/outline/outline.ts) 保障往返字节无损。
-- **安全写盘、数据库与快照**：[WorkRoot](crates/storage/src/work_fs.rs) 与 [atomic_write](crates/storage/src/atomic.rs)（同目录临时文件 + `MoveFileExW` 重试）负责所有写盘，[encoding.rs](crates/storage/src/encoding.rs) 与 [file_io.rs](crates/storage/src/file_io.rs) 保留原始 BOM/CRLF 与编码安全。[0001_init.sql](crates/storage/migrations/0001_init.sql)、[0002_file_ops_log.sql](crates/storage/migrations/0002_file_ops_log.sql) 与 [0003_harness_session_settings.sql](crates/storage/migrations/0003_harness_session_settings.sql) 共建 10 张表（`proposals` 预留，其余 9 张活跃）。[crates/snapshot](crates/snapshot/src/lib.rs) 以 `blake3` + `zstd` 去重存储（`auto` 间隔 300s，`agent`/`manual`/`restore`/`external` 无节流），并通过 [agent_edit.rs](crates/snapshot/src/agent_edit.rs) 为全部 Agent 写入、双链级联重命名、快照恢复与回收提供写前快照。
+- **安全写盘、数据库与快照**：[WorkRoot](crates/storage/src/work_fs.rs) 与 [atomic_write](crates/storage/src/atomic.rs)（同目录临时文件 + `MoveFileExW` 重试）负责所有写盘，[encoding.rs](crates/storage/src/encoding.rs) 与 [file_io.rs](crates/storage/src/file_io.rs) 保留原始 BOM/CRLF 与编码安全。[0001_init.sql](crates/storage/migrations/0001_init.sql)、[0002_file_ops_log.sql](crates/storage/migrations/0002_file_ops_log.sql)、[0003_harness_session_settings.sql](crates/storage/migrations/0003_harness_session_settings.sql) 与 [0004_conversation_messages.sql](crates/storage/migrations/0004_conversation_messages.sql) 共建 11 张表（`proposals` 预留，其余 10 张活跃；其中 `conversation_messages` 支持长会话按行增量追加与按压缩锚点保底分页读取）。[crates/snapshot](crates/snapshot/src/lib.rs) 以 `blake3` + `zstd` 去重存储（`auto` 间隔 300s，`agent`/`manual`/`restore`/`external` 无节流），并通过 [agent_edit.rs](crates/snapshot/src/agent_edit.rs) 为全部 Agent 写入、双链级联重命名、快照恢复与回收提供写前快照。
 
 ---
 
