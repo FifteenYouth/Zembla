@@ -1448,10 +1448,12 @@ describe("一级目录导航", () => {
       },
     );
     mocks.agentUpdateSession.mockImplementation(
-      (_work, _area, id: string, update: { messages: client.AgentMessage[] }) => {
+      (_work, _area, id: string, update: { action: string; messages?: client.AgentMessage[]; records?: client.AgentRecoveryRecord[] }) => {
         const session = sessions.get(id);
         if (!session) throw new Error("找不到测试会话");
-        const next = { ...session, messages: [...session.messages, ...update.messages] };
+        const next = update.action === "recovery"
+          ? { ...session, recovery: update.records ?? [] }
+          : { ...session, messages: [...session.messages, ...(update.messages ?? [])] };
         sessions.set(id, next);
         return Promise.resolve(next);
       },
