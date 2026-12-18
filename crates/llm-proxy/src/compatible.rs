@@ -864,7 +864,7 @@ mod tests {
             assert_eq!(request["stream"], streaming);
             if !streaming {
                 assert_eq!(request["temperature"], 0.4);
-                assert_eq!(request["max_tokens"], 1024);
+                assert!(request["max_tokens"] == 1024 || request["max_completion_tokens"] == 1024);
             }
             assert_eq!(
                 request["reasoning_effort"].as_str(),
@@ -1011,6 +1011,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepts_large_wire_streams_for_every_provider() {
+        let event = concat!(
+            "data: {\"id\":\"response-123\",\"object\":\"chat.completion.chunk\",",
+            "\"model\":\"example-model\",\"choices\":[{\"index\":0,",
+            "\"delta\":{\"content\":\"文\"},\"finish_reason\":null}]}\n\n"
+        );
+        let mut response = event.repeat(18_000);
+        assert!(response.len() > MAX_PAYLOAD);
+        response.push_str(concat!(
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":18000}}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        for provider in [Provider::DeepSeek, Provider::OpenAi, Provider::Compatible] {
+            let (mut config, server) = serve_reply("text/event-stream", response.clone(), true);
+            config.provider = provider;
+            let mut visible = String::new();
+            let reply = complete(
+                &config,
+                INPUT,
+                "high",
+                Some(&mut |delta| {
+                    if let StreamDelta::Text(text) = delta {
+                        visible.push_str(&text);
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(parsed["content"], visible, "{provider:?}");
+            assert_eq!(visible.chars().count(), 18_000, "{provider:?}");
+            assert_eq!(
+                parsed["_metrics"]["completion_tokens"], 18000,
+                "{provider:?}"
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn accepts_non_streaming_reply_larger_than_old_request_limit() {
         let content = "a".repeat(MAX_PAYLOAD + 1);
         let response = json!({"choices": [{
@@ -1018,12 +1059,20 @@ mod tests {
             "message": {"role": "assistant", "content": content}
         }]})
         .to_string();
-        let (config, server) = serve_reply("application/json", response, false);
-        let config = config.with_options(RequestOptions::new(Some(0.4), Some(1024), 120).unwrap());
-        let reply = complete(&config, INPUT, "default", None).await.unwrap();
-        let parsed: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(parsed["content"].as_str().unwrap().len(), MAX_PAYLOAD + 1);
-        server.join().unwrap();
+        for provider in [Provider::DeepSeek, Provider::OpenAi, Provider::Compatible] {
+            let (mut config, server) = serve_reply("application/json", response.clone(), false);
+            config.provider = provider;
+            let config =
+                config.with_options(RequestOptions::new(Some(0.4), Some(1024), 120).unwrap());
+            let reply = complete(&config, INPUT, "default", None).await.unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(
+                parsed["content"].as_str().unwrap().len(),
+                MAX_PAYLOAD + 1,
+                "{provider:?}"
+            );
+            server.join().unwrap();
+        }
     }
 
     #[test]
