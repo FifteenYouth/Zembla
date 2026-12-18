@@ -1,11 +1,14 @@
 use super::{
-    CancelToken, MAX_PAYLOAD, StreamDelta, UsageInfo, attach_metrics, parse_completion,
+    CancelToken, MAX_RESPONSE_BYTES, StreamDelta, UsageInfo, attach_metrics, parse_completion,
     parse_usage, saturating_ms,
 };
 use crate::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+
+// Bound one incomplete SSE event, not the total bytes sent over the connection.
+const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Event {
@@ -53,6 +56,7 @@ struct Reply {
     content: String,
     reasoning: String,
     tools: [Option<Tool>; 8],
+    stored_bytes: usize,
     finish_reason: Option<String>,
     usage: Option<UsageInfo>,
     first_token_ms: Option<u32>,
@@ -79,6 +83,30 @@ impl Reply {
         if self.finish_reason.is_some() {
             return Err(invalid_stream());
         }
+        let delta_bytes = choice.delta.content.as_ref().map_or(0, String::len)
+            + choice
+                .delta
+                .reasoning_content
+                .as_ref()
+                .map_or(0, String::len)
+            + choice.delta.tool_calls.as_ref().map_or(0, |calls| {
+                calls
+                    .iter()
+                    .map(|call| {
+                        call.id.as_ref().map_or(0, String::len)
+                            + call.function.as_ref().map_or(0, |function| {
+                                function.name.as_ref().map_or(0, String::len)
+                                    + function.arguments.as_ref().map_or(0, String::len)
+                            })
+                    })
+                    .sum::<usize>()
+            });
+        if delta_bytes > MAX_RESPONSE_BYTES.saturating_sub(self.stored_bytes) {
+            return Err(Error::Parse(
+                "模型回复内容超过安全上限，请将任务分段后重试。".into(),
+            ));
+        }
+        self.stored_bytes += delta_bytes;
         self.finish_reason = choice.finish_reason;
         let has_token = choice
             .delta
@@ -175,7 +203,6 @@ pub(super) async fn read(
     let mut reply = Reply::default();
     let mut pending = Vec::new();
     let mut payload = Vec::new();
-    let mut total = 0;
     loop {
         let next = if let Some(token) = cancel {
             tokio::select! {
@@ -191,20 +218,17 @@ pub(super) async fn read(
             Ok(Err(_)) => return Err(Error::Network("读取模型回复时连接中断。".into())),
             Err(_) => return Err(Error::Network("读取模型回复超时。".into())),
         };
-        total += chunk.len();
-        if total > MAX_PAYLOAD {
-            return Err(Error::Parse("模型回复过大。".into()));
-        }
-        pending.extend_from_slice(&chunk);
-        let mut consumed = 0;
-        for line in pending.split_inclusive(|byte| *byte == b'\n') {
-            let Some(line_without_newline) = line.strip_suffix(b"\n") else {
-                break;
-            };
-            consumed += line.len();
-            let line = line_without_newline
-                .strip_suffix(b"\r")
-                .unwrap_or(line_without_newline);
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            let complete = part.ends_with(b"\n");
+            let part = part.strip_suffix(b"\n").unwrap_or(part);
+            if part.len() > MAX_EVENT_BYTES.saturating_sub(pending.len()) {
+                return Err(Error::Parse("服务商返回的单条流式数据过大。".into()));
+            }
+            pending.extend_from_slice(part);
+            if !complete {
+                continue;
+            }
+            let line = pending.strip_suffix(b"\r").unwrap_or(&pending);
             if line.is_empty() && !payload.is_empty() {
                 if payload == b"[DONE]" {
                     return reply.finish_with_duration(saturating_ms(started.elapsed()));
@@ -212,13 +236,18 @@ pub(super) async fn read(
                 reply.event(&payload, started, output)?;
                 payload.clear();
             } else if let Some(data) = line.strip_prefix(b"data:") {
+                let data = data.strip_prefix(b" ").unwrap_or(data);
+                let extra = usize::from(!payload.is_empty());
+                if data.len() + extra > MAX_EVENT_BYTES.saturating_sub(payload.len()) {
+                    return Err(Error::Parse("服务商返回的单条流式数据过大。".into()));
+                }
                 if !payload.is_empty() {
                     payload.push(b'\n');
                 }
-                payload.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                payload.extend_from_slice(data);
             }
+            pending.clear();
         }
-        pending.drain(..consumed);
     }
     reply.finish_with_duration(saturating_ms(started.elapsed()))
 }
@@ -281,5 +310,25 @@ mod tests {
     #[test]
     fn rejects_interrupted_stream_without_a_finish_reason() {
         assert!(Reply::default().finish().is_err());
+    }
+
+    #[test]
+    fn limits_actual_accumulated_content_not_event_envelopes() {
+        let mut reply = Reply::default();
+        let mut output = |_: StreamDelta| {};
+        let started = Instant::now();
+        let event = json!({"choices": [{
+            "delta": {"reasoning_content": "a".repeat(1024 * 1024)},
+            "finish_reason": null
+        }]})
+        .to_string();
+        for _ in 0..16 {
+            reply.event(event.as_bytes(), started, &mut output).unwrap();
+        }
+        let error = reply
+            .event(event.as_bytes(), started, &mut output)
+            .unwrap_err();
+        assert!(error.to_string().contains("模型回复内容超过安全上限"));
+        assert_eq!(reply.stored_bytes, MAX_RESPONSE_BYTES);
     }
 }
