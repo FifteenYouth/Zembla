@@ -7,6 +7,7 @@ import {
   agentListSessions,
   agentLoadSession,
   agentLoadSessionMessages,
+  agentManageSession,
   agentProposeChange,
   agentUpdateSession,
   getAgentSettings,
@@ -17,6 +18,7 @@ import {
   type AgentEffort,
   type AgentMessage,
   type AgentSession,
+  type AgentSessionManagement,
   type AgentSessionSummary,
   type MessageAttachment,
 } from "../../ipc/client";
@@ -98,6 +100,7 @@ interface AgentState {
   } | null;
   userQuestion: PendingUserQuestion | null;
   running: boolean;
+  managing: boolean;
   busy: boolean;
   error: string;
   load: () => Promise<void>;
@@ -230,6 +233,7 @@ function createAgentSessionStore(
     approvalRequest: null,
     userQuestion: null,
     running: false,
+    managing: false,
     busy: false,
     error: "",
   };
@@ -996,6 +1000,7 @@ interface AgentAreaState {
   refresh: () => Promise<void>;
   start: (draft?: string) => void;
   select: (conversation: AgentConversation) => void;
+  manage: (conversation: AgentConversation, action: AgentSessionManagement) => Promise<boolean>;
   reset: () => void;
 }
 
@@ -1003,12 +1008,12 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
   let nextKey = 0;
   let revision = 0;
   let refreshing = false;
+  let lifetime = 0;
   let latestSummaries: AgentSessionSummary[] | null = null;
 
   return createStore<AgentAreaState>((set, get) => {
     function promote(conversation: AgentConversation) {
       const { history } = get();
-      if (history[0] === conversation) return;
       set({ history: [conversation, ...history.filter((item) => item !== conversation)] });
     }
 
@@ -1025,7 +1030,9 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
       const added = latestSummaries.flatMap((summary) => {
         const existing = byId.get(summary.id);
         if (!existing) return [createConversation(summary)];
-        if (!existing.store.getState().session) existing.store.setState({ summary });
+        if (!existing.store.getState().session && !existing.store.getState().managing) {
+          existing.store.setState({ summary });
+        }
         return [];
       });
       if (added.length) set({ history: [...history, ...added] });
@@ -1087,13 +1094,54 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
         set({ active });
       },
       select: (active) => {
+        if (active.store.getState().managing) return;
         if (active !== get().active) {
           keepDraft(get().active);
           set({ active });
         }
         void active.store.getState().load();
       },
+      manage: async (conversation, action) => {
+        const { summary, busy, proposals, loadingOlder, importingAttachments } = conversation.store.getState();
+        if (!get().history.includes(conversation) || busy || loadingOlder || importingAttachments ||
+            proposals.length || (!summary && action.action !== "delete")) return false;
+        const current = lifetime;
+        conversation.store.setState({ busy: true, managing: true });
+        set({ error: "" });
+        try {
+          const updated = summary ? await agentManageSession(workId, area, summary.id, action) : null;
+          if (current !== lifetime) return false;
+          // A list request started before the write may carry stale metadata or
+          // contain the just-deleted session. Do not merge that snapshot later.
+          const refreshAgain = refreshing;
+          revision++;
+          refreshing = false;
+          if (summary && latestSummaries) {
+            latestSummaries = latestSummaries.flatMap((item) =>
+              item.id !== summary.id ? [item] : updated ? [updated] : []);
+          }
+          if (updated) {
+            const { session } = conversation.store.getState();
+            conversation.store.setState({ summary: updated, session: session && { ...session, summary: updated } });
+            set(({ history }) => ({ history: [...history] }));
+          } else {
+            set(({ active, history }) => ({
+              active: active === conversation ? createConversation() : active,
+              history: history.filter((item) => item !== conversation),
+            }));
+            conversation.store.getState().reset();
+          }
+          if (refreshAgain) void get().refresh();
+          return true;
+        } catch (err) {
+          if (current === lifetime) set({ error: err instanceof Error ? err.message : t.manageFailed });
+          return false;
+        } finally {
+          if (current === lifetime) conversation.store.setState({ busy: false, managing: false });
+        }
+      },
       reset: () => {
+        lifetime++;
         revision++;
         refreshing = false;
         latestSummaries = null;

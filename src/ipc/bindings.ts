@@ -39,6 +39,7 @@ export const commands = {
 	agentComplete: (input: string, route: AgentRoute_Deserialize, output: Channel<AgentStreamChunk>, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_complete", { input, route, output }, options),
 	agentCancelComplete: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_cancel_complete", { requestId }, options),
 	agentListSessions: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_list_sessions", { workId, area }, options),
+	agentManageSession: (workId: string, area: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_manage_session", { workId, area, id, input }, options),
 	agentLoadSession: (workId: string, area: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session", { workId, area, id }, options),
 	agentLoadSessionMessages: (workId: string, area: string, id: string, beforeSeq: number, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_load_session_messages", { workId, area, id, beforeSeq, limit }, options),
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),

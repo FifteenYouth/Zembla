@@ -42,6 +42,10 @@ pub enum AccessError {
     RecycleInUse(#[source] trash::Error),
     #[error("系统回收站未能接收这部作品。")]
     RecycleFailed(#[source] trash::Error),
+    #[error("Windows 无法安全回收这部作品，已取消操作。请检查所在磁盘的回收站设置与可用空间。")]
+    RecycleUnavailable,
+    #[error("未能确认作品已进入回收站，已保留最近记录。请检查原目录和系统回收站。")]
+    RecycleUnconfirmed,
     #[error("{0}")]
     Storage(#[from] Error),
 }
@@ -87,14 +91,17 @@ fn open_private_dir(root: &Dir) -> io::Result<Dir> {
     }
     root.open_dir_nofollow(".zembla")
 }
-fn open_lock(private: &Dir, create: bool) -> io::Result<std::fs::File> {
+fn open_lock_file(private: &Dir, create: bool) -> io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
     options
         .read(true)
         .write(true)
         .create(create)
         .follow(FollowSymlinks::No);
-    Ok(private.open_with("lock", &options)?.into_std())
+    private.open_with("lock", &options)
+}
+fn open_lock(private: &Dir, create: bool) -> io::Result<std::fs::File> {
+    Ok(open_lock_file(private, create)?.into_std())
 }
 fn manifest_file(root: &Dir) -> io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
@@ -115,12 +122,83 @@ fn recycle_error(error: trash::Error) -> AccessError {
     // Win32 与 Windows Shell 分别使用系统错误码与 HRESULT。
     match &error {
         trash::Error::Os { code, .. } => match *code as u32 {
+            0x8027_0036 => AccessError::RecycleUnavailable,
             5 | 0x8007_0005 | 0x8027_0021 => AccessError::RecycleDenied(error),
             32 | 33 | 0x8007_0020 | 0x8007_0021 | 0x8027_0027 => AccessError::RecycleInUse(error),
             _ => AccessError::RecycleFailed(error),
         },
         _ => AccessError::RecycleFailed(error),
     }
+}
+
+fn acquire_recycle_lock(
+    file: std::fs::File,
+) -> std::result::Result<crate::lock::WorkLock, AccessError> {
+    crate::lock::WorkLock::try_acquire(file).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            AccessError::Locked
+        } else {
+            AccessError::Io(error)
+        }
+    })
+}
+
+/// NTFS refuses to move a directory with an open descendant handle. Open the
+/// same lock file through a sibling hard link, so other windows (including older
+/// versions) still contend on the same file during the Shell operation.
+#[cfg(windows)]
+fn external_recycle_lock(
+    private: &Dir,
+    parent: &Path,
+) -> std::result::Result<(crate::lock::WorkLock, tempfile::TempDir), AccessError> {
+    use cap_fs_ext::MetadataExt;
+
+    let alias_dir = tempfile::Builder::new()
+        .prefix(".zembla-recycle-")
+        .tempdir_in(parent)?;
+    let alias = open_root(alias_dir.path())?;
+    let original = open_lock_file(private, false)?;
+    let expected = original.metadata()?;
+    if !expected.is_file() {
+        return Err(Error::InvalidPath("作品锁不是普通文件。".into()).into());
+    }
+    private.hard_link("lock", &alias, "lock")?;
+    let linked = open_lock_file(&alias, false)?;
+    let actual = linked.metadata()?;
+    if (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
+        return Err(Error::InvalidPath("作品锁已变化，请重试。".into()).into());
+    }
+    let lock = acquire_recycle_lock(linked.into_std())?;
+    // Detect replacement of the lock path before closing the internal handle.
+    let current = open_lock_file(private, false)?.metadata()?;
+    if (current.dev(), current.ino()) != (actual.dev(), actual.ino()) {
+        return Err(Error::InvalidPath("作品锁已变化，请重试。".into()).into());
+    }
+    drop(original);
+    Ok((lock, alias_dir))
+}
+
+#[cfg(windows)]
+fn recycle_work(target: &Path) -> std::result::Result<(), AccessError> {
+    // 同一路径可能先前已被回收。只有本次新增的记录才能证明本次回收成功。
+    let records = || {
+        trash::os_limited::list().map(|items| {
+            items
+                .into_iter()
+                .filter(|item| item.original_path() == target)
+                .map(|item| item.id)
+                .collect::<std::collections::HashSet<_>>()
+        })
+    };
+    let before = records().map_err(recycle_error)?;
+    trash::DEFAULT_TRASH_CTX
+        .recycle_only(target)
+        .map_err(recycle_error)?;
+    let after = records().map_err(|_| AccessError::RecycleUnconfirmed)?;
+    if target.try_exists()? || after.is_subset(&before) {
+        return Err(AccessError::RecycleUnconfirmed);
+    }
+    Ok(())
 }
 
 /// 回收最近作品前，用受控记录、规范路径、清单 ID 和作品锁共同校验目标。
@@ -147,14 +225,10 @@ pub fn trash_recent(
     }
     let root = open_root(target)?;
     let private = root.open_dir_nofollow(".zembla")?;
-    let lock =
-        crate::lock::WorkLock::try_acquire(open_lock(&private, false)?).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                AccessError::Locked
-            } else {
-                AccessError::Io(error)
-            }
-        })?;
+    #[cfg(windows)]
+    let (lock, alias_dir) = external_recycle_lock(&private, target.parent().ok_or_else(invalid)?)?;
+    #[cfg(not(windows))]
+    let lock = acquire_recycle_lock(open_lock(&private, false)?)?;
     let manifest: Manifest = serde_json::from_slice(&read_file(manifest_file(&root)?)?)
         .map_err(|_| AccessError::InvalidManifest)?;
     if manifest.id != id || root_path(target)? != path {
@@ -162,8 +236,14 @@ pub fn trash_recent(
     }
     drop(private);
     drop(root);
-    trash::delete(target).map_err(recycle_error)?;
+    #[cfg(windows)]
+    let recycled = recycle_work(target);
+    #[cfg(not(windows))]
+    let recycled = trash::delete(target).map_err(recycle_error);
     drop(lock);
+    #[cfg(windows)]
+    drop(alias_dir);
+    recycled?;
     Ok(settings.remove_recycled(id, path).is_ok())
 }
 
@@ -344,15 +424,64 @@ mod tests {
         assert!(path.join("zembla.json").is_file());
         assert_eq!(settings.recent_works().unwrap().len(), 1);
         settings.record_opened(original).unwrap();
+        let root = open_root(path).unwrap();
+        let private = root.open_dir_nofollow(".zembla").unwrap();
+        let (lock, alias) = external_recycle_lock(&private, path.parent().unwrap()).unwrap();
+        assert!(matches!(
+            open_work(&mut WorkManager::new(), path, &settings),
+            Err(AccessError::Locked)
+        ));
+        drop(lock);
+        drop(alias);
+        drop(private);
+        drop(root);
+        // An independent empty probe distinguishes a non-recycling volume from a
+        // regression that refuses every work. Never use an actual book as the probe.
+        let probe = tmp.path().join("recycle-test");
+        std::fs::create_dir(&probe).unwrap();
+        trash::delete(&probe).unwrap();
+        let records = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.original_path() == probe)
+            .collect::<Vec<_>>();
+        let original_manifest = std::fs::read(path.join("zembla.json")).unwrap();
+        let draft = path.join("原稿.md");
+        let content = "原稿必须完整保留".as_bytes();
+        crate::atomic::atomic_write(&draft, content).unwrap();
+        if records.is_empty() {
+            assert!(matches!(
+                trash_recent(&manager, &settings, &opened.id, &opened.path),
+                Err(AccessError::RecycleUnavailable)
+            ));
+            assert_eq!(
+                std::fs::read(path.join("zembla.json")).unwrap(),
+                original_manifest
+            );
+            assert_eq!(std::fs::read(&draft).unwrap(), content);
+            assert_eq!(settings.recent_works().unwrap()[0].id, opened.id);
+            assert!(open_work(&mut manager, path, &settings).is_ok());
+            return;
+        }
+        trash::os_limited::restore_all(records).unwrap();
+        assert!(probe.is_dir());
         assert!(trash_recent(&manager, &settings, &opened.id, &opened.path).unwrap());
         assert!(!path.exists());
         assert!(settings.recent_works().unwrap().is_empty());
-        if let Ok(items) = trash::os_limited::list() {
-            let matches = items
-                .into_iter()
-                .filter(|item| item.original_path() == path);
-            trash::os_limited::restore_all(matches).unwrap();
-        }
+        let items: Vec<_> = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.original_path() == path)
+            .collect();
+        assert_eq!(items.len(), 1, "作品必须出现在真实回收站中");
+        trash::os_limited::restore_all(items).unwrap();
+        assert_eq!(std::fs::read(&draft).unwrap(), content);
+        assert_eq!(
+            std::fs::read(path.join("zembla.json")).unwrap(),
+            original_manifest
+        );
+        assert!(open_work(&mut manager, path, &settings).is_ok());
+        manager.close();
     }
 
     #[test]

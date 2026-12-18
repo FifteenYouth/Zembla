@@ -144,7 +144,9 @@ fn access_error(error: AccessError) -> AppError {
                 .with_detail(source.to_string());
         }
         AccessError::Storage(e) => return e.into(),
-        AccessError::Io(_) => ErrorCode::Io,
+        AccessError::Io(_) | AccessError::RecycleUnavailable | AccessError::RecycleUnconfirmed => {
+            ErrorCode::Io
+        }
     };
     AppError::new(code, error.to_string()).with_detail(error.to_string())
 }
