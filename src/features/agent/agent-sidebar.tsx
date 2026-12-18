@@ -39,6 +39,7 @@ import {
   type OrganizeMove,
   type WorkFolder,
 } from "../../ipc/client";
+import { baseEfforts, resolveEffort, saveEffortOverride, selectableEfforts, useEffortOverride } from "./reasoning-effort";
 import { skillsChangedEvent } from "../skills/store";
 import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -400,7 +401,16 @@ export function AgentSidebar({
     ((modelChoice?.providerId === providerId && modelChoice.model) ||
       selected?.settings.model ||
       "");
-  const effort = preferences?.effort ?? effortChoice;
+  const provider = selected?.settings.provider;
+  const presetEfforts = baseEfforts(provider, model);
+  const overrideEfforts = useEffortOverride(providerId, endpoint, model);
+  const editableEfforts = provider === "compatible"
+    ? selectableEfforts
+    : selectableEfforts.filter((level) => presetEfforts.includes(level));
+  const effortChoices = overrideEfforts === null
+    ? presetEfforts
+    : ["default" as const, ...overrideEfforts.filter((level) => editableEfforts.includes(level))];
+  const effort = resolveEffort(preferences?.effort ?? effortChoice, effortChoices, provider);
   const choices = (preferences ? (selected ? [selected] : []) : providers).map(({ settings }) => ({
     id: settings.id,
     name: settings.name,
@@ -1283,10 +1293,18 @@ export function AgentSidebar({
                   providerId={providerId}
                   model={model}
                   effort={effort}
+                  effortChoices={effortChoices}
+                  editableEfforts={editableEfforts}
+                  hasEffortOverride={overrideEfforts !== null}
+                  onEffortOverride={(levels) => saveEffortOverride(providerId, endpoint, model, levels)}
                   disabled={busy || readOnly || loadingSession}
                   onModel={(id, name) => {
-                    if (session) void store.getState().options(name, effort);
-                    else store.getState().setModelChoice(id, name);
+                    if (id === providerId && name === model) return;
+                    if (session) void store.getState().options(name, "default");
+                    else {
+                      store.getState().setModelChoice(id, name);
+                      store.getState().setEffortChoice("default");
+                    }
                   }}
                   onEffort={(value) => {
                     if (session) void store.getState().options(model, value);

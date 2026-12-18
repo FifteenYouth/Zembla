@@ -390,23 +390,8 @@ pub async fn complete_cancellable(
     {
         body["tools"] = input["tools"].clone();
     }
-    if !matches!(effort, "default" | "low" | "medium" | "high" | "max") {
-        return Err(Error::Config("推理强度无效。".into()));
-    }
-    let mut effort = effort;
-    if config.provider == Provider::DeepSeek {
-        body["thinking"] =
-            json!({"type": if effort == "default" { "disabled" } else { "enabled" }});
-        if effort == "medium" {
-            effort = "high";
-        }
-    } else if config.provider == Provider::OpenAi && effort == "max" {
-        effort = "xhigh";
-    }
-    if effort != "default" {
-        body["reasoning_effort"] = json!(effort);
-    }
-    if effort == "default" {
+    apply_reasoning_effort(&mut body, config.provider, effort)?;
+    if matches!(effort, "default" | "none") {
         if let Some(temperature) = config.options.temperature {
             body["temperature"] = json!(temperature);
         }
@@ -526,6 +511,32 @@ fn extract_error_snippet(bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(compact.chars().take(240).collect())
+}
+
+/// The composer selects the model's supported values. Preserve their wire names rather than
+/// treating one provider's "max" as another's "xhigh".
+fn apply_reasoning_effort(body: &mut Value, provider: Provider, effort: &str) -> Result<()> {
+    if !matches!(
+        effort,
+        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    ) {
+        return Err(Error::Config("推理强度无效。".into()));
+    }
+    if effort == "default" {
+        // Keep the existing non-thinking default on the built-in DeepSeek route.
+        if provider == Provider::DeepSeek {
+            body["thinking"] = json!({"type": "disabled"});
+        }
+        return Ok(());
+    }
+    if provider == Provider::DeepSeek {
+        if !matches!(effort, "none" | "low" | "high" | "max") {
+            return Err(Error::Config("此 DeepSeek 模型不支持所选推理强度。".into()));
+        }
+        body["thinking"] = json!({"type": if effort == "none" { "disabled" } else { "enabled" }});
+    }
+    body["reasoning_effort"] = json!(effort);
+    Ok(())
 }
 
 fn is_context_length_error(status: StatusCode, snippet: &str) -> bool {
@@ -875,6 +886,31 @@ mod tests {
         let config =
             Config::new(Provider::Compatible, &format!("http://{addr}/v1"), "demo").unwrap();
         (config, server)
+    }
+
+    #[test]
+    fn keeps_wire_effort_values_distinct_and_omits_default() {
+        let mut body = json!({});
+        apply_reasoning_effort(&mut body, Provider::Compatible, "default").unwrap();
+        assert_eq!(body, json!({}));
+        apply_reasoning_effort(&mut body, Provider::DeepSeek, "default").unwrap();
+        assert_eq!(body, json!({"thinking": {"type": "disabled"}}));
+        for effort in ["max", "xhigh", "none"] {
+            let mut body = json!({});
+            apply_reasoning_effort(&mut body, Provider::OpenAi, effort).unwrap();
+            assert_eq!(body, json!({"reasoning_effort": effort}));
+        }
+        let mut body = json!({});
+        apply_reasoning_effort(&mut body, Provider::Compatible, "minimal").unwrap();
+        assert_eq!(body, json!({"reasoning_effort": "minimal"}));
+
+        let mut body = json!({});
+        apply_reasoning_effort(&mut body, Provider::DeepSeek, "none").unwrap();
+        assert_eq!(
+            body,
+            json!({"thinking": {"type": "disabled"}, "reasoning_effort": "none"})
+        );
+        assert!(apply_reasoning_effort(&mut body, Provider::DeepSeek, "xhigh").is_err());
     }
 
     #[tokio::test]

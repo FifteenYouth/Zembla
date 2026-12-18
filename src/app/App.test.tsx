@@ -1228,7 +1228,7 @@ describe("一级目录导航", () => {
         name: "写作网关",
         provider: "compatible",
         base_url: "https://example.com/v1",
-        model: "writing-demo",
+        model: "gemini-3.1-pro-preview",
       },
       endpoint: "https://example.com/v1/chat/completions",
     } satisfies client.AgentSettingsStatus;
@@ -1241,12 +1241,14 @@ describe("一级目录导航", () => {
       "写作网关",
     );
     expect(container.querySelector('[role="group"][aria-label="写作网关"]')?.textContent).toContain(
-      "writing-demo",
+      "gemini-3.1-pro-preview",
     );
-    await click("writing-demo");
+    await click("gemini-3.1-pro-preview");
     await click("推理强度（Effort）");
     const slider = container.querySelector<HTMLInputElement>('aside form input[type="range"]');
     if (!slider) throw new Error("找不到推理强度滑杆");
+    expect(container.textContent).not.toContain("极低");
+    expect(container.textContent).not.toContain("最高");
     await click("细读 · 中");
     expect(slider.value).toBe("2");
     expect(slider.getAttribute("aria-valuetext")).toBe("中 · 细读");
@@ -1276,9 +1278,65 @@ describe("一级目录导航", () => {
     expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", "manuscript", {
       provider_id: "gateway",
       endpoint: gateway.endpoint,
-      model: "writing-demo",
+      model: "gemini-3.1-pro-preview",
       effort: "high",
     });
+  });
+
+  it("按模型切换档位，并将自定义限制在当前网关模型", async () => {
+    const gateway = {
+      ...deepSeek,
+      settings: {
+        ...deepSeek.settings,
+        id: "reasoning-gateway",
+        name: "模型网关",
+        provider: "compatible",
+        model: "gemini-3-flash-preview",
+        extra_models: ["gpt-5.4-mini", "custom-alias"],
+      },
+      endpoint: "https://example.com/v1/chat/completions",
+    } satisfies client.AgentSettingsStatus;
+    localStorage.clear();
+    try {
+      mocks.getAgentSettings.mockResolvedValue([gateway]);
+      await click("Quill");
+      await click("新对话");
+      await click("推理强度（Effort）");
+      await click("轻思 · 极低");
+      await click("应用");
+
+      await click("选择模型");
+      await click("gpt-5.4-mini");
+      await click("推理强度（Effort）");
+      const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
+      expect(menu()?.querySelector('[title="minimal"]')).toBeNull();
+      expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
+      expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
+
+      await click("选择模型");
+      await click("custom-alias");
+      await click("推理强度（Effort）");
+      expect(menu()?.querySelector('[title="high"]')).toBeNull();
+      const checkbox = Array.from(menu()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])
+        .find((input) => input.parentElement?.textContent === "high");
+      if (!checkbox) throw new Error("找不到自定义档位");
+      await actAndFlush(() => {
+        const details = menu()?.querySelector("details");
+        if (details) details.open = true;
+        checkbox.click();
+      });
+      await click("保存档位");
+      await click("推理强度（Effort）");
+      expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+
+      await click("选择模型");
+      await click("gemini-3-flash-preview");
+      await click("推理强度（Effort）");
+      expect(menu()?.querySelector('[title="minimal"]')).not.toBeNull();
+      expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
+    } finally {
+      localStorage.clear();
+    }
   });
 
   it("切区后打开对应助手，并只加载该区域的会话历史（Before 设定与资料共用 Lore）", async () => {

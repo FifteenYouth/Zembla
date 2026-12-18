@@ -1,7 +1,10 @@
 import { Check, ChevronDown, Feather, Layers3 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
-import { agentEfforts, type AgentEffort } from "../../ipc/client";
+import type { AgentEffort } from "../../ipc/client";
+import type { selectableEfforts } from "./reasoning-effort";
+
+type ExplicitEffort = (typeof selectableEfforts)[number];
 
 const t = zhCN.agent;
 const trigger =
@@ -19,6 +22,10 @@ export function ComposerOptions({
   providerId,
   model,
   effort,
+  effortChoices,
+  editableEfforts,
+  hasEffortOverride,
+  onEffortOverride,
   groups,
   disabled,
   onModel,
@@ -27,19 +34,25 @@ export function ComposerOptions({
   providerId: string;
   model: string;
   effort: AgentEffort;
+  effortChoices: readonly AgentEffort[];
+  editableEfforts: readonly ExplicitEffort[];
+  hasEffortOverride: boolean;
+  onEffortOverride: (levels: readonly ExplicitEffort[] | null) => void;
   groups: ComposerModelGroup[];
   disabled: boolean;
   onModel: (providerId: string, model: string) => void;
   onEffort: (effort: AgentEffort) => void;
 }) {
   const [panel, setPanel] = useState<"model" | "effort" | null>(null);
-  const [previewEffort, setPreviewEffort] = useState(effort);
+  const [preview, setPreviewEffort] = useState(effort);
+  const [overrides, setOverrides] = useState<ExplicitEffort[]>([]);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const previewEffort = effortChoices.includes(preview) ? preview : effort;
   const modelButton = useRef<HTMLButtonElement>(null);
   const effortButton = useRef<HTMLButtonElement>(null);
   const id = useId();
   const providerName = groups.find((group) => group.id === providerId)?.name;
-  const effortStep = agentEfforts.indexOf(previewEffort);
-  const effortProgress = (effortStep / (agentEfforts.length - 1)) * 100;
+  const effortStep = effortChoices.indexOf(previewEffort);
 
   function close() {
     (panel === "model" ? modelButton : effortButton).current?.focus();
@@ -90,6 +103,8 @@ export function ComposerOptions({
         disabled={disabled || !model}
         onClick={() => {
           setPreviewEffort(effort);
+          setOverrides(editableEfforts.filter((level) => effortChoices.includes(level)));
+          setSaveFailed(false);
           setPanel(panel === "effort" ? null : "effort");
         }}
       >
@@ -149,7 +164,10 @@ export function ComposerOptions({
           aria-label={t.effort}
           className={`${popup} max-h-[50vh] overflow-y-auto px-3.5 pt-3.5 pb-3`}
         >
-          <label htmlFor={`${id}-slider`} className="flex items-center gap-2">
+          <label
+            htmlFor={effortChoices.length > 1 ? `${id}-slider` : undefined}
+            className="flex items-center gap-2"
+          >
             <Feather size={16} strokeWidth={1.5} className="text-accent" aria-hidden="true" />
             <span className="font-serif text-[15px] font-semibold tracking-wider">
               {t.effortTitle}
@@ -157,54 +175,41 @@ export function ComposerOptions({
             <span className="h-px flex-1 bg-line" aria-hidden="true" />
             <span className="font-mark text-[12px] italic text-ink-soft">{t.effortLabel}</span>
           </label>
-          <div className="relative mt-2 mb-3">
-            <input
-              autoFocus
-              type="range"
-              id={`${id}-slider`}
-              min={0}
-              max={agentEfforts.length - 1}
-              step={1}
-              value={effortStep}
-              aria-label={t.effort}
-              aria-valuetext={`${t.efforts[previewEffort]} · ${t.effortNames[previewEffort]}`}
-              aria-describedby={`${id}-hint`}
-              disabled={disabled}
-              onChange={(event) => {
-                const level = agentEfforts[event.currentTarget.valueAsNumber];
-                if (level) setPreviewEffort(level);
-              }}
-              className="peer absolute inset-x-[calc(10%-8px)] top-0 z-10 m-0 h-8 w-[calc(80%+16px)] cursor-pointer appearance-none opacity-0 [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-[10%] top-4 h-px bg-ink-faint/50"
-            >
-              <div className="h-px bg-accent" style={{ width: `${effortProgress}%` }} />
-            </div>
-            <div className="grid grid-cols-5 rounded-sm peer-focus-visible:outline-1 peer-focus-visible:outline-accent/60">
-              {agentEfforts.map((level, index) => (
+          <div className="mt-2 mb-3">
+            {effortChoices.length > 1 && (
+              <input
+                autoFocus
+                type="range"
+                id={`${id}-slider`}
+                min={0}
+                max={effortChoices.length - 1}
+                step={1}
+                value={effortStep}
+                aria-label={t.effort}
+                aria-valuetext={`${t.efforts[previewEffort]} · ${t.effortNames[previewEffort]}`}
+                aria-describedby={`${id}-hint`}
+                disabled={disabled}
+                onChange={(event) => {
+                  const level = effortChoices[event.currentTarget.valueAsNumber];
+                  if (level) setPreviewEffort(level);
+                }}
+                className="mb-2 w-full accent-accent"
+              />
+            )}
+            <div className="grid grid-cols-3 gap-1 sm:grid-cols-4">
+              {effortChoices.map((level) => (
                 <button
                   key={level}
                   type="button"
-                  tabIndex={-1}
                   aria-pressed={previewEffort === level}
                   aria-label={`${t.effortNames[level]} · ${t.efforts[level]}`}
+                  title={level}
                   disabled={disabled}
                   onClick={() => setPreviewEffort(level)}
-                  className="group flex flex-col items-center text-ink-soft hover:text-accent aria-pressed:text-accent"
+                  className="flex flex-col items-center rounded border border-line px-1 py-1 text-ink-soft hover:text-accent aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
                 >
-                  <span aria-hidden="true" className="relative grid h-8 place-items-center">
-                    <span
-                      className={`grid size-2 rotate-45 place-items-center border bg-bg ${index <= effortStep ? "border-accent" : "border-ink-faint"} group-aria-pressed:size-3 group-aria-pressed:bg-accent group-aria-pressed:ring-2 group-aria-pressed:ring-bg`}
-                    >
-                      {previewEffort === level && <span className="size-1 bg-bg" />}
-                    </span>
-                  </span>
-                  <span className="font-serif text-[15px] leading-5 tracking-wider group-aria-pressed:font-semibold">
-                    {t.effortNames[level]}
-                  </span>
-                  <span className="mt-0.5 text-[11px]">{t.efforts[level]}</span>
+                  <span className="font-serif text-[14px]">{t.efforts[level]}</span>
+                  <span className="text-[10px]">{level}</span>
                 </button>
               ))}
             </div>
@@ -225,6 +230,74 @@ export function ComposerOptions({
               {t.effortApply}
             </button>
           </div>
+          {editableEfforts.length > 0 && (
+            <details className="mt-3 border-t border-line pt-2">
+              <summary className="cursor-pointer text-[12px] font-medium">
+                {t.effortCustomize}
+              </summary>
+              <p className="my-2 text-[12px] text-ink-soft">{t.effortCustomHint}</p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                {editableEfforts.map((level) => (
+                  <label key={level} className="flex items-center gap-1 text-[12px]">
+                    <input
+                      type="checkbox"
+                      disabled={disabled}
+                      checked={overrides.includes(level)}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setOverrides((values) =>
+                          checked ? [...values, level] : values.filter((v) => v !== level),
+                        );
+                      }}
+                    />
+                    {level}
+                  </label>
+                ))}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className="text-[12px] text-accent"
+                  onClick={() => {
+                    try {
+                      onEffortOverride(overrides);
+                      // A removed level must not reappear when reopening the conversation.
+                      if (effort !== "default" && !overrides.includes(effort)) onEffort("default");
+                      close();
+                    } catch {
+                      setSaveFailed(true);
+                    }
+                  }}
+                >
+                  {t.effortCustomSave}
+                </button>
+                {hasEffortOverride && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    className="text-[12px] text-accent"
+                    onClick={() => {
+                      try {
+                        onEffortOverride(null);
+                        onEffort("default");
+                        close();
+                      } catch {
+                        setSaveFailed(true);
+                      }
+                    }}
+                  >
+                    {t.effortRestore}
+                  </button>
+                )}
+              </div>
+              {saveFailed && (
+                <p role="alert" className="mt-1 text-[12px]">
+                  {t.effortCustomFailed}
+                </p>
+              )}
+            </details>
+          )}
         </div>
       )}
     </div>

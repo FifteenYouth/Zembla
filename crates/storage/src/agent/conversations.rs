@@ -34,9 +34,12 @@ impl Area {
 pub enum Effort {
     #[default]
     Default,
+    None,
+    Minimal,
     Low,
     Medium,
     High,
+    Xhigh,
     Max,
 }
 
@@ -44,9 +47,12 @@ impl Effort {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::None => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Xhigh => "xhigh",
             Self::Max => "max",
         }
     }
