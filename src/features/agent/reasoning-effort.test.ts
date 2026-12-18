@@ -62,6 +62,11 @@ describe("provider reasoning effort", () => {
     expect(
       resolveEffort("medium", baseEfforts(reasoningProvider("deep_seek", "")), "deep_seek"),
     ).toBe("high");
+    const openAI = baseEfforts(reasoningProvider("open_ai", ""));
+    expect(resolveEffort("max", openAI, "open_ai")).toBe("xhigh");
+    expect(resolveEffort("max", openAI, "open_ai", true)).toBe("max");
+    expect(resolveEffort("max", ["default", "max"], "open_ai")).toBe("default");
+    expect(resolveEffort("max", openAI, "compatible")).toBe("max");
     expect(resolveEffort("xhigh", ["default", "low"])).toBe("default");
     expect(resolveEffort("none", ["default", "none"])).toBe("none");
   });

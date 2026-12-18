@@ -464,6 +464,7 @@ const agentSessionSchema = z.object({
     provider_id: z.string().nullable().optional(),
     model: z.string(),
     effort: agentEffortSchema,
+    native_effort: z.boolean().optional(),
   }),
   messages: z.array(agentMessageSchema),
   recovery: z.array(agentRecoveryRecordSchema).optional(),

@@ -1219,6 +1219,47 @@ describe("一级目录导航", () => {
     expect(assistant?.querySelector("textarea")).toBeNull();
   });
 
+  it.each([
+    ["deep_seek", "medium", false, false, "high"],
+    ["deep_seek", "medium", false, true, "high"],
+    ["open_ai", "max", false, false, "xhigh"],
+    ["open_ai", "max", true, false, "max"],
+  ] as const)("已有 %s 会话的 %s 档位与实际请求一致（原生：%s，续跑：%s）", async (
+    provider, effort, native, resume, expected,
+  ) => {
+    const endpoint = provider === "open_ai" ? "https://api.openai.com/v1/chat/completions" : deepSeek.endpoint;
+    const model = provider === "open_ai" ? "openai-test" : deepSeek.settings.model;
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...deepSeek, endpoint, settings: { ...deepSeek.settings, provider, model },
+    }]);
+    let session: client.AgentSession = {
+      summary: { id: "previous", title: "旧会话档位", updated_at: "2026-12-17" },
+      preferences: { endpoint, model, effort, ...(native ? { native_effort: true } : {}) },
+      messages: [{ role: resume ? "user" : "assistant", content: "上一轮" }],
+      has_unanswered_user: resume,
+    };
+    mocks.agentListSessions.mockResolvedValue([session.summary]);
+    mocks.agentLoadSession.mockImplementation(() => Promise.resolve(session));
+    mocks.agentUpdateSession.mockImplementation(
+      (_workId, _area, _id, update: { messages?: client.AgentMessage[] }) => {
+        session = { ...session, messages: [...session.messages, ...(update.messages ?? [])] };
+        return Promise.resolve(session);
+      },
+    );
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "模拟回复" }));
+    await click("Quill");
+    await actAndFlush(() => {
+      const item = container.querySelector<HTMLButtonElement>('aside#writing-assistant li button');
+      expect(item?.textContent).toContain("旧会话档位");
+      item?.click();
+    });
+    if (resume) await click("继续执行");
+    else await sendAgentMessage("继续写");
+    await vi.waitFor(() => expect(mocks.agentComplete).toHaveBeenCalled());
+    expect(mocks.agentComplete.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ effort: expected }));
+    expect(session.preferences.effort).toBe(effort);
+  });
+
   it("新对话从不同服务商选择模型并应用 Effort 滑杆", async () => {
     const gateway = {
       ...deepSeek,

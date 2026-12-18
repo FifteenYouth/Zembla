@@ -409,7 +409,10 @@ export function AgentSidebar({
   const effortChoices = overrideEfforts === null
     ? presetEfforts
     : ["default" as const, ...overrideEfforts.filter((level) => editableEfforts.includes(level))];
-  const effort = resolveEffort(preferences?.effort ?? effortChoice, effortChoices, provider);
+  const effort = resolveEffort(
+    preferences?.effort ?? effortChoice, effortChoices, provider,
+    preferences ? preferences.native_effort === true : true,
+  );
   const choices = (preferences ? (selected ? [selected] : []) : providers).map(({ settings }) => ({
     id: settings.id,
     name: settings.name,

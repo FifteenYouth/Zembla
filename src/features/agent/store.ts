@@ -474,7 +474,8 @@ function createAgentSessionStore(
         const session = get().session;
         if (
           !session ||
-          (session.preferences.model === model && session.preferences.effort === effort)
+          (session.preferences.native_effort &&
+            session.preferences.model === model && session.preferences.effort === effort)
         )
           return;
         await perform(async (isCurrent) => {
@@ -645,10 +646,12 @@ function createAgentSessionStore(
             messageSaved = true;
             setSession(saved, true);
             if (controller.signal.aborted) return;
+            // Retain the persisted route but send the effective effort resolved by the composer.
+            const requestPreferences = { ...saved.preferences, effort: preferences.effort };
             if (organize) {
               set({ organization: null });
               try {
-                const result = await suggestOrganization(workId, organize.remainder, saved.preferences, controller.signal, {
+                const result = await suggestOrganization(workId, organize.remainder, requestPreferences, controller.signal, {
                   contextWindow: activeAdvanced?.context_window_tokens,
                   maxOutput: activeAdvanced?.max_output_tokens,
                   onProgress: (streaming) => {
@@ -686,7 +689,7 @@ function createAgentSessionStore(
               workId,
               area,
               permission,
-              preferences: saved.preferences,
+              preferences: requestPreferences,
               history,
               activePath,
               editorContext,

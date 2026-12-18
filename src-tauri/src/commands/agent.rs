@@ -1046,6 +1046,7 @@ pub async fn agent_create_session(
                 provider_id: Some(provider.id),
                 model: route.model,
                 effort,
+                native_effort: true,
             },
         )?)
     })

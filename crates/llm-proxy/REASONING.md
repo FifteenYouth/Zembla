@@ -29,3 +29,5 @@
 | [Perplexity Agent API（Sonar 已退役）](https://www.perplexity.ai/en-GB/hub/blog/agent-api-one-place-to-build-with-llms-the-web-and-agents) | — | — | 仅默认；未提供有效的统一兼容档位 |
 
 对于未知兼容服务商，只在用户显式勾选后才发送标准字段。新增或调整供应商时修改 `reasoning-providers.json`；前端档位和 Rust HTTP 组包共享这一份目录。不会自动重发被厂商拒绝的请求。
+
+旧版内置 OpenAI 会话里的 `max` 仍按原来的 `xhigh` 发出；旧版内置 DeepSeek 的 `medium` 仍按 `high`。新建会话或重新保存档位后按新接口原样解释，所选的 `max` 不会被转成 `xhigh`。

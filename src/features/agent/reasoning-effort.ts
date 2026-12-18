@@ -67,11 +67,14 @@ export function resolveEffort(
   saved: AgentEffort,
   choices: readonly AgentEffort[],
   provider?: Provider,
+  nativeEffort = false,
 ): AgentEffort {
-  if (choices.includes(saved)) return saved;
-  if (provider === "open_ai" && saved === "max" && choices.includes("xhigh")) return "xhigh";
-  if (provider === "deep_seek" && saved === "medium" && choices.includes("high")) return "high";
-  return "default";
+  const effective = !nativeEffort && provider === "open_ai" && saved === "max"
+    ? "xhigh"
+    : !nativeEffort && provider === "deep_seek" && saved === "medium"
+      ? "high"
+      : saved;
+  return choices.includes(effective) ? effective : "default";
 }
 
 // Desktop WebView preference: isolated per configured profile, endpoint and model.
