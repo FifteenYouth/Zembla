@@ -569,14 +569,20 @@ struct ReasoningProvider {
     wire: String,
 }
 
-fn reasoning_provider(provider: Provider, endpoint: &Url) -> Option<&'static ReasoningProvider> {
-    static CATALOG: OnceLock<ReasoningCatalog> = OnceLock::new();
-    let catalog = CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!("../reasoning-providers.json"))
-            .expect("validated bundled reasoning provider catalog")
-    });
-    let host = endpoint.host_str()?.trim_end_matches('.');
-    catalog.providers.iter().find(|item| match provider {
+fn reasoning_provider(
+    provider: Provider,
+    endpoint: &Url,
+) -> Result<Option<&'static ReasoningProvider>> {
+    static CATALOG: OnceLock<serde_json::Result<ReasoningCatalog>> = OnceLock::new();
+    let catalog = CATALOG
+        .get_or_init(|| serde_json::from_str(include_str!("../reasoning-providers.json")))
+        .as_ref()
+        .map_err(|_| Error::Config("内置推理档位配置无效。".into()))?;
+    let host = endpoint
+        .host_str()
+        .ok_or_else(|| Error::Config("模型端点缺少主机名。".into()))?
+        .trim_end_matches('.');
+    Ok(catalog.providers.iter().find(|item| match provider {
         Provider::OpenAi => item.id == "openai",
         Provider::DeepSeek => item.id == "deepseek",
         Provider::Compatible => {
@@ -587,7 +593,7 @@ fn reasoning_provider(provider: Provider, endpoint: &Url) -> Option<&'static Rea
                             .is_some_and(|prefix| prefix.ends_with('.'))
                     }))
         }
-    })
+    }))
 }
 
 /// Apply the protocol of the configured endpoint, not a guess based on model IDs or aliases.
@@ -619,7 +625,7 @@ fn apply_reasoning_effort(
         }
         return Ok(());
     }
-    let profile = reasoning_provider(provider, endpoint);
+    let profile = reasoning_provider(provider, endpoint)?;
     if profile.is_some_and(|item| {
         !item
             .levels
