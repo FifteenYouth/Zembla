@@ -184,6 +184,8 @@ pub struct Summary {
     pub id: String,
     pub title: Option<String>,
     pub updated_at: String,
+    pub archived: bool,
+    pub pinned: bool,
 }
 
 // 这只是可恢复的操作草稿，不代表已获得审批；真正写入时仍须走原来的校验。
@@ -269,28 +271,84 @@ pub fn list(db: &WorkDb, area: Area) -> Result<Vec<Summary>> {
     db.with_conn(|conn| {
         if area == Area::Entry {
             let mut stmt = conn.prepare(
-                "SELECT id, title, updated_at FROM conversations WHERE mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
+                "SELECT id, title, updated_at, archived, pinned FROM conversations WHERE mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(Summary {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     updated_at: row.get(2)?,
+                    archived: row.get(3)?,
+                    pinned: row.get(4)?,
                 })
             })?;
             return Ok(rows.collect::<std::result::Result<_, _>>()?);
         }
         let mut stmt = conn.prepare(
-            "SELECT id, title, updated_at FROM conversations WHERE mode = ?1 AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
+            "SELECT id, title, updated_at, archived, pinned FROM conversations WHERE mode = ?1 AND harness_settings IS NOT NULL ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([area.mode()], |row| {
             Ok(Summary {
                 id: row.get(0)?,
                 title: row.get(1)?,
                 updated_at: row.get(2)?,
+                    archived: row.get(3)?,
+                    pinned: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Manage {
+    Rename { title: String },
+    Archive { archived: bool },
+    Pin { pinned: bool },
+    Delete,
+}
+
+pub fn manage(db: &WorkDb, area: Area, id: &str, action: Manage) -> Result<Option<Summary>> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        // Scope by assistant area before any write (including legacy material sessions).
+        let (mut summary, _, _) = query_conversation_row(&tx, area, id)?;
+        match action {
+            Manage::Rename { title } => {
+                let title = title.trim();
+                if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+                    return Err(Error::InvalidPath("会话名称须为 1 至 80 个字，不能换行。".into()));
+                }
+                tx.execute("UPDATE conversations SET title = ?2 WHERE id = ?1", params![id, title])?;
+                summary.title = Some(title.to_owned());
+            }
+            Manage::Archive { archived } => {
+                tx.execute("UPDATE conversations SET archived = ?2 WHERE id = ?1", params![id, archived])?;
+                summary.archived = archived;
+            }
+            Manage::Pin { pinned } => {
+                tx.execute("UPDATE conversations SET pinned = ?2 WHERE id = ?1", params![id, pinned])?;
+                summary.pinned = pinned;
+            }
+            Manage::Delete => {
+                let pending: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_recovery WHERE conversation_id = ?1 AND payload <> '[]')",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if pending {
+                    return Err(Error::InvalidPath("请先处理这条会话中待确认的修改，再删除。".into()));
+                }
+                // SQLite cascades messages and recovery records; saved work decisions
+                // are work-level data and retain their original source ID.
+                tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+                tx.commit()?;
+                return Ok(None);
+            }
+        }
+        tx.commit()?;
+        Ok(Some(summary))
     })
 }
 
@@ -302,19 +360,32 @@ fn query_conversation_row(
     conn: &rusqlite::Connection,
     area: Area,
     id: &str,
-) -> Result<(Option<String>, String, String, String)> {
-    let row: Option<(Option<String>, String, String, String)> = if area == Area::Entry {
+) -> Result<(Summary, String, String)> {
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok((
+            Summary {
+                id: id.into(),
+                title: row.get(0)?,
+                updated_at: row.get(1)?,
+                archived: row.get(4)?,
+                pinned: row.get(5)?,
+            },
+            row.get(2)?,
+            row.get(3)?,
+        ))
+    };
+    let row = if area == Area::Entry {
         conn.query_row(
-            "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL",
+            "SELECT title, updated_at, harness_settings, messages, archived, pinned FROM conversations WHERE id = ?1 AND mode IN ('harness_entry', 'harness_material') AND harness_settings IS NOT NULL",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            read,
         )
         .optional()?
     } else {
         conn.query_row(
-            "SELECT title, updated_at, harness_settings, messages FROM conversations WHERE id = ?1 AND mode = ?2 AND harness_settings IS NOT NULL",
+            "SELECT title, updated_at, harness_settings, messages, archived, pinned FROM conversations WHERE id = ?1 AND mode = ?2 AND harness_settings IS NOT NULL",
             [id, area.mode()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            read,
         )
         .optional()?
     };
@@ -446,7 +517,7 @@ pub fn load_older(
     limit: u32,
 ) -> Result<MessagePage> {
     db.with_conn(|conn| {
-        let (_, _, _, legacy_raw) = query_conversation_row(conn, area, id)?;
+        let (_, _, legacy_raw) = query_conversation_row(conn, area, id)?;
         let total_i64: i64 = conn.query_row(
             "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
             [id],
@@ -499,7 +570,7 @@ fn read_window(
     id: &str,
     limit: u32,
 ) -> Result<Conversation> {
-    let (title, updated_at, preferences, legacy_raw) = query_conversation_row(conn, area, id)?;
+    let (summary, preferences, legacy_raw) = query_conversation_row(conn, area, id)?;
     let recovery_row: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT payload, latest_plan FROM conversation_recovery WHERE conversation_id = ?1",
@@ -544,11 +615,7 @@ fn read_window(
             .is_some_and(|m| matches!(m.role, Role::User));
         let messages = all.into_iter().skip(start_idx).collect();
         return Ok(Conversation {
-            summary: Summary {
-                id: id.into(),
-                title,
-                updated_at,
-            },
+            summary,
             preferences: serde_json::from_str(&preferences)?,
             messages,
             recovery,
@@ -611,11 +678,7 @@ fn read_window(
         .optional()?
         .unwrap_or(false);
     Ok(Conversation {
-        summary: Summary {
-            id: id.into(),
-            title,
-            updated_at,
-        },
+        summary,
         preferences: serde_json::from_str(&preferences)?,
         messages,
         recovery,
@@ -635,7 +698,7 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
     db.with_conn(|conn| {
         conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, ?2, ?3, ?3, '[]', ?4)", params![id, area.mode(), now, serde_json::to_string(&preferences)?])?;
         Ok(Conversation {
-            summary: Summary { id, title: None, updated_at: now },
+            summary: Summary { id, title: None, updated_at: now, archived: false, pinned: false },
             preferences,
             messages: Vec::new(),
             recovery: Vec::new(),
@@ -652,7 +715,7 @@ pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conve
 pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conversation> {
     db.with_conn(|conn| {
         let tx = conn.transaction()?;
-        let (mut title, updated_at, preferences_raw, legacy_raw) =
+        let (Summary { mut title, updated_at, .. }, preferences_raw, legacy_raw) =
             query_conversation_row(&tx, area, id)?;
         match update {
             Update::Append { messages } => {
@@ -913,6 +976,118 @@ mod tests {
             cleared.latest_plan.unwrap().title.as_deref(),
             Some("待完成")
         );
+    }
+
+    #[test]
+    fn manages_sessions_across_reopen_and_only_deletes_session_owned_data() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let area = Area::Manuscript;
+        let preferences = Preferences {
+            endpoint: "https://example.com".into(),
+            provider_id: None,
+            model: "demo".into(),
+            effort: Effort::Default,
+        };
+        let id = create(&db, area, preferences.clone()).unwrap().summary.id;
+        let other = create(&db, area, preferences).unwrap().summary.id;
+        assert!(manage(&db, Area::Outline, &id, Manage::Delete).is_err());
+        assert!(manage(&db, area, &id, Manage::Rename { title: " ".into() }).is_err());
+        manage(
+            &db,
+            area,
+            &id,
+            Manage::Rename {
+                title: "  章节考据  ".into(),
+            },
+        )
+        .unwrap();
+        manage(&db, area, &id, Manage::Archive { archived: true }).unwrap();
+        manage(&db, area, &id, Manage::Pin { pinned: true }).unwrap();
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "role":"user", "content":"保存这一条。"
+        }))
+        .unwrap();
+        let session = update(
+            &db,
+            area,
+            &id,
+            Update::Append {
+                messages: vec![message],
+            },
+        )
+        .unwrap();
+        assert_eq!(session.summary.title.as_deref(), Some("章节考据"));
+        update(
+            &db,
+            area,
+            &id,
+            Update::SaveDecision {
+                id: None,
+                content: "保留第一人称".into(),
+            },
+        )
+        .unwrap();
+        let record = RecoveryRecord {
+            id: "pending".into(),
+            area: "manuscript".into(),
+            request: serde_json::json!({}),
+            preview: serde_json::json!({}),
+            state: RecoveryState::Pending,
+        };
+        update(
+            &db,
+            area,
+            &id,
+            Update::Recovery {
+                records: vec![record],
+            },
+        )
+        .unwrap();
+        assert!(manage(&db, area, &id, Manage::Delete).is_err());
+
+        drop(db);
+        let db = WorkDb::open(&path).unwrap();
+        let summary = list(&db, area)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == id)
+            .unwrap();
+        assert!(summary.archived && summary.pinned);
+        assert_eq!(load(&db, area, &id).unwrap().messages.len(), 1);
+        assert!(
+            !manage(&db, area, &id, Manage::Archive { archived: false })
+                .unwrap()
+                .unwrap()
+                .archived
+        );
+        // Resolving a pending proposal leaves the latest plan, which must cascade too.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE conversation_recovery SET payload = '[]' WHERE conversation_id = ?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(manage(&db, area, &id, Manage::Delete).unwrap().is_none());
+        assert!(load(&db, area, &id).is_err());
+        db.with_conn(|conn| {
+            for table in ["conversation_messages", "conversation_recovery"] {
+                let count: i64 = conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE conversation_id = ?1"),
+                    [&id],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let other = load(&db, area, &other).unwrap();
+        assert_eq!(other.decisions[0].content, "保留第一人称");
+        assert_eq!(other.decisions[0].source_conversation_id, id);
     }
 
     #[test]

@@ -4,7 +4,6 @@ import {
   Quote,
   Check,
   ChevronDown,
-  ChevronRight,
   Circle,
   FileText,
   FolderInput,
@@ -51,6 +50,7 @@ import {
 } from "./composer-attachments";
 import { AttachmentThumbnail } from "./attachment-thumbnail";
 import { ComposerOptions } from "./composer-options";
+import { SessionHistory } from "./session-history";
 import {
   computeContextBreakdown,
   findArchivedCompactionCutoff,
@@ -86,12 +86,6 @@ const button =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line px-2.5 text-[12px] hover:bg-bg-muted disabled:opacity-50";
 const iconButton =
   "grid size-8 shrink-0 place-items-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink";
-const historyTime = new Intl.DateTimeFormat("zh-CN", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
 const emptySkills: ScopedSkillItem[] = [];
 const ATTACHMENT_FILTERS = [
   {
@@ -199,7 +193,7 @@ export function AgentSidebar({
   const guideName = useAgentName("guide");
   const [workspace] = useState(() => createAgentWorkspace(workId));
   const directory = workspace.area(area);
-  const { active, history, initialized, error: historyError } = useStore(directory);
+  const { active, initialized } = useStore(directory);
   const { store } = active;
   const {
     session,
@@ -227,6 +221,7 @@ export function AgentSidebar({
     approvalRequest,
     userQuestion,
     running,
+    managing,
     busy,
     error,
   } = useStore(store);
@@ -575,6 +570,7 @@ export function AgentSidebar({
   );
 
   function readSession(conversation: AgentConversation) {
+    if (conversation.store.getState().managing) return;
     directory.getState().select(conversation);
     onPanelChange("chat");
   }
@@ -731,56 +727,16 @@ export function AgentSidebar({
       )}
 
       {panel === "history" && (
-        <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
-          <div className="mb-2 flex items-center justify-between gap-2 px-1">
-            <h3 className="text-[12px] font-semibold text-ink-soft">{t.history}</h3>
-            <button
-              type="button"
-              disabled={readOnly}
-              className={`${button} border-transparent bg-accent-soft text-accent`}
-              onClick={() => {
-                directory.getState().start();
-                onPanelChange("chat");
-              }}
-            >
-              <Plus size={15} strokeWidth={1.7} aria-hidden="true" />
-              {t.fresh}
-            </button>
-          </div>
-          {!initialized && !historyError && (
-            <p role="status" className="px-1 text-[12px] text-ink-soft">
-              {t.historyLoading}
-            </p>
-          )}
-          {initialized && !history.length && (
-            <p className="mt-6 border-t border-line px-2 py-6 text-center text-[12px] text-ink-soft">
-              {t.historyEmpty}
-            </p>
-          )}
-          <ul className="divide-y divide-line">
-            {history.map((conversation) => (
-              <HistoryItem
-                key={`${area}:${conversation.key}`}
-                conversation={conversation}
-                onSelect={() => readSession(conversation)}
-              />
-            ))}
-          </ul>
-          {historyError && (
-            <p role="alert" className="mt-2 text-[12px] text-danger">
-              {historyError}
-            </p>
-          )}
-          {historyError && (
-            <button
-              type="button"
-              className={`${button} mt-2`}
-              onClick={() => void directory.getState().refresh()}
-            >
-              {t.retryHistory}
-            </button>
-          )}
-        </div>
+        <SessionHistory
+          key={area}
+          directory={directory}
+          readOnly={readOnly}
+          onRead={readSession}
+          onStart={() => {
+            directory.getState().start();
+            onPanelChange("chat");
+          }}
+        />
       )}
 
       {panel === "chat" && (
@@ -1222,7 +1178,7 @@ export function AgentSidebar({
                 value={message}
                 maxLength={16000}
                 rows={2}
-                disabled={readOnly || loadingSession}
+                disabled={readOnly || loadingSession || managing}
                 onChange={(event) => {
                   store.getState().setDraft(event.currentTarget.value);
                   setSlashDismissedFor(undefined);
@@ -1231,7 +1187,7 @@ export function AgentSidebar({
                 title={area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
                 className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
               />
-              <div className="@container/composer relative flex items-center justify-between gap-1 px-2 pb-2">
+              <div className="@container/composer relative z-10 flex items-center justify-between gap-1 px-2 pb-2">
                 <button
                   type="button"
                   aria-label={t.addContext}
@@ -1280,6 +1236,7 @@ export function AgentSidebar({
                 )}
                 <ComposerOptions
                   groups={choices}
+                  providerLocked={!!preferences}
                   providerId={providerId}
                   model={model}
                   effort={effort}
@@ -1344,60 +1301,6 @@ export function AgentSidebar({
         </>
       )}
     </aside>
-  );
-}
-
-function HistoryItem({
-  conversation,
-  onSelect,
-}: {
-  conversation: AgentConversation;
-  onSelect: () => void;
-}) {
-  const { store } = conversation;
-  const summary = useStore(store, (state) => state.summary);
-  const title = useStore(store, (state) => state.pendingTitle || state.draft.slice(0, 60) || state.attachments[0]?.name);
-  const status = useStore(store, (state) => {
-    if (state.approvalRequest || state.userQuestion || (!state.running && state.proposals.length)) {
-      return t.sessionWaiting;
-    }
-    return state.running ? t.sessionRunning : null;
-  });
-  const label = summary?.title ?? (title || t.untitled);
-  const updatedAt = summary?.updated_at;
-  const date = updatedAt ? new Date(updatedAt) : null;
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onSelect}
-        className="flex w-full items-center gap-2.5 rounded-sm px-2 py-2.5 text-left text-ink hover:bg-bg-subtle focus-visible:bg-bg-subtle"
-      >
-        <MessageSquare
-          size={15}
-          strokeWidth={1.5}
-          className="shrink-0 text-ink-soft"
-          aria-hidden="true"
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium" title={label}>
-            {label}
-          </span>
-          {date && (
-            <time dateTime={updatedAt} className="mt-0.5 block text-[11px] text-ink-soft">
-              {Number.isNaN(date.getTime()) ? updatedAt : historyTime.format(date)}
-            </time>
-          )}
-        </span>
-        {status && <span className="shrink-0 text-[11px] text-accent">{status}</span>}
-        <ChevronRight
-          size={14}
-          strokeWidth={1.5}
-          className="shrink-0 text-ink-soft"
-          aria-hidden="true"
-        />
-      </button>
-    </li>
   );
 }
 

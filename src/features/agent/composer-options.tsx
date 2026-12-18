@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Feather, Layers3 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import { agentEfforts, type AgentEffort } from "../../ipc/client";
 
@@ -20,6 +20,7 @@ export function ComposerOptions({
   model,
   effort,
   groups,
+  providerLocked = false,
   disabled,
   onModel,
   onEffort,
@@ -28,18 +29,36 @@ export function ComposerOptions({
   model: string;
   effort: AgentEffort;
   groups: ComposerModelGroup[];
+  providerLocked?: boolean;
   disabled: boolean;
   onModel: (providerId: string, model: string) => void;
   onEffort: (effort: AgentEffort) => void;
 }) {
   const [panel, setPanel] = useState<"model" | "effort" | null>(null);
   const [previewEffort, setPreviewEffort] = useState(effort);
+  const controls = useRef<HTMLDivElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
   const effortButton = useRef<HTMLButtonElement>(null);
   const id = useId();
   const providerName = groups.find((group) => group.id === providerId)?.name;
   const effortStep = agentEfforts.indexOf(previewEffort);
   const effortProgress = (effortStep / (agentEfforts.length - 1)) * 100;
+
+  useEffect(() => {
+    if (!panel) return;
+    function closeOutside(event: Event) {
+      const target = event.target;
+      if (target instanceof Node && !controls.current?.contains(target)) setPanel(null);
+    }
+    // A scrollbar, a group heading, or empty space can blur an option without
+    // moving focus to any other control. That is not an outside interaction.
+    document.addEventListener("pointerdown", closeOutside, true);
+    document.addEventListener("focusin", closeOutside);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside, true);
+      document.removeEventListener("focusin", closeOutside);
+    };
+  }, [panel]);
 
   function close() {
     (panel === "model" ? modelButton : effortButton).current?.focus();
@@ -48,10 +67,8 @@ export function ComposerOptions({
 
   return (
     <div
+      ref={controls}
       className="flex min-w-0 flex-1 items-center gap-1"
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null);
-      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && panel) {
           event.preventDefault();
@@ -102,8 +119,13 @@ export function ComposerOptions({
           id={`${id}-models`}
           role="group"
           aria-label={t.chooseModel}
-          className={`${popup} right-auto max-h-[min(35vh,228px)] w-60 max-w-full overflow-auto overscroll-contain px-2 py-1.5`}
+          aria-describedby={providerLocked ? `${id}-provider-lock` : undefined}
+          tabIndex={0}
+          className={`${popup} right-auto max-h-[min(35vh,228px)] w-60 max-w-full touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-1.5 [scrollbar-gutter:stable]`}
         >
+          {providerLocked && <p id={`${id}-provider-lock`} className="border-b border-line px-2 py-1 text-[11px] text-ink-soft">
+            {t.sessionProviderLocked}
+          </p>}
           {groups.map((group) => (
             <div key={group.id} role="group" aria-label={group.name} className="py-0.5">
               <p
