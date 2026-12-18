@@ -30,7 +30,7 @@ export function ComposerOptions({
   onEffortOverride,
   groups,
   providerLocked = false,
-  disabled,
+  disabled: locked,
   onModel,
   onEffort,
 }: {
@@ -42,7 +42,7 @@ export function ComposerOptions({
   profileNote: string | undefined;
   editableEfforts: readonly ExplicitEffort[];
   hasEffortOverride: boolean;
-  onEffortOverride: (levels: readonly ExplicitEffort[] | null) => void;
+  onEffortOverride: (levels: readonly ExplicitEffort[] | null) => Promise<void>;
   groups: ComposerModelGroup[];
   providerLocked?: boolean;
   disabled: boolean;
@@ -53,6 +53,8 @@ export function ComposerOptions({
   const [preview, setPreviewEffort] = useState(effort);
   const [overrides, setOverrides] = useState<ExplicitEffort[]>([]);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const disabled = locked || saving;
   const previewEffort = effortChoices.includes(preview) ? preview : effort;
   const controls = useRef<HTMLDivElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
@@ -76,6 +78,20 @@ export function ComposerOptions({
       document.removeEventListener("focusin", closeOutside);
     };
   }, [panel]);
+
+  async function saveLevels(levels: ExplicitEffort[] | null) {
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      await onEffortOverride(levels);
+      if (effort !== "default" && !levels?.includes(effort)) onEffort("default");
+      close();
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   function close() {
     (panel === "model" ? modelButton : effortButton).current?.focus();
@@ -289,16 +305,7 @@ export function ComposerOptions({
                   type="button"
                   disabled={disabled}
                   className="text-[12px] text-accent"
-                  onClick={() => {
-                    try {
-                      onEffortOverride(overrides);
-                      // A removed level must not reappear when reopening the conversation.
-                      if (effort !== "default" && !overrides.includes(effort)) onEffort("default");
-                      close();
-                    } catch {
-                      setSaveFailed(true);
-                    }
-                  }}
+                  onClick={() => void saveLevels(overrides)}
                 >
                   {t.effortCustomSave}
                 </button>
@@ -307,15 +314,7 @@ export function ComposerOptions({
                     type="button"
                     disabled={disabled}
                     className="text-[12px] text-accent"
-                    onClick={() => {
-                      try {
-                        onEffortOverride(null);
-                        onEffort("default");
-                        close();
-                      } catch {
-                        setSaveFailed(true);
-                      }
-                    }}
+                    onClick={() => void saveLevels(null)}
                   >
                     {t.effortRestore}
                   </button>

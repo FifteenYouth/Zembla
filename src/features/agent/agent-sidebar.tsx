@@ -28,6 +28,7 @@ import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   getAgentSettings,
+  saveEffortOverride,
   attachmentImport,
   skillTreeGet,
   type AgentApproval,
@@ -38,7 +39,7 @@ import {
   type OrganizeMove,
   type WorkFolder,
 } from "../../ipc/client";
-import { baseEfforts, editableProviderEfforts, reasoningProvider, resolveEffort, saveEffortOverride, useEffortOverride } from "./reasoning-effort";
+import { baseEfforts, editableProviderEfforts, reasoningProvider, resolveEffort } from "./reasoning-effort";
 import { skillsChangedEvent } from "../skills/store";
 import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -399,7 +400,9 @@ export function AgentSidebar({
   const provider = selected?.settings.provider;
   const effortProfile = reasoningProvider(provider, endpoint);
   const presetEfforts = baseEfforts(effortProfile);
-  const overrideEfforts = useEffortOverride(providerId, endpoint, model);
+  const overrideEfforts = selected?.settings.effort_overrides?.find(
+    (entry) => entry.endpoint === endpoint && entry.model === model,
+  )?.levels ?? null;
   const editableEfforts = editableProviderEfforts(effortProfile);
   const effortChoices = overrideEfforts === null
     ? presetEfforts
@@ -1257,7 +1260,10 @@ export function AgentSidebar({
                   profileNote={effortProfile?.note || undefined}
                   editableEfforts={editableEfforts}
                   hasEffortOverride={overrideEfforts !== null}
-                  onEffortOverride={(levels) => saveEffortOverride(providerId, endpoint, model, levels)}
+                  onEffortOverride={async (levels) => {
+                    await saveEffortOverride(providerId, endpoint, model, levels);
+                    window.dispatchEvent(new Event(agentSettingsChanged));
+                  }}
                   disabled={busy || readOnly || loadingSession}
                   onModel={(id, name) => {
                     if (id === providerId && name === model) return;

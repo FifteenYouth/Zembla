@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   updateAgentMemory: vi.fn(),
   getAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
+  saveEffortOverride: vi.fn(),
   saveAgentKey: vi.fn(),
   discoverAgentModels: vi.fn(),
   testAgentConnection: vi.fn(),
@@ -135,6 +136,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   updateAgentMemory: mocks.updateAgentMemory,
   getAgentSettings: mocks.getAgentSettings,
   saveAgentSettings: mocks.saveAgentSettings,
+  saveEffortOverride: mocks.saveEffortOverride,
   saveAgentKey: mocks.saveAgentKey,
   discoverAgentModels: mocks.discoverAgentModels,
   testAgentConnection: mocks.testAgentConnection,
@@ -1408,44 +1410,67 @@ describe("一级目录导航", () => {
       settings: { ...gateway.settings, id: "google", name: "Google", model: "google-alias", extra_models: [] },
       endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     } satisfies client.AgentSettingsStatus;
-    localStorage.clear();
-    try {
-      mocks.getAgentSettings.mockResolvedValue([gateway, google]);
-      await click("Quill");
-      await click("新对话");
-      await click("推理强度（Effort）");
-      const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
-      expect(menu()?.querySelector('[title="high"]')).toBeNull();
-      const checkbox = Array.from(menu()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])
-        .find((input) => input.parentElement?.textContent === "high");
-      if (!checkbox) throw new Error("找不到自定义档位");
-      await actAndFlush(() => {
-        const details = menu()?.querySelector("details");
-        if (details) details.open = true;
-        checkbox.click();
-      });
-      await click("保存档位");
-      await click("推理强度（Effort）");
-      expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
-      await click("推敲 · 高");
-      await click("应用");
+    mocks.getAgentSettings.mockResolvedValue([gateway, google]);
+    await click("Quill");
+    await click("新对话");
+    await click("推理强度（Effort）");
+    const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    const checkbox = Array.from(menu()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])
+      .find((input) => input.parentElement?.textContent === "high");
+    if (!checkbox) throw new Error("找不到自定义档位");
+    await actAndFlush(() => {
+      const details = menu()?.querySelector("details");
+      if (details) details.open = true;
+      checkbox.click();
+    });
+    mocks.saveEffortOverride.mockRejectedValueOnce(new Error("write failed"));
+    await click("保存档位");
+    expect(menu()?.querySelector('[role="alert"]')?.textContent).toContain("无法保存档位");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    mocks.saveEffortOverride.mockResolvedValueOnce(null);
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...gateway,
+      settings: {
+        ...gateway.settings,
+        effort_overrides: [{ endpoint: gateway.endpoint, model: gateway.settings.model, levels: ["high"] }],
+      },
+    }, google]);
+    await click("保存档位");
+    expect(mocks.saveEffortOverride).toHaveBeenLastCalledWith(
+      gateway.settings.id, gateway.endpoint, gateway.settings.model, ["high"],
+    );
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+    await click("推敲 · 高");
+    await click("应用");
 
-      await click("选择模型");
-      await click("gpt-5.4-mini");
-      await click("推理强度（Effort）");
-      expect(menu()?.querySelector('[title="high"]')).toBeNull();
-      expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
-      expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
+    await click("选择模型");
+    await click("gpt-5.4-mini");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
+    expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
 
-      await click("选择模型");
-      await click("google-alias");
-      await click("推理强度（Effort）");
-      expect(menu()?.querySelector('[title="medium"]')).not.toBeNull();
-      expect(menu()?.querySelector('[title="none"]')).toBeNull();
-      expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
-    } finally {
-      localStorage.clear();
-    }
+    await click("选择模型");
+    await click("custom-alias");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+    const details = menu()?.querySelector("details");
+    if (details) details.open = true;
+    mocks.getAgentSettings.mockResolvedValue([gateway, google]);
+    await click("恢复自动适配");
+    expect(mocks.saveEffortOverride).toHaveBeenLastCalledWith(
+      gateway.settings.id, gateway.endpoint, gateway.settings.model, null,
+    );
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    await click("选择模型");
+    await click("google-alias");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="medium"]')).not.toBeNull();
+    expect(menu()?.querySelector('[title="none"]')).toBeNull();
+    expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
   });
 
   it("切区后打开对应助手，并只加载该区域的会话历史（Before 设定与资料共用 Lore）", async () => {

@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react";
 import type { AgentEffort, AgentSettings } from "../../ipc/client";
 import catalog from "../../../crates/llm-proxy/reasoning-providers.json";
 
@@ -75,53 +74,4 @@ export function resolveEffort(
       ? "high"
       : saved;
   return choices.includes(effective) ? effective : "default";
-}
-
-// Desktop WebView preference: isolated per configured profile, endpoint and model.
-const event = "zembla-reasoning-efforts-changed";
-const keyFor = (profileId: string, endpoint: string, model: string) =>
-  "zembla.reasoning-efforts.v1:" + JSON.stringify([profileId, endpoint, model]);
-
-function subscribe(notify: () => void) {
-  window.addEventListener(event, notify);
-  window.addEventListener("storage", notify);
-  return () => {
-    window.removeEventListener(event, notify);
-    window.removeEventListener("storage", notify);
-  };
-}
-
-export function useEffortOverride(profileId: string, endpoint: string, model: string) {
-  const key = keyFor(profileId, endpoint, model);
-  const saved = useSyncExternalStore(
-    subscribe,
-    () => {
-      try {
-        return localStorage.getItem(key);
-      } catch {
-        return null;
-      }
-    },
-    () => null,
-  );
-  try {
-    const values: unknown = saved === null ? null : JSON.parse(saved);
-    return Array.isArray(values)
-      ? selectableEfforts.filter((effort) => values.includes(effort))
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveEffortOverride(
-  profileId: string,
-  endpoint: string,
-  model: string,
-  efforts: readonly ExplicitEffort[] | null,
-) {
-  const key = keyFor(profileId, endpoint, model);
-  if (efforts === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, JSON.stringify(efforts));
-  window.dispatchEvent(new Event(event));
 }

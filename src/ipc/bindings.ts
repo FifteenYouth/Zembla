@@ -33,6 +33,7 @@ export const commands = {
 	agentClearKey: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_clear_key", { profileId, provider, baseUrl }, options),
 	agentClearWebSearchKey: (provider: AgentWebSearchProvider, endpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_clear_web_search_key", { provider, endpoint }, options),
 	agentSaveSettings: (input: AgentSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentSettingsStatus_Serialize>("agent_save_settings", { input }, options),
+	agentSaveEffortOverride: (profileId: string, endpoint: string, model: string, levels: string[] | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_save_effort_override", { profileId, endpoint, model, levels }, options),
 	agentSaveKey: (profileId: string, provider: AgentProvider, baseUrl: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentCredentialStatus>("agent_save_key", { profileId, provider, baseUrl, key }, options),
 	agentDiscoverModels: (profileId: string, provider: AgentProvider, baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_discover_models", { profileId, provider, baseUrl }, options),
 	agentTestConnection: (profileId: string, expectedEndpoint: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_test_connection", { profileId, expectedEndpoint }, options),
@@ -667,6 +668,7 @@ export type AgentSettingsStatus_Serialize = {
 };
 
 export type AgentSettings_Deserialize = {
+	effort_overrides?: EffortOverride[],
 	disabled?: boolean,
 	preferred?: boolean,
 	id?: string,
@@ -679,6 +681,7 @@ export type AgentSettings_Deserialize = {
 };
 
 export type AgentSettings_Serialize = {
+	effort_overrides: EffortOverride[],
 	disabled: boolean,
 	preferred: boolean,
 	id: string,
@@ -1036,6 +1039,12 @@ export type DesktopPreferences_Serialize = {
 	backup_dir: string,
 	backup_minutes: number,
 	shell: boolean,
+};
+
+export type EffortOverride = {
+	endpoint: string,
+	model: string,
+	levels: string[],
 };
 
 export type EntryCard = EntryCard_Serialize | EntryCard_Deserialize;

@@ -122,7 +122,13 @@ export const defaultAgentAdvanced = {
   auto_compact_threshold: null,
   supports_vision: false,
 };
+const agentEffortSchema = z.enum(["default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const agentSettingsSchema = z.object({
+  effort_overrides: z.array(z.object({
+    endpoint: z.string(),
+    model: z.string(),
+    levels: z.array(agentEffortSchema.exclude(["default"])),
+  })).optional(),
   disabled: z.boolean().optional(),
   preferred: z.boolean().optional(),
   id: z.string(),
@@ -388,7 +394,6 @@ export type AgentSnapshotDocument = z.infer<typeof agentSnapshotDocumentSchema>;
 export type AgentSnapshotDiff = z.infer<typeof agentSnapshotDiffSchema>;
 export type AgentWorkCheckpoint = z.infer<typeof agentWorkCheckpointSchema>;
 export type AgentAnnotation = z.infer<typeof agentAnnotationSchema>;
-const agentEffortSchema = z.enum(["default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const agentShellEventSchema = z.object({
   label: z.string(),
   cwd: z.string(),
@@ -577,11 +582,18 @@ export type AgentExtractedMaterial = z.infer<typeof extractedMaterialSchema>;
 export const agentEfforts = agentEffortSchema.options;
 export const getAgentSettings = async () =>
   agentSettingsStatusSchema.array().parse(await call(() => commands.agentGetSettings()));
+export const saveEffortOverride = (
+  profileId: string,
+  endpoint: string,
+  model: string,
+  levels: readonly Exclude<AgentEffort, "default">[] | null,
+) => call(() => commands.agentSaveEffortOverride(profileId, endpoint, model, levels && [...levels]));
 export const saveAgentSettings = async (settings: AgentSettings) =>
   agentSettingsStatusSchema.parse(
     await call(() =>
       commands.agentSaveSettings({
         ...settings,
+        effort_overrides: [],
         disabled: settings.disabled ?? false,
         preferred: settings.preferred ?? false,
         advanced: {
