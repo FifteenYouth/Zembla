@@ -27,7 +27,16 @@ pub enum AgentProvider {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
+pub struct EffortOverride {
+    pub endpoint: String,
+    pub model: String,
+    pub levels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct AgentSettings {
+    #[serde(default)]
+    pub effort_overrides: Vec<EffortOverride>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
@@ -77,6 +86,7 @@ impl Default for AgentSettings {
             disabled: false,
             preferred: false,
             id: legacy_id(),
+            effort_overrides: Vec::new(),
             name: "DeepSeek".into(),
             provider: AgentProvider::DeepSeek,
             base_url: String::new(),
@@ -259,6 +269,8 @@ pub async fn agent_save_settings(
         for model in &input.extra_models {
             input.config(model)?;
         }
+        // 档位由专用命令更新，不允许旧的设置表单覆盖并发保存的档位。
+        input.effort_overrides.clear();
         let mut status = status(input)?;
         store.update_harness_config(|previous| {
             let mut providers = parse_providers(previous)?;
@@ -266,6 +278,7 @@ pub async fn agent_save_settings(
                 .iter_mut()
                 .find(|profile| profile.id == status.settings.id)
             {
+                status.settings.effort_overrides = std::mem::take(&mut existing.effort_overrides);
                 status.settings.disabled = existing.disabled;
                 status.settings.preferred = existing.preferred;
                 *existing = status.settings.clone();
@@ -278,6 +291,63 @@ pub async fn agent_save_settings(
                 .map_err(|_| AppError::new(ErrorCode::Internal, "无法保存模型设置。"))
         })?;
         Ok(status)
+    })
+    .await
+}
+
+fn update_effort_override(
+    previous: Option<serde_json::Value>,
+    profile_id: &str,
+    endpoint: &str,
+    model: String,
+    levels: Option<Vec<String>>,
+) -> Result<serde_json::Value, AppError> {
+    let mut providers = parse_providers(previous)?;
+    let profile = providers
+        .iter_mut()
+        .find(|p| !p.disabled && p.id == profile_id)
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound, "服务商已不可用。"))?;
+    if profile.config(&model)?.endpoint.as_str() != endpoint {
+        return Err(AppError::new(
+            ErrorCode::Parse,
+            "模型端点已变更，请刷新后重试。",
+        ));
+    }
+    let entries = &mut profile.effort_overrides;
+    entries.retain(|entry| entry.endpoint != endpoint || entry.model != model);
+    if let Some(levels) = levels {
+        for (i, level) in levels.iter().enumerate() {
+            if matches!(parse_effort(level.clone())?, conversations::Effort::Default)
+                || levels[..i].contains(level)
+            {
+                return Err(AppError::new(ErrorCode::Parse, "自定义档位无效。"));
+            }
+        }
+        entries.push(EffortOverride {
+            endpoint: endpoint.to_owned(),
+            model,
+            levels,
+        });
+    }
+    serde_json::to_value(providers)
+        .map_err(|_| AppError::new(ErrorCode::Internal, "无法保存推理档位。"))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_save_effort_override(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    profile_id: String,
+    endpoint: String,
+    model: String,
+    levels: Option<Vec<String>>,
+) -> Result<(), AppError> {
+    let store = settings(&app, &services)?;
+    blocking(move || {
+        store.update_harness_config(|previous| {
+            update_effort_override(previous, &profile_id, &endpoint, model, levels)
+        })
     })
     .await
 }
@@ -1068,6 +1138,7 @@ pub async fn agent_create_session(
                 provider_id: Some(provider.id),
                 model: route.model,
                 effort,
+                native_effort: true,
             },
         )?)
     })
@@ -2985,4 +3056,45 @@ pub async fn agent_clear_web_search_key(
         )?)
     })
     .await
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn overrides_preserve_other_models_and_reject_stale_endpoints() {
+        let original = serde_json::json!({
+            "provider":"compatible", "base_url":"https://example.com/v1", "model":"alias"
+        });
+        let endpoint = "https://example.com/v1/chat/completions";
+        let save = |old, model: &str, levels| {
+            update_effort_override(Some(old), "legacy", endpoint, model.into(), levels)
+        };
+        let first = save(original, "alias", Some(vec!["high".into()])).unwrap();
+        let both = save(first, "second", Some(vec![])).unwrap();
+        assert_eq!(both[0]["effort_overrides"][0]["levels"][0], "high");
+        assert!(
+            update_effort_override(
+                Some(both.clone()),
+                "legacy",
+                "https://old.example.com",
+                "alias".into(),
+                None
+            )
+            .is_err()
+        );
+        for bad in [
+            vec!["unknown".into()],
+            vec!["default".into()],
+            vec!["low".into(), "low".into()],
+        ] {
+            assert!(save(both.clone(), "alias", Some(bad)).is_err());
+        }
+        let restored = save(both, "alias", None).unwrap();
+        let entries = &parse_providers(Some(restored)).unwrap()[0].effort_overrides;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model, "second");
+        assert!(entries[0].levels.is_empty());
+    }
 }

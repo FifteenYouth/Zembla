@@ -226,6 +226,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::agent::agent_clear_key,
             commands::agent::agent_clear_web_search_key,
             commands::agent::agent_save_settings,
+            commands::agent::agent_save_effort_override,
             commands::agent::agent_save_key,
             commands::agent::agent_discover_models,
             commands::agent::agent_test_connection,

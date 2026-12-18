@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   updateAgentMemory: vi.fn(),
   getAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
+  saveEffortOverride: vi.fn(),
   saveAgentKey: vi.fn(),
   discoverAgentModels: vi.fn(),
   testAgentConnection: vi.fn(),
@@ -135,6 +136,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   updateAgentMemory: mocks.updateAgentMemory,
   getAgentSettings: mocks.getAgentSettings,
   saveAgentSettings: mocks.saveAgentSettings,
+  saveEffortOverride: mocks.saveEffortOverride,
   saveAgentKey: mocks.saveAgentKey,
   discoverAgentModels: mocks.discoverAgentModels,
   testAgentConnection: mocks.testAgentConnection,
@@ -1221,6 +1223,47 @@ describe("一级目录导航", () => {
     expect(assistant?.querySelector("textarea")).toBeNull();
   });
 
+  it.each([
+    ["deep_seek", "medium", false, false, "high"],
+    ["deep_seek", "medium", false, true, "high"],
+    ["open_ai", "max", false, false, "xhigh"],
+    ["open_ai", "max", true, false, "max"],
+  ] as const)("已有 %s 会话的 %s 档位与实际请求一致（原生：%s，续跑：%s）", async (
+    provider, effort, native, resume, expected,
+  ) => {
+    const endpoint = provider === "open_ai" ? "https://api.openai.com/v1/chat/completions" : deepSeek.endpoint;
+    const model = provider === "open_ai" ? "openai-test" : deepSeek.settings.model;
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...deepSeek, endpoint, settings: { ...deepSeek.settings, provider, model },
+    }]);
+    let session: client.AgentSession = {
+      summary: { id: "previous", title: "旧会话档位", updated_at: "2026-12-17" },
+      preferences: { endpoint, model, effort, ...(native ? { native_effort: true } : {}) },
+      messages: [{ role: resume ? "user" : "assistant", content: "上一轮" }],
+      has_unanswered_user: resume,
+    };
+    mocks.agentListSessions.mockResolvedValue([session.summary]);
+    mocks.agentLoadSession.mockImplementation(() => Promise.resolve(session));
+    mocks.agentUpdateSession.mockImplementation(
+      (_workId, _area, _id, update: { messages?: client.AgentMessage[] }) => {
+        session = { ...session, messages: [...session.messages, ...(update.messages ?? [])] };
+        return Promise.resolve(session);
+      },
+    );
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "模拟回复" }));
+    await click("Quill");
+    await actAndFlush(() => {
+      const item = container.querySelector<HTMLButtonElement>('aside#writing-assistant li button');
+      expect(item?.textContent).toContain("旧会话档位");
+      item?.click();
+    });
+    if (resume) await click("继续执行");
+    else await sendAgentMessage("继续写");
+    await vi.waitFor(() => expect(mocks.agentComplete).toHaveBeenCalled());
+    expect(mocks.agentComplete.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ effort: expected }));
+    expect(session.preferences.effort).toBe(effort);
+  });
+
   it("会话历史可重命名、置顶、归档恢复和确认删除", async () => {
     const summaries = [
       { id: "first", title: "另一条会话", updated_at: "2026-12-17", pinned: false, archived: false },
@@ -1293,10 +1336,10 @@ describe("一级目录导航", () => {
         id: "gateway",
         name: "写作网关",
         provider: "compatible",
-        base_url: "https://example.com/v1",
-        model: "writing-demo",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        model: "google-alias",
       },
-      endpoint: "https://example.com/v1/chat/completions",
+      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     } satisfies client.AgentSettingsStatus;
     mocks.getAgentSettings.mockResolvedValue([deepSeek, gateway]);
     await click("Quill");
@@ -1307,12 +1350,14 @@ describe("一级目录导航", () => {
       "写作网关",
     );
     expect(container.querySelector('[role="group"][aria-label="写作网关"]')?.textContent).toContain(
-      "writing-demo",
+      "google-alias",
     );
-    await click("writing-demo");
+    await click("google-alias");
     await click("推理强度（Effort）");
     const slider = container.querySelector<HTMLInputElement>('aside form input[type="range"]');
     if (!slider) throw new Error("找不到推理强度滑杆");
+    expect(container.textContent).not.toContain("极低");
+    expect(container.querySelector('[title="xhigh"]')).not.toBeNull();
     await click("细读 · 中");
     expect(slider.value).toBe("2");
     expect(slider.getAttribute("aria-valuetext")).toBe("中 · 细读");
@@ -1342,9 +1387,90 @@ describe("一级目录导航", () => {
     expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", "manuscript", {
       provider_id: "gateway",
       endpoint: gateway.endpoint,
-      model: "writing-demo",
+      model: "google-alias",
       effort: "high",
     });
+  });
+
+  it("档位由 API 厂商确定，网关自定义只影响当前模型", async () => {
+    const gateway = {
+      ...deepSeek,
+      settings: {
+        ...deepSeek.settings,
+        id: "reasoning-gateway",
+        name: "模型网关",
+        provider: "compatible",
+        model: "custom-alias",
+        extra_models: ["gpt-5.4-mini"],
+      },
+      endpoint: "https://example.com/v1/chat/completions",
+    } satisfies client.AgentSettingsStatus;
+    const google = {
+      ...gateway,
+      settings: { ...gateway.settings, id: "google", name: "Google", model: "google-alias", extra_models: [] },
+      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    } satisfies client.AgentSettingsStatus;
+    mocks.getAgentSettings.mockResolvedValue([gateway, google]);
+    await click("Quill");
+    await click("新对话");
+    await click("推理强度（Effort）");
+    const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    const checkbox = Array.from(menu()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])
+      .find((input) => input.parentElement?.textContent === "high");
+    if (!checkbox) throw new Error("找不到自定义档位");
+    await actAndFlush(() => {
+      const details = menu()?.querySelector("details");
+      if (details) details.open = true;
+      checkbox.click();
+    });
+    mocks.saveEffortOverride.mockRejectedValueOnce(new Error("write failed"));
+    await click("保存档位");
+    expect(menu()?.querySelector('[role="alert"]')?.textContent).toContain("无法保存档位");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    mocks.saveEffortOverride.mockResolvedValueOnce(null);
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...gateway,
+      settings: {
+        ...gateway.settings,
+        effort_overrides: [{ endpoint: gateway.endpoint, model: gateway.settings.model, levels: ["high"] }],
+      },
+    }, google]);
+    await click("保存档位");
+    expect(mocks.saveEffortOverride).toHaveBeenLastCalledWith(
+      gateway.settings.id, gateway.endpoint, gateway.settings.model, ["high"],
+    );
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+    await click("推敲 · 高");
+    await click("应用");
+
+    await click("选择模型");
+    await click("gpt-5.4-mini");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
+    expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
+
+    await click("选择模型");
+    await click("custom-alias");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+    const details = menu()?.querySelector("details");
+    if (details) details.open = true;
+    mocks.getAgentSettings.mockResolvedValue([gateway, google]);
+    await click("恢复自动适配");
+    expect(mocks.saveEffortOverride).toHaveBeenLastCalledWith(
+      gateway.settings.id, gateway.endpoint, gateway.settings.model, null,
+    );
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="high"]')).toBeNull();
+    await click("选择模型");
+    await click("google-alias");
+    await click("推理强度（Effort）");
+    expect(menu()?.querySelector('[title="medium"]')).not.toBeNull();
+    expect(menu()?.querySelector('[title="none"]')).toBeNull();
+    expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
   });
 
   it("切区后打开对应助手，并只加载该区域的会话历史（Before 设定与资料共用 Lore）", async () => {

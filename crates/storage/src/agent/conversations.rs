@@ -34,20 +34,30 @@ impl Area {
 pub enum Effort {
     #[default]
     Default,
+    Off,
+    None,
+    Minimal,
     Low,
     Medium,
     High,
+    Xhigh,
     Max,
+    Ultra,
 }
 
 impl Effort {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::Off => "off",
+            Self::None => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Xhigh => "xhigh",
             Self::Max => "max",
+            Self::Ultra => "ultra",
         }
     }
 }
@@ -59,6 +69,8 @@ pub struct Preferences {
     pub provider_id: Option<String>,
     pub model: String,
     pub effort: Effort,
+    #[serde(default)]
+    pub native_effort: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -691,7 +703,8 @@ fn read_window(
     })
 }
 
-pub fn create(db: &WorkDb, area: Area, preferences: Preferences) -> Result<Conversation> {
+pub fn create(db: &WorkDb, area: Area, mut preferences: Preferences) -> Result<Conversation> {
+    preferences.native_effort = true;
     validate_model(&preferences.model)?;
     let id = ulid::Ulid::generate().to_string();
     let now = current_utc()?;
@@ -873,6 +886,7 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                 let mut preferences: Preferences = serde_json::from_str(&preferences_raw)?;
                 preferences.model = model;
                 preferences.effort = effort;
+                preferences.native_effort = true;
                 tx.execute(
                     "UPDATE conversations SET harness_settings = ?2 WHERE id = ?1",
                     params![id, serde_json::to_string(&preferences)?],
@@ -890,6 +904,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_legacy_effort_marker_until_options_are_explicitly_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = WorkDb::open(&folder.path().join("project.db")).unwrap();
+        let raw = r#"{"endpoint":"https://api.openai.com/v1/chat/completions","model":"demo","effort":"max"}"#;
+        let input: Preferences = serde_json::from_str(raw).unwrap();
+        assert!(!input.native_effort);
+        let session = create(&db, Area::Manuscript, input).unwrap();
+        assert!(session.preferences.native_effort);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE conversations SET harness_settings = ?2 WHERE id = ?1",
+                params![&session.summary.id, raw],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            !load(&db, Area::Manuscript, &session.summary.id)
+                .unwrap()
+                .preferences
+                .native_effort
+        );
+        let next = update(
+            &db,
+            Area::Manuscript,
+            &session.summary.id,
+            Update::Options {
+                model: "demo".into(),
+                effort: Effort::Max,
+            },
+        )
+        .unwrap();
+        assert!(next.preferences.native_effort);
+        assert!(matches!(next.preferences.effort, Effort::Max));
+    }
+
+    #[test]
     fn recovery_records_survive_reopen_are_scoped_and_can_be_cleared() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("project.db");
@@ -899,6 +950,7 @@ mod tests {
             provider_id: None,
             model: "demo".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, prefs).unwrap().summary.id;
         let record = RecoveryRecord {
@@ -989,6 +1041,7 @@ mod tests {
             provider_id: None,
             model: "demo".into(),
             effort: Effort::Default,
+            native_effort: true,
         };
         let id = create(&db, area, preferences.clone()).unwrap().summary.id;
         let other = create(&db, area, preferences).unwrap().summary.id;
@@ -1100,6 +1153,7 @@ mod tests {
             provider_id: None,
             model: "demo".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let first = create(&db, Area::Manuscript, prefs.clone())
             .unwrap()
@@ -1174,6 +1228,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let first = create(&db, Area::Manuscript, preferences.clone())
             .unwrap()
@@ -1250,6 +1305,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let entry_id = create(&db, Area::Entry, preferences.clone())
             .unwrap()
@@ -1279,6 +1335,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1382,6 +1439,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1459,6 +1517,7 @@ mod tests {
                 provider_id: None,
                 model: "demo".into(),
                 effort: Effort::High,
+                native_effort: false,
             },
         )
         .unwrap()
@@ -1536,6 +1595,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::High,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1667,6 +1727,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1716,6 +1777,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1775,6 +1837,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1844,6 +1907,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()
@@ -1884,6 +1948,7 @@ mod tests {
             provider_id: None,
             model: "default-model".into(),
             effort: Effort::Default,
+            native_effort: false,
         };
         let id = create(&db, Area::Manuscript, preferences)
             .unwrap()

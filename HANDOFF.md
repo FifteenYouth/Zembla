@@ -24,6 +24,11 @@
 
 测试用同目录的独立空文件夹判断回收站是否可用。可用时检查恢复、原稿内容与重新打开，不可用时检查操作被拒绝、原稿与清单未变、最近记录保留且作品仍能打开。
 
+### 模型推理档位
+
+- 前端和 Rust 共用 [厂商协议目录](crates/llm-proxy/reasoning-providers.json)，按接口选择预设。旧会话与各厂商映射见 [推理档位说明](crates/llm-proxy/REASONING.md)。
+- `agent_save_effort_override` 在锁内按服务商 ID、当前端点和模型更新 `settings.json` 的 `harness[].effort_overrides`。旧配置缺失该字段时使用预设，无需迁移作品。传入空数组只保留默认档位，传入 `null` 恢复自动适配。保存服务商资料会保留已写入的档位。
+
 ### 会话整理与模型菜单
 
 - 历史列表支持标题搜索、重命名、置顶、归档和移回。迁移 0007 增加归档和置顶标记；既有会话默认不归档、不置顶。测试请使用作品副本：升级打开之后，旧版本不会打开新版本的数据库。
@@ -66,7 +71,7 @@
 - **上下文与压缩修复（Q1–Q4）**：移除 [harness.ts](src/features/agent/harness.ts) 固定 24 条历史硬截断（保留 1.5 MiB 纯文本熔断）；[CompactionRecord](crates/storage/src/agent/conversations.rs) 新增向后兼容可选字段 `kept_recent_count`，重写 `sliceAfterLatestCompaction` 状态机精确保留手动/自动压缩近轮并在 UI/压缩后重置旧 `lastPromptTokens` 校准；新增 `computeRuntimeContextBreakdown` 纳入 `tool`/`tool_calls` 与真实 `prompt_tokens` 增量校准；新增 `groupRuntimeMessages` / `selectCompactionSplit` 按完整 `assistant(tool_calls) + tool` 原子组边界压缩并自动交替摘要角色，单轮支持最多 3 次自动压缩。
 - **落盘、截断、重试与真取消（Q5–Q7）**：[store.ts](src/features/agent/store.ts) 按 48 条自动分批调用 `append`（后端 `MAX_APPEND_BATCH` 放宽至 256）；[compatible.rs](crates/llm-proxy/src/compatible.rs) 与 [stream.rs](crates/llm-proxy/src/compatible/stream.rs) 对 `finish_reason=length` 纯文本截断保留正文并透传 `_finish_reason` 引导续写（仍拒残缺 `tool_calls`），将总超时改为读流空闲超时，对 `429/502/503/504` 与建连/超时增加最多 2 次退避重试，识别上下文超长错误触发一次激进压缩重试；新增 `agent_cancel_complete` 真取消底层 HTTP。
 - **跨轮记忆与多模态预算（Q8–Q9）**：[conversations.rs](crates/storage/src/agent/conversations.rs) 新增向后兼容可选 `Message.plan` 持久化 `update_plan` 并回注系统提示词；跨轮向全模型注入上一轮简洁 `tool_summary` 并让压缩输入纳入 `tool_event`；[attachments.ts](src/features/agent/attachments.ts) 仅保留最近 2 轮且总字节 ≤ 8 MiB 的历史原图（保底最新提问首图），更早轮次图片自动降级为文字占位。
-- **20 步收尾续跑与独立消息分表分页（Q10）**：新增迁移 [0004_conversation_messages.sql](crates/storage/migrations/0004_conversation_messages.sql)（[db.rs](crates/storage/src/db.rs) v4 自动回填存量 `conversations.messages` 到 `conversation_messages`），`Update::Append` 改为 `O(batch)` 行插入；`load` 按最近 80 条及压缩锚点保底返回窗口（`total_messages` / `oldest_seq` / `has_more`），新增 `agent_load_session_messages`（注册 IPC 总数 **113**）向前翻页懒加载；[harness.ts](src/features/agent/harness.ts) 在剩余 2 步与最后 1 步通过末尾 `tool` 消息追加收尾与总结引导（不破坏消息数组协议），[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 提供顶部「加载更早消息」、最新压缩锚点前旧消息默认折叠/展开以及「继续执行」一键续跑衔接条。
+- **20 步收尾续跑与独立消息分表分页（Q10）**：新增迁移 [0004_conversation_messages.sql](crates/storage/migrations/0004_conversation_messages.sql)（[db.rs](crates/storage/src/db.rs) v4 自动回填存量 `conversations.messages` 到 `conversation_messages`），`Update::Append` 改为 `O(batch)` 行插入；`load` 按最近 80 条及压缩锚点保底返回窗口（`total_messages` / `oldest_seq` / `has_more`），新增 `agent_load_session_messages`（注册 IPC 总数 **115**）向前翻页懒加载；[harness.ts](src/features/agent/harness.ts) 在剩余 2 步与最后 1 步通过末尾 `tool` 消息追加收尾与总结引导（不破坏消息数组协议），[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 提供顶部「加载更早消息」、最新压缩锚点前旧消息默认折叠/展开以及「继续执行」一键续跑衔接条。
 
 ### 全局设置与独立备份
 
@@ -79,7 +84,7 @@
 
 - 助手输入框通过「＋ → 上传附件」或粘贴剪贴板文件导入，支持 `md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml` 与 `png / jpg / jpeg / webp / gif`，单文件 ≤ 20 MiB；经 `attachment_import` 或 `attachment_paste` 校验内容与大小后原子复制到 `<资料>/附件/`，重名递增、不引用外部原路径，失败项逐条提示，单条消息最多 8 个附件。
 - 可拖入文件树条目或在正文和大纲编辑器右键引用选区。[引用处理](src/features/agent/composer-attachments.ts) 将路径、选区或文件摘录放入当前会话的附件草稿，原文件无需复制。消息 JSON 的 `attachments[].kind` 新增 `reference` 和 `selection`，兼容已有 `document` 与 `image`，无需数据库结构迁移。
-- [附件命令](src-tauri/src/commands/attachment.rs) 共 3 个，含路径导入、剪贴板导入和图片读取（当前注册总数 **113**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
+- [附件命令](src-tauri/src/commands/attachment.rs) 共 3 个，含路径导入、剪贴板导入和图片读取（当前注册总数 **115**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
 - 资料提取新增 EPUB（按 OPF spine 顺序解析 XHTML、实体解码与加密/损坏检测）；`list_materials` / `extract_material` 保持只读并开放到包括 Home 在内的全部区域。
 - 服务商的 `supports_vision` 默认关闭，启用后可添加图片。每条消息最多 8 个附件或引用，文本摘录单份上限 4,000 字符、合计 12,000 字符。模型可用 `extract_material` 继续按行读取资料。图片通过 `attachment_image_data` 转为 `image_url` 内容段，重放历史时按路径重新读取，文件缺失时提供文字说明。`llm-proxy` 对含图片请求限制总载荷 16 MiB、单图 data URL 2 MiB。
 - [图片缩略图](src/features/agent/attachment-thumbnail.tsx) 在输入框和历史消息中按需加载。移除草稿附件不会删除已导入的文件。当前没有 OCR，暂不支持扫描件识别、加密 EPUB 或音视频。
@@ -97,15 +102,15 @@
 
 1. **数据库与事件预留**：`0001_init.sql` 中的 `proposals` 表（`work_snapshots` 与 `annotations` 已在 P2 接入）及 `events.rs` 中的 `work:validated`、`index:progress` 尚未接入界面流程；主界面暂无独立全库历史快照时间线页面。
 2. **兼容旧模块**：`src/features/tree/`（除复用的 `ActivityRailView`）、`src/features/preference/PreferencePanel.tsx` 与 `tree_*`/`hierarchy_*` 13 个命令保留以维持旧层级测试与兼容，当前主应用 `Preference` 已采用 [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)。
-3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**113 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
+3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**115 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
 
 ---
 
 ## 4. 验证状态与回归测试入口
 
 - **最近一次验证结果（`2026-12-18`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**23 个测试文件 / 271 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**219/219 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (21/21)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (123/123)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**24 个测试文件 / 281 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**226/226 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (5/5)、`zembla-core` (38/38)、`zembla-llm-proxy` (24/24)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (126/126)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
   - Windows 调试构建和 Vite 生产构建通过。使用本机模拟服务在 Tauri + WebView2 回归了超过 2 MiB 的流式传输、2,097,156 字节正文和 524,289 字节思考内容。检查 SQLite 与重启后的会话，回答完整，续聊可用。未使用真实服务商或个人作品。
   - [旧稿整理回归](src/features/agent/organize.test.ts) 覆盖同目录不同用途、分段阅读到末尾、超过 100 篇、无法提取、遗漏编号和取消。新对话问候、快捷入口与确认移动见 [应用交互测试](src/app/App.test.tsx)。
 - **核心回归入口**：

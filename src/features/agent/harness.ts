@@ -1072,7 +1072,8 @@ export async function runHarness({
   const active = () => isCurrent() && !signal?.aborted;
   const thinking =
     preferences.endpoint === "https://api.deepseek.com/chat/completions" &&
-    preferences.effort !== "default";
+    preferences.effort !== "default" &&
+    preferences.effort !== "none";
   const manuscript = area === "manuscript";
   const availableTools = toolsForArea(area).filter(
     (tool) => allowShell || tool.function.name !== "run_command",
