@@ -9,7 +9,7 @@
 
 | 范围 | 已实现基线 | 核心代码入口 |
 |---|---|---|
-| **作品与存储底座** | 新建六大空目录、打开与无损导入旧目录、排他 `.zembla/lock`、`atomic_write` + Windows `MoveFileExW` 重试、SQLite WAL（schema v6，13 张表定义，12 张活跃使用含 `conversation_messages`、`conversation_recovery` 与 `work_decisions`）、`op_log` 崩溃恢复、`watcher`（300ms 去抖 + 2s 自身写入过滤）与整部作品安全回收 | [work_access.rs](crates/storage/src/work_access.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[index.rs](crates/storage/src/index.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
+| **作品与存储底座** | 新建六大空目录、打开与无损导入旧目录、排他 `.zembla/lock`、`atomic_write` + Windows `MoveFileExW` 重试、SQLite WAL（schema v7，13 张表定义，12 张活跃使用含 `conversation_messages`、`conversation_recovery` 与 `work_decisions`）、`op_log` 崩溃恢复、`watcher`（300ms 去抖 + 2s 自身写入过滤）与整部作品安全回收 | [work_access.rs](crates/storage/src/work_access.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[index.rs](crates/storage/src/index.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
 | **双模无损编辑器** | Milkdown 富文本 + CodeMirror 6 源码切换、默认 1.5s 自动保存、300ms 字数统计（中英/标点/emoji/三万字 `<10ms`）、中文 IME 保护、`PropertiesBar` 属性编辑、`AnnotationsPanel` 审稿批注栏与行号定位、`[[双链]]` 高亮、查找替换、外部修改三选一冲突处理与 5s 关窗拦截保存 | [EditorPane.tsx](src/features/editor/EditorPane.tsx)、[AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)、[store.ts](src/features/editor/store.ts)、[file_io.rs](crates/storage/src/file_io.rs)、[lib.rs](src-tauri/src/lib.rs) |
 | **工作区与 Before / Forge** | 欢迎页与顶部标题栏集成的 `Home` 入口（品牌区居中展示书名与当前文档，移除左侧导航栏底部重复作品名）、左侧活动栏（After/Vague/Before/Forge/Tutorial/Preference）；Before 统一由 **Lore** 助手服务，同级呈现「设定分类」卡片与「资料档案」档案袋（Markdown 全文 + PDF/EPUB/DOCX/TXT/HTML/RTF 预览弹窗及一键提炼，兼容历史 `harness_material` 会话）；**Forge** 落地 `zembla.forge/v1` 可扩展工作台规范，支持单文件（`工作台/*.forge.json` / 兼容 `.board.json`）与分离目录包（`工作台/<视图>/forge.json` + `data.json` + `view.html`）以及三层渲染架构（内建 `builtin:graph`/`timeline`/`matrix` + 严格 `sandbox="allow-scripts"` 隔离沙箱 HTML 桥接 `window.ZemblaForge` + `plugin:<id>/<view>` 扩展槽位与降级），**Atlas** 可跨区读取并在 `工作台/` 内受控创建/编辑视图（含写前快照与回收站回收）；**Preference** 落地「全书总纲」元数据与总纲编辑（同步 `zembla.json` 书名）+ 助手与指南总览；**Tutorial** 重塑为「写作指南合集」首屏 + 四卷常驻分区指南（`After · 正文指南` / `Vague · 大纲指南` / `Before · 设定与资料指南` / `Forge · 工作台指南`，兼容旧 `指南/资料/`）+ 卷下「专项技能 / `/指令`」树，全面面向写作者去除工程术语 | [App.tsx](src/app/App.tsx)、[TitleBar.tsx](src/app/TitleBar.tsx)、[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx)、[ForgeWorkspaceView.tsx](src/features/forge/ForgeWorkspaceView.tsx)、[protocol.ts](src/features/forge/protocol.ts)、[forge.rs](crates/core/src/forge.rs)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills.rs](crates/storage/src/skills.rs) |
 | **设置、个性化与全局配色** | 多栏设置页管理多服务商（DeepSeek / OpenAI / 自定义兼容端点 + 上下文窗口/自动压缩阈值配置）、独立「联网考据」搜索设置（DuckDuckGo/Tavily/Brave/Custom）、**「助手个性」设置页**（支持 **个性与记忆**：消极/主动/自由三档动态记忆模式 + 跨作品全局 `user.md` 与 6 位助手各自的[角色档案](CONTEXT.md)编辑，落盘应用配置目录 `agents/`；支持 **助手名称**：英文文学默认命名 `Folio`/`Quill`/`Arc`/`Lore`/`Atlas`/`Rubric` 及全局/单作品两级自定义覆盖）、Windows 凭据管理器存储密钥与三浅三深 6 套配色 | [settings-dialog.tsx](src/features/settings/settings-dialog.tsx)、[agent-settings.tsx](src/features/settings/agent-settings.tsx)、[agent-persona-settings.tsx](src/features/settings/agent-persona-settings.tsx)、[agent-names-settings.tsx](src/features/settings/agent-names-settings.tsx)、[model-settings.tsx](src/features/settings/model-settings.tsx)、[web-search-settings.tsx](src/features/settings/web-search-settings.tsx)、[theme.css](src/ui/theme.css)、[recent.rs](crates/storage/src/recent.rs)、[credentials.rs](crates/llm-proxy/src/credentials.rs) |
@@ -17,6 +17,12 @@
 | **工程与调试环境** | 统一构建产物回项目内 `target/`、`src-tauri` 启用 `rlib` 并关闭三方依赖及详细 DWARF 调试符号控体积（干净构建约 2.67 GB）；通过 `.cargo/config.toml` 将编译器与链接器 `TMP`/`TEMP` 固定到项目内 `linktmp/` 规避 Windows `LNK1104`；配妥 `.vscode/` 审阅、断点调试与插件配置 | [Cargo.toml](Cargo.toml)、[.cargo/config.toml](.cargo/config.toml)、[src-tauri/Cargo.toml](src-tauri/Cargo.toml)、[settings.json](.vscode/settings.json)、[launch.json](.vscode/launch.json) |
 
 ---
+
+### Windows 整部作品回收
+
+欢迎页回收整部作品时，存储层在同级目录通过硬链接持有作品锁。Windows 如果准备永久删除，微火会在执行前取消并保留最近记录。成功时还要核对原路径已消失、回收站出现新的对应记录，才能移除最近记录。补丁详见 [trash 的 Windows 扩展](vendor/trash/ZEMBLA.md)。
+
+测试用同目录的独立空文件夹判断回收站是否可用。可用时检查恢复、原稿内容与重新打开，不可用时检查操作被拒绝、原稿与清单未变、最近记录保留且作品仍能打开。
 
 ### 会话整理与模型菜单
 
