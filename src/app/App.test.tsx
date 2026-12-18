@@ -49,6 +49,9 @@ const mocks = vi.hoisted(() => ({
   agentProposeChange: vi.fn(),
   agentApplyChange: vi.fn(),
   agentListFiles: vi.fn(),
+  agentOrganizeInventory: vi.fn(),
+  agentOrganizeRead: vi.fn(),
+  agentOrganizeApply: vi.fn(),
   agentDiscardChange: vi.fn(),
   agentGetWorkOverview: vi.fn(),
   agentSearchEntries: vi.fn(),
@@ -149,6 +152,9 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   agentProposeChange: mocks.agentProposeChange,
   agentApplyChange: mocks.agentApplyChange,
   agentListFiles: mocks.agentListFiles,
+  agentOrganizeInventory: mocks.agentOrganizeInventory,
+  agentOrganizeRead: mocks.agentOrganizeRead,
+  agentOrganizeApply: mocks.agentOrganizeApply,
   agentDiscardChange: mocks.agentDiscardChange,
   agentGetWorkOverview: mocks.agentGetWorkOverview,
   agentSearchEntries: mocks.agentSearchEntries,
@@ -1320,6 +1326,142 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="Folio"]')).toBeNull();
     expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
     expect(container.textContent).toContain("作品概况与总纲");
+  });
+
+  it("分区助手在新对话中介绍自己的职责，只有 Folio 提供整理入口", async () => {
+    for (const [tab, name, duty] of [
+      ["After", "Quill", "正文"],
+      ["Vague", "Arc", "大纲"],
+      ["Before", "Lore", "设定"],
+      ["Forge", "Atlas", "工作台"],
+      ["Tutorial", "Rubric", "指南"],
+    ] as const) {
+      await click(tab);
+      await click(name);
+      await click("新对话");
+      const log = container.querySelector('aside#writing-assistant:not([hidden]) [role="log"]');
+      expect(log?.querySelector("h3")?.textContent).toBe(`你好，我是 ${name}。`);
+      expect(log?.querySelector("p")?.textContent).toContain(duty);
+      expect(log?.textContent).not.toContain("/organize");
+    }
+  });
+
+  it.each([
+    ["从灵感开始创作", "我想从一个灵感开始创作"],
+    ["整理已有作品", "/organize "],
+  ])("Folio 欢迎页的「%s」只预填并聚焦输入框", async (label, draft) => {
+    await click("Home");
+    const home = container.querySelector('aside[aria-label="Folio"]:not([hidden])');
+    const log = home?.querySelector('[role="log"]');
+    expect(log?.textContent).toContain("你好，我是 Folio。");
+    expect(log?.textContent).toContain("/organize");
+    const actions = Array.from(log?.querySelectorAll("button") ?? []);
+    expect(actions).toHaveLength(2);
+    const action = actions.find((button) => button.textContent?.includes(label));
+    expect(action).toBeDefined();
+    await actAndFlush(() => action?.click());
+    const input = home?.querySelector("textarea");
+    expect(input?.value).toContain(draft);
+    expect(document.activeElement).toBe(input);
+    expect(log?.querySelector("button")).toBeNull();
+    expect(mocks.agentCreateSession).not.toHaveBeenCalled();
+    expect(mocks.agentComplete).not.toHaveBeenCalled();
+    expect(mocks.agentOrganizeInventory).not.toHaveBeenCalled();
+    expect(mocks.agentOrganizeRead).not.toHaveBeenCalled();
+    expect(mocks.agentOrganizeApply).not.toHaveBeenCalled();
+  });
+
+  it("Folio 从加号整理旧稿，调整建议并核对路径后才移动", async () => {
+    mockAgentConversation();
+    const base = "a".repeat(64);
+    mocks.agentOrganizeInventory.mockResolvedValue([
+      { path: "第一卷/旧稿.md", base_hash: base },
+      { path: "第一卷/番外.md", base_hash: base },
+      { path: "笔记.txt", base_hash: base },
+    ]);
+    mocks.agentOrganizeApply.mockResolvedValue(null);
+    mocks.agentOrganizeRead
+      .mockResolvedValueOnce({ text: "雪落在她的肩上。", warning: null })
+      .mockResolvedValueOnce({ text: "他把最后一封信放进火里。", warning: null })
+      .mockResolvedValueOnce({ text: "参考资料索引", warning: null });
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({
+      role: "assistant",
+      content: JSON.stringify({
+        summary: "按卷归入正文，笔记保留原位。",
+        suggestions: [
+          { id: 0, target: "manuscript", reason: "雪中的叙事场景" },
+          { id: 1, target: "manuscript", reason: "烧信的叙事场景" },
+          { id: 2, target: "skip", reason: "按作者要求保留索引" },
+        ],
+      }),
+    }));
+    await click("Home");
+    await click("添加附件或引用");
+    const menu = document.querySelector('[role="menu"][aria-label="添加附件或引用"]');
+    expect(menu?.textContent).toContain("/compact");
+    const organize = Array.from(menu?.querySelectorAll("button") ?? []).find(
+      (item) => item.textContent?.includes("/organize"),
+    );
+    expect(organize).toBeTruthy();
+    await actAndFlush(() => organize?.click());
+    expect(container.querySelector<HTMLTextAreaElement>("#writing-assistant textarea")?.value).toBe("/organize ");
+    expect(mocks.agentOrganizeInventory).not.toHaveBeenCalled();
+    await sendAgentMessage("/organize 笔记留在原位");
+    expect(mocks.agentOrganizeInventory).toHaveBeenCalledWith("1");
+    expect(mocks.agentOrganizeRead).toHaveBeenCalledTimes(3);
+    expect(mocks.agentOrganizeRead).toHaveBeenCalledWith("1", { path: "第一卷/旧稿.md", base_hash: base });
+    const payload = String(mocks.agentComplete.mock.calls[0]?.[0]);
+    expect(payload).toContain("雪落在她的肩上。");
+    expect(payload).toContain("他把最后一封信放进火里。");
+    expect(payload).toContain("参考资料索引");
+    expect(payload).toContain("旧稿.md");
+    expect(payload).toContain("笔记留在原位");
+    expect(payload).not.toContain(base);
+    expect(JSON.parse(payload)).toMatchObject({ tools: [] });
+    expect(mocks.agentOrganizeApply).not.toHaveBeenCalled();
+    await click("逐个设置分区");
+    const excluded = container.querySelector<HTMLSelectElement>('select[aria-label="目标分区 · 第一卷/番外.md"]');
+    if (!excluded) throw new Error("未显示逐篇整理选项");
+    await actAndFlush(() => {
+      excluded.value = "skip";
+      excluded.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const field = container.querySelector<HTMLSelectElement>('select[aria-label="目标分区 · 第一卷/旧稿.md"]');
+    if (!field) throw new Error("缺少整理分区选择");
+    await actAndFlush(() => {
+      field.value = "outline";
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click("预览移动清单");
+    expect(container.textContent).toContain("大纲/第一卷/旧稿.md");
+    expect(mocks.agentOrganizeApply).not.toHaveBeenCalled();
+    await click("确认移动 1 个文件");
+    expect(mocks.agentOrganizeApply).toHaveBeenCalledExactlyOnceWith("1", [
+      { source: "第一卷/旧稿.md", destination: "大纲/第一卷/旧稿.md", base_hash: base },
+    ]);
+    expect(container.textContent).toContain("已按你的确认移动 1 个旧文档");
+  });
+
+  it("Folio 输入斜杠显示整理，模型越界编号不会产生可执行清单", async () => {
+    mockAgentConversation();
+    mocks.agentOrganizeInventory.mockResolvedValue([{ path: "散稿.md", base_hash: "b".repeat(64) }]);
+    mocks.agentOrganizeRead.mockResolvedValueOnce({ text: "旧文稿内容", warning: null });
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({
+      role: "assistant",
+      content: JSON.stringify({ summary: "整理", suggestions: [{ id: 88, target: "entry", reason: "设定" }] }),
+    }));
+    await click("Home");
+    const input = container.querySelector("aside#writing-assistant textarea");
+    if (!input) throw new Error("缺少输入框");
+    await actAndFlush(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, "/");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector('[role="listbox"][aria-label="快捷 /指令"]')?.textContent).toContain("/organize");
+    await sendAgentMessage("/organize");
+    expect(container.textContent).toContain("无法生成有效的整理建议");
+    expect(container.textContent).not.toContain("预览移动清单");
+    expect(mocks.agentOrganizeApply).not.toHaveBeenCalled();
   });
 
   it("Home 目录能跨区打开同名文稿，保存失败时不能离开编辑器", async () => {
@@ -2850,6 +2992,7 @@ describe("一级目录导航", () => {
     expect(listbox?.textContent).toContain("/服装描写");
     expect(listbox?.textContent).toContain("After Guidance / 服装描写");
     expect(listbox?.textContent).toContain("/compact");
+    expect(listbox?.textContent).not.toContain("/organize");
     expect(listbox?.textContent).not.toContain("/本书综述");
     expect(listbox?.textContent).not.toContain("· After Guidance");
     expect(listbox?.textContent).not.toContain("Before Guidance");

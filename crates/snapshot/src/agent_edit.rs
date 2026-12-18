@@ -9,6 +9,24 @@ use zembla_storage::{
     work_fs::WorkRoot,
 };
 
+/// 仅在作者确认完整清单后执行。先完成所有快照，随后按日志移动。
+pub fn apply_organization(
+    root: &WorkRoot,
+    db: &WorkDb,
+    manifest: &Manifest,
+    moves: Vec<agent::organize::Move>,
+) -> Result<()> {
+    agent::organize::prepare(root, db, manifest, moves)?.snapshot_and_execute(
+        root,
+        db,
+        manifest,
+        |id, bytes, base| {
+            create_snapshot(db, id, bytes, SnapshotSource::Agent, None, Some(base))?;
+            Ok(())
+        },
+    )
+}
+
 /// 用户确认之后调用。保存入口会在写入前再次校验基准哈希。
 pub fn apply_agent_edit(
     root: &WorkRoot,
@@ -190,6 +208,110 @@ mod tests {
     use super::*;
     use crate::{list_snapshots, load_snapshot_bytes};
     use zembla_storage::{index::scan_work, work::create_work};
+
+    #[test]
+    fn organizing_an_old_work_checks_all_sources_and_snapshots_before_moving() {
+        use zembla_storage::{
+            agent::organize::{Move, inventory},
+            index::list_active_files,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        // 模拟旧稿目录，初始没有任何标准分区。
+        let root = WorkRoot::new(tmp.path()).unwrap();
+        let manifest = Manifest::new(
+            "测试".into(),
+            Manifest::new_id(),
+            zembla_storage::work::current_utc().unwrap(),
+            vec![],
+        )
+        .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let path = |s: &str| WorkPath::new(s).unwrap();
+        root.create_dir(&path("第一卷")).unwrap();
+        let first = path("第一卷/旧稿.md");
+        let second = path("备忘.txt");
+        let original = b"\xEF\xBB\xBFprivate\r\n";
+        root.write(&first, original).unwrap();
+        root.write(&second, b"notes").unwrap();
+        root.write(&path("密钥.key"), b"not a document").unwrap();
+        scan_work(&root, &db, &manifest).unwrap();
+        let inventory_before = inventory(&db, &manifest).unwrap();
+        assert_eq!(inventory_before.len(), 2);
+        assert!(agent::read_markdown(&root, &manifest, &first).is_err());
+        assert!(
+            !serde_json::to_string(&inventory_before)
+                .unwrap()
+                .contains("private")
+        );
+        let id = list_active_files(&db)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.path == first)
+            .unwrap()
+            .id;
+        let item = |source: &WorkPath, dest: &str| Move {
+            source: source.clone(),
+            destination: path(dest),
+            base_hash: inventory_before
+                .iter()
+                .find(|f| &f.path == source)
+                .unwrap()
+                .base_hash
+                .clone(),
+        };
+        let destination = "正文/第一卷/旧稿.md";
+        let moves = || vec![item(&first, destination), item(&second, "资料/备忘.txt")];
+        root.write(&second, b"external change").unwrap();
+        assert!(apply_organization(&root, &db, &manifest, moves()).is_err());
+        assert!(root.exists_exact_case(&first).unwrap());
+        assert!(!root.exists_exact_case(&path("正文")).unwrap());
+        root.write(&second, b"notes").unwrap();
+        apply_organization(&root, &db, &manifest, moves()).unwrap();
+        assert_eq!(root.read(&path(destination)).unwrap(), original);
+        assert_eq!(root.read(&path("资料/备忘.txt")).unwrap(), b"notes");
+        assert!(!root.exists_exact_case(&first).unwrap());
+        assert!(inventory(&db, &manifest).unwrap().is_empty());
+        let records = list_snapshots(&db, &id).unwrap();
+        assert_eq!(load_snapshot_bytes(&db, &records[0].id).unwrap(), original);
+        assert_eq!(
+            agent::document_id(&root, &db, &manifest, &path(destination)).unwrap(),
+            id
+        );
+        assert!(apply_organization(&root, &db, &manifest, moves()).is_err());
+    }
+
+    #[test]
+    fn organization_never_overwrites_or_moves_managed_or_private_files() {
+        use zembla_storage::agent::organize::{Move, inventory};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = create_work(tmp.path(), "测试", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest = zembla_storage::work::read_manifest(&dir).unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let path = |s: &str| WorkPath::new(s).unwrap();
+        for name in ["稿.md", "正文/稿.md", ".隐藏.md", "资料/笔记.txt"] {
+            root.write(&path(name), b"original").unwrap();
+        }
+        scan_work(&root, &db, &manifest).unwrap();
+        let candidates = inventory(&db, &manifest).unwrap();
+        assert_eq!(candidates.len(), 1);
+        for (src, dst) in [
+            ("稿.md", "正文/稿.md"),
+            ("正文/稿.md", "大纲/稿.md"),
+            (".隐藏.md", "正文/.隐藏.md"),
+            ("稿.md", "其它/稿.md"),
+            ("稿.md", "正文/替换名.md"),
+        ] {
+            let change = Move {
+                source: path(src),
+                destination: path(dst),
+                base_hash: candidates[0].base_hash.clone(),
+            };
+            assert!(apply_organization(&root, &db, &manifest, vec![change]).is_err());
+            assert_eq!(root.read(&path(src)).unwrap(), b"original");
+        }
+        assert_eq!(root.read(&path("正文/稿.md")).unwrap(), b"original");
+    }
 
     #[test]
     fn rejects_stale_approval_and_preserves_pre_write_bytes() {

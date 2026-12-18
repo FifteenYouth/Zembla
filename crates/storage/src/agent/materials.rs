@@ -12,7 +12,7 @@ use std::{
 };
 use zembla_core::{naming::comparison_key, path::WorkPath, work::Manifest};
 
-const MAX_MATERIAL_BYTES: usize = 20 * 1024 * 1024;
+pub(super) const MAX_MATERIAL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 // 仅保存在本进程内，不将资料正文写入缓存文件；容量有界。
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -245,23 +245,7 @@ pub fn extract_material(
     let parsed = if let Some(cached) = cached {
         cached
     } else {
-        let (raw_text, warning) = match ext.as_str() {
-            "md" | "txt" | "csv" | "tsv" | "json" | "log" => (decode_text_bytes(&bytes)?, None),
-            "html" | "htm" | "xml" => {
-                let decoded = decode_text_bytes(&bytes)?;
-                (extract_markup_text(&decoded), None)
-            }
-            "rtf" => (extract_rtf_text(&bytes)?, None),
-            "docx" => (extract_docx_text(&bytes)?, None),
-            "pdf" => extract_pdf_text(&bytes)?,
-            "epub" => extract_epub_text(&bytes)?,
-            _ => {
-                return Err(Error::InvalidPath(format!(
-                    "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf / epub。"
-                )));
-            }
-        };
-        let parsed = Arc::new((normalize_to_lf(&raw_text), warning));
+        let parsed = Arc::new(parse_document(&ext, &bytes)?);
         if let Ok(mut cache) = cache.lock() {
             cache.insert(key, parsed.clone());
         }
@@ -282,6 +266,26 @@ pub fn extract_material(
         text: sliced,
         warning,
     })
+}
+
+/// 调用方分别校验资料区或整理候选范围，只共享内容解析。
+pub(super) fn parse_document(ext: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
+    let (text, warning) = match ext {
+        "md" | "markdown" | "txt" | "csv" | "tsv" | "json" | "log" => {
+            (decode_text_bytes(bytes)?, None)
+        }
+        "html" | "htm" | "xml" => (extract_markup_text(&decode_text_bytes(bytes)?), None),
+        "rtf" => (extract_rtf_text(bytes)?, None),
+        "docx" => (extract_docx_text(bytes)?, None),
+        "pdf" => extract_pdf_text(bytes)?,
+        "epub" => extract_epub_text(bytes)?,
+        _ => {
+            return Err(Error::InvalidPath(format!(
+                "暂不支持提取 .{ext} 格式文件，目前支持 txt / md / csv / json / html / xml / rtf / docx / pdf / epub。"
+            )));
+        }
+    };
+    Ok((normalize_to_lf(&text), warning))
 }
 
 fn decode_text_bytes(bytes: &[u8]) -> Result<String> {

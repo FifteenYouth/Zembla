@@ -12,7 +12,7 @@ pub use error::{Error, Result};
 mod agent_edit;
 pub use agent_edit::{
     apply_agent_edit, apply_agent_edit_in_area, apply_agent_rename_in_area,
-    apply_agent_restore_in_area, apply_agent_trash, verify_restore_in_area,
+    apply_agent_restore_in_area, apply_agent_trash, apply_organization, verify_restore_in_area,
 };
 
 use serde::{Deserialize, Serialize};

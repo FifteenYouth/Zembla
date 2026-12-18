@@ -7,7 +7,10 @@ import {
   ChevronRight,
   Circle,
   FileText,
+  FolderInput,
+  Minimize,
   HelpCircle,
+  Lightbulb,
   ListChecks,
   LoaderCircle,
   Maximize2,
@@ -33,6 +36,7 @@ import {
   type AgentMessage,
   type AgentSettingsStatus,
   type MessageAttachment,
+  type OrganizeMove,
   type WorkFolder,
 } from "../../ipc/client";
 import { skillsChangedEvent } from "../skills/store";
@@ -63,6 +67,7 @@ import type {
 } from "./harness";
 import { MessageMarkdown } from "./message-markdown";
 import { PermissionSelect } from "./permission-select";
+import { OrganizePanel } from "./organize-panel";
 import { collectAreaSkills, parseSlashCommand, type ScopedSkillItem } from "./skills-context";
 import {
   agentSettingsChanged,
@@ -99,6 +104,62 @@ const ATTACHMENT_FILTERS = [
   },
 ];
 type Panel = "history" | "chat";
+
+function AssistantWelcome({
+  area,
+  title,
+  showActions,
+  onStart,
+  onOrganize,
+}: {
+  area: WorkspaceArea;
+  title: string;
+  showActions: boolean;
+  onStart: () => void;
+  onOrganize: () => void;
+}) {
+  const actionClass =
+    "rounded-lg border border-line bg-bg-subtle px-3.5 py-3 text-left text-[13px] leading-5 transition-colors hover:border-accent/50 hover:text-accent";
+  return (
+    <div className="@container/welcome mx-auto max-w-2xl px-1 py-6">
+      <h3 className="font-serif text-[21px] leading-snug">{t.greeting(title)}</h3>
+      <p className="mt-2 text-[14px] leading-6 text-ink-soft">{t.introductions[area]}</p>
+      {showActions && (
+        <div className="mt-5 grid gap-3 @lg/welcome:grid-cols-2">
+          {area === "preference" ? (
+            <>
+              <button type="button" onClick={onStart} className={actionClass}>
+                <span className="flex items-center gap-2 font-semibold">
+                  <Lightbulb size={16} className="text-accent" aria-hidden="true" />
+                  {t.inspirationName}
+                </span>
+                <span className="mt-1.5 block text-ink-soft">{t.inspirationHint}</span>
+              </button>
+              <button type="button" onClick={onOrganize} className={actionClass}>
+                <span className="flex items-center gap-2 font-semibold">
+                  <FolderInput size={16} className="text-accent" aria-hidden="true" />
+                  {t.slash.organizeName}
+                </span>
+                <span className="mt-1.5 block text-ink-soft">
+                  <code className="mr-2 text-accent">/organize</code>
+                  {t.slash.organizeDesc}
+                </span>
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={onStart} className={`${actionClass} col-span-full`}>
+              {t.prompts[area]}
+            </button>
+          )}
+        </div>
+      )}
+      <p className="mt-4 text-[12px] leading-5 text-ink-soft">
+        {area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
+      </p>
+    </div>
+  );
+}
+
 export function AgentSidebar({
   workId,
   area,
@@ -112,6 +173,7 @@ export function AgentSidebar({
   onPermissionChange,
   onPanelChange,
   onApply,
+  onOrganize,
   onClose,
   expanded = false,
   onToggleExpanded,
@@ -128,6 +190,7 @@ export function AgentSidebar({
   onPermissionChange: (permission: AgentPermission) => void;
   onPanelChange: (panel: Panel) => void;
   onApply: ApplyChange;
+  onOrganize: (moves: OrganizeMove[]) => Promise<void>;
   onClose: () => void;
   expanded?: boolean;
   onToggleExpanded?: (() => void) | undefined;
@@ -149,6 +212,7 @@ export function AgentSidebar({
     modelChoice,
     effortChoice,
     proposals: sessionProposals,
+    organization,
     plan: sessionPlan,
     telemetry,
     progress,
@@ -361,17 +425,26 @@ export function AgentSidebar({
     !!model &&
     (!!message.trim() || attachments.length > 0);
   const slashSkills = areaSkills?.area === area ? areaSkills.skills : emptySkills;
+  const parsedCommand = useMemo(
+    () => parseSlashCommand(message, slashSkills, area),
+    [message, slashSkills, area],
+  );
+  const organizing = parsedCommand?.kind === "builtin" && parsedCommand.command === "organize";
+  const builtins = useMemo(() => [
+    { command: "compact", name: t.slash.compactName, description: t.slash.compactDesc },
+    ...(area === "preference" ? [
+      { command: "organize", name: t.slash.organizeName, description: t.slash.organizeDesc },
+    ] : []),
+  ], [area]);
   const slashEntries = useMemo(
     () => [
-      {
+      ...builtins.map((item) => ({
+        ...item,
         kind: "builtin" as const,
-        command: "compact",
-        name: t.slash.compactName,
-        description: t.slash.compactDesc,
         breadcrumb: t.slash.builtinBadge,
         badge: t.slash.builtinBadge,
-      },
-      ...slashSkills.map((item) => ({
+      })),
+      ...slashSkills.filter((skill) => !builtins.some((item) => item.command === skill.command.toLowerCase())).map((item) => ({
         kind: "skill" as const,
         command: item.command,
         name: item.name,
@@ -380,7 +453,7 @@ export function AgentSidebar({
         badge: item.trigger === "manual" ? t.slash.triggerManual : t.slash.triggerAlways,
       })),
     ],
-    [slashSkills],
+    [slashSkills, builtins],
   );
   const slashPrefixMatch = !readOnly && /^\/([^\s]*)$/.exec(message);
   const slashQuery = slashPrefixMatch ? (slashPrefixMatch[1] ?? "").toLowerCase() : null;
@@ -400,17 +473,24 @@ export function AgentSidebar({
   const slashSelectedIdx = slashSelection.key === viewKey ? slashSelection.index : 0;
   const safeSlashIdx =
     filteredSlashEntries.length > 0 ? Math.min(slashSelectedIdx, filteredSlashEntries.length - 1) : 0;
-  const activeSlashSkill = useMemo(() => {
-    const parsed = parseSlashCommand(message, slashSkills);
-    return parsed?.kind === "skill" ? parsed.skill : null;
-  }, [message, slashSkills]);
+  const activeSlashSkill = parsedCommand?.kind === "skill" ? parsedCommand.skill : null;
 
   function applySlashCompletion(command: string) {
     const nextValue = command === "compact" ? "/compact" : `/${command} `;
     store.getState().setDraft(nextValue);
-    setSlashDismissedFor(undefined);
+    setSlashDismissedFor({ key: viewKey, message: nextValue });
     setSlashSelection({ key: viewKey, index: 0 });
     composer.current?.focus();
+  }
+
+  function prefillOrganize(previous = "") {
+    if (!organizing) store.getState().setDraft("/organize " + (slashMenuOpen ? "" : message || previous));
+    composer.current?.focus();
+  }
+
+  function compactSession() {
+    if (!model || !endpoint) return;
+    void store.getState().compact({ provider_id: providerId, endpoint, model, effort });
   }
 
   const attachmentDisabled = busy || readOnly || loadingSession || importingAttachments;
@@ -730,28 +810,16 @@ export function AgentSidebar({
                 </div>
               )}
               {!messages.length && !busy && !loadingSession && (
-                <div className="px-1 py-6">
-                  <p className="mb-2 flex items-center gap-2 text-[12px] font-semibold text-accent">
-                    <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" />
-                    {title}
-                  </p>
-                  <p className="font-serif text-[21px] leading-snug">{t.noMessages}</p>
-                  {ready && !readOnly && !message && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        store.getState().setDraft(t.prompts[area]);
-                        composer.current?.focus();
-                      }}
-                      className="mt-4 w-full rounded-lg border border-line bg-bg-subtle px-3 py-2.5 text-left text-[13px] leading-5 text-ink-soft hover:border-accent/50 hover:text-accent"
-                    >
-                      {t.prompts[area]}
-                    </button>
-                  )}
-                  <p className="mt-4 text-[12px] leading-5 text-ink-soft">
-                    {area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
-                  </p>
-                </div>
+                <AssistantWelcome
+                  area={area}
+                  title={title}
+                  showActions={!readOnly && !message && (ready || area === "preference")}
+                  onStart={() => {
+                    store.getState().setDraft(t.prompts[area]);
+                    composer.current?.focus();
+                  }}
+                  onOrganize={() => prefillOrganize()}
+                />
               )}
               <Messages
                 key={viewKey}
@@ -764,6 +832,17 @@ export function AgentSidebar({
                 references={references}
               />
               {sessionPlan && <PlanCard plan={sessionPlan} />}
+              {organization && area === "preference" && folders && (
+                <OrganizePanel
+                  key={viewKey + ":" + messages.length}
+                  plan={organization}
+                  folders={folders}
+                  busy={busy || readOnly || hasProposals || !!userQuestion}
+                  onChange={(next) => store.setState({ organization: next })}
+                  onRevise={() => prefillOrganize(organization.request)}
+                  onConfirm={(moves) => void store.getState().confirmOrganization(moves.length, () => onOrganize(moves))}
+                />
+              )}
               {streamingReasoning && !streaming && (
                 <ThinkingBlock content={streamingReasoning} streaming references={references} />
               )}
@@ -939,7 +1018,11 @@ export function AgentSidebar({
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;
-              const sentAttachments = message.trim().toLowerCase() === "/compact" ? [] : attachments;
+              if (!parsedCommand && /^\/organize(?:\s|$)/i.test(message.trimStart())) {
+                store.setState({ error: t.organize.unavailable });
+                return;
+              }
+              const sentAttachments = parsedCommand?.kind === "builtin" ? [] : attachments;
               submitPrompt(message, sentAttachments);
             }}
           >
@@ -985,7 +1068,7 @@ export function AgentSidebar({
                   {t.referenceDrop}
                 </div>
               )}
-              {slashMenuOpen && (
+              {slashMenuOpen && !addMenu && (
                 <div
                   role="listbox"
                   aria-label={t.slash.menuLabel}
@@ -1027,6 +1110,9 @@ export function AgentSidebar({
                     );
                   })}
                 </div>
+              )}
+              {organizing && (
+                <p className="border-b border-line/70 px-3 py-2 text-[12px] text-ink-soft">{t.slash.organizeHint}</p>
               )}
               {activeSlashSkill && (
                 <div className="flex items-center justify-between gap-2 border-b border-line/70 px-3 py-1.5 text-[11.5px] text-accent">
@@ -1156,7 +1242,7 @@ export function AgentSidebar({
                   onClick={(event) => {
                     const trigger = event.currentTarget;
                     const { left, top } = trigger.getBoundingClientRect();
-                    setAddMenu({ x: left, y: top, trigger });
+                    setAddMenu(addMenu ? undefined : { x: left, y: top, trigger });
                   }}
                   className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink disabled:opacity-50"
                 >
@@ -1177,7 +1263,18 @@ export function AgentSidebar({
                     label={t.addContext}
                     onClose={() => setAddMenu(undefined)}
                     actions={[
-                      { label: t.attachFiles, Icon: Paperclip, run: () => void importAttachments() },
+                      { section: t.slash.add, label: t.attachFiles, Icon: Paperclip, run: () => void importAttachments() },
+                      {
+                        section: t.slash.commands, label: t.slash.compactLabel, command: "compact",
+                        description: t.slash.compactHint, Icon: Minimize,
+                        disabled: !canCompact || !ready || hasProposals || !!userQuestion,
+                        run: compactSession,
+                      },
+                      ...(area === "preference" ? [{
+                        label: t.slash.organizeLabel, command: "organize",
+                        description: t.slash.organizeDesc, Icon: FolderInput,
+                        run: prefillOrganize,
+                      }] : []),
                     ]}
                   />
                 )}
@@ -1209,12 +1306,7 @@ export function AgentSidebar({
                   compacting={compacting}
                   canCompact={canCompact}
                   disabled={busy || readOnly || !ready}
-                  onCompact={() => {
-                    if (!model || !endpoint) return;
-                    void store
-                      .getState()
-                      .compact({ provider_id: providerId, endpoint, model, effort });
-                  }}
+                  onCompact={compactSession}
                 />
                 {running ? (
                   <button

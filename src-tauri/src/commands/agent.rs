@@ -1073,6 +1073,98 @@ pub async fn agent_update_session(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_organize_inventory(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+) -> Result<String, AppError> {
+    if conversation_area(area)? != conversations::Area::Preference {
+        return Err(AppError::new(
+            ErrorCode::Parse,
+            "请在 Home 中分析已有作品。",
+        ));
+    }
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        session_json(agent::organize::inventory(work.db(), work.manifest())?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_organize_read(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    source: String,
+    base_hash: String,
+) -> Result<String, AppError> {
+    if conversation_area(area)? != conversations::Area::Preference {
+        return Err(AppError::new(
+            ErrorCode::Parse,
+            "请在 Home 中分析已有作品。",
+        ));
+    }
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        session_json(agent::organize::read_document(
+            &root,
+            work.db(),
+            work.manifest(),
+            &path(source)?,
+            &base_hash,
+        )?)
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize, Type)]
+pub struct OrganizeMove {
+    source: String,
+    destination: String,
+    base_hash: String,
+}
+
+/// 仅由整理清单的人工确认按钮调用，不注册为模型工具。
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_organize_apply(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    moves: Vec<OrganizeMove>,
+) -> Result<(), AppError> {
+    if conversation_area(area)? != conversations::Area::Preference {
+        return Err(AppError::new(ErrorCode::Parse, "请在 Home 中确认整理。"));
+    }
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        let items = moves
+            .into_iter()
+            .map(|m| {
+                Ok(agent::organize::Move {
+                    source: path(m.source)?,
+                    destination: path(m.destination)?,
+                    base_hash: m.base_hash,
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        zembla_snapshot::apply_organization(&root, work.db(), work.manifest(), items)
+            .map_err(snapshot_error)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn agent_list_files(
     services: State<'_, WorkServices>,
     work_id: String,

@@ -156,6 +156,11 @@ pub struct OpPlan {
 /// 计划中的单步磁盘操作。
 #[derive(Debug, Clone)]
 pub enum PlannedStep {
+    RenameFileChecked {
+        src_path: WorkPath,
+        dst_path: WorkPath,
+        base_hash: String,
+    },
     RenamePath {
         src_path: WorkPath,
         dst_path: WorkPath,
@@ -409,7 +414,10 @@ fn prepare_op(
     let mut payloads = Vec::with_capacity(plan.steps.len());
     for step in &plan.steps {
         match step {
-            PlannedStep::RenamePath { src_path, dst_path } => {
+            PlannedStep::RenamePath { src_path, dst_path }
+            | PlannedStep::RenameFileChecked {
+                src_path, dst_path, ..
+            } => {
                 payloads.push(StepPayload::Rename {
                     src_path: src_path.clone(),
                     dst_path: dst_path.clone(),
@@ -609,6 +617,11 @@ fn execute_single_step(
                 .as_ref()
                 .ok_or_else(|| Error::DbState("改名步骤缺少源路径".into()))?;
             update_step_status(db, &step.id, StepStatus::Running)?;
+            if let PlannedStep::RenameFileChecked { base_hash, .. } = planned
+                && blake3::hash(&work_root.read(src)?).to_hex().as_str() != base_hash
+            {
+                return Err(Error::Conflict(src.to_string()));
+            }
             work_root.rename_direct(src, &step.dst_path)?;
             db.with_conn(|conn| {
                 let tx = conn.transaction()?;

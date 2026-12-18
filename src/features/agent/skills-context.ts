@@ -28,6 +28,7 @@ export interface AreaSkillsView {
 
 export type ParsedSlashCommand =
   | { kind: "builtin"; command: "compact" }
+  | { kind: "builtin"; command: "organize"; remainder: string }
   | { kind: "skill"; skill: ScopedSkillItem; remainder: string }
   | null;
 
@@ -120,6 +121,7 @@ export function collectAreaSkills(tree: SkillTree, area: WorkspaceArea): AreaSki
 export function parseSlashCommand(
   input: string,
   slashSkills: readonly ScopedSkillItem[],
+  area?: WorkspaceArea,
 ): ParsedSlashCommand {
   const trimmed = input.trim();
   if (!trimmed.startsWith("/")) return null;
@@ -131,7 +133,10 @@ export function parseSlashCommand(
   const remainder = (splitMatch[2] ?? "").trim();
   if (!rawCmd) return null;
 
-  if (rawCmd === "compact") {
+  if (rawCmd === "organize" && area === "preference") {
+    return { kind: "builtin", command: "organize", remainder };
+  }
+  if (rawCmd === "compact" && !remainder) {
     return { kind: "builtin", command: "compact" };
   }
 

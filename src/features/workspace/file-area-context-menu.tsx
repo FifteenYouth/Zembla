@@ -5,6 +5,10 @@ import type { LucideIcon } from "lucide-react";
 interface MenuAction {
   label: string;
   Icon: LucideIcon;
+  section?: string;
+  command?: string;
+  description?: string;
+  disabled?: boolean;
   destructive?: boolean;
   run: () => void;
 }
@@ -36,13 +40,15 @@ export function FileAreaContextMenu({
     const top = above ? y - height - 6 : y;
     menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
     menu
-      .querySelector<HTMLButtonElement>('button[role="menuitem"]')
+      .querySelector<HTMLButtonElement>('button[role="menuitem"]:enabled')
       ?.focus({ preventScroll: true });
   }, [above, trigger, x, y]);
 
   useEffect(() => {
     function dismissOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
+      if (!(event.target instanceof Node) || menuRef.current?.contains(event.target)) return;
+      if (above && trigger.contains(event.target)) return;
+      onClose();
     }
     document.addEventListener("pointerdown", dismissOutside, true);
     window.addEventListener("resize", onClose);
@@ -52,7 +58,7 @@ export function FileAreaContextMenu({
       window.removeEventListener("resize", onClose);
       window.removeEventListener("scroll", onClose, true);
     };
-  }, [onClose]);
+  }, [above, onClose, trigger]);
 
   function closeAndRestoreFocus() {
     onClose();
@@ -68,7 +74,7 @@ export function FileAreaContextMenu({
     }
 
     const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"),
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:enabled"),
     );
     const current = items.findIndex((item) => item === document.activeElement);
     let next: number;
@@ -102,23 +108,31 @@ export function FileAreaContextMenu({
         event.stopPropagation();
       }}
       onKeyDown={handleKeyDown}
-      className="fixed z-40 min-w-[168px] rounded-[8px] border border-line bg-bg p-1 text-[12.5px] text-ink shadow-pop"
+      className={`fixed z-40 min-w-[168px] rounded-[8px] border border-line bg-bg p-1 text-[12.5px] text-ink shadow-pop ${actions.some((item) => item.section) ? "w-[min(27rem,calc(100vw-16px))]" : ""}`}
     >
-      {actions.map(({ label, Icon, destructive, run }, index) => (
+      {actions.map(({ label, Icon, section, command, description, disabled, destructive, run }, index) => (
         <div key={label} role="none">
+          {section && (
+            <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-ink-faint">
+              {section}
+            </div>
+          )}
           {destructive && index > 0 && <div role="separator" className="mx-1 my-1 h-px bg-line" />}
           <button
             type="button"
             role="menuitem"
+            disabled={disabled}
             tabIndex={-1}
             onClick={() => {
               closeAndRestoreFocus();
               run();
             }}
-            className={`flex min-h-8 w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left hover:bg-bg-muted focus-visible:bg-bg-muted ${destructive ? "text-danger" : ""}`}
+            className={`flex min-h-8 w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left enabled:hover:bg-bg-muted focus-visible:bg-bg-muted disabled:opacity-50 ${destructive ? "text-danger" : ""}`}
           >
             <Icon size={14} strokeWidth={1.5} aria-hidden="true" />
-            {label}
+            <span className="shrink-0">{label}</span>
+            {command && <span className="text-ink-soft">/{command}</span>}
+            {description && <span className="ml-auto text-right text-[11.5px] text-ink-soft">{description}</span>}
           </button>
         </div>
       ))}

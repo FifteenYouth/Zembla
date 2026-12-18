@@ -18,6 +18,7 @@ import {
 import { zhCN } from "../i18n/zh-CN";
 import {
   agentApplyChange,
+  agentOrganizeApply,
   agentListMaterials,
   closeWork,
   createWorkDraft,
@@ -29,6 +30,7 @@ import {
   type WorkFolderId,
   type AgentApproval,
   type AgentChange,
+  type OrganizeMove,
   type AgentMaterialItem,
 } from "../ipc/client";
 import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
@@ -645,6 +647,21 @@ export function App({
     agentWriteQueue.current = request.catch(() => {});
     return request;
   }
+  function organizeWork(moves: OrganizeMove[]) {
+    const request = agentWriteQueue.current.then(async () => {
+      if (!work || workRef.current !== work || work.read_only || !beginFileAction()) {
+        throw new Error(zhCN.agent.applyFailed);
+      }
+      try {
+        await agentOrganizeApply(work.id, moves);
+      } finally {
+        setFolderRevision((revision) => revision + 1);
+        endFileAction();
+      }
+    });
+    agentWriteQueue.current = request.catch(() => {});
+    return request;
+  }
   const effectiveMode = canSwitchMode ? editorMode : "source";
   const showEditorControls = canEditFiles && !agentExpanded;
   const toolbarLabel = (agentExpanded ? null : selectedLabel) ?? workTitle;
@@ -943,6 +960,7 @@ export function App({
                 readOnly={work.read_only}
                 permission={agentPermission}
                 onPermissionChange={setAgentPermission}
+                onOrganize={organizeWork}
                 onApply={(proposal, approval, signal) =>
                   applyAgentChange(agentArea, proposal, approval, signal)
                 }

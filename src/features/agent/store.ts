@@ -23,6 +23,8 @@ import {
 import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { compactConversation } from "./compaction";
+import { suggestOrganization, type Organization } from "./organize";
+import { parseSlashCommand } from "./skills-context";
 import {
   buildCompactedHistoryPayload,
   emptyTelemetry,
@@ -75,6 +77,8 @@ interface AgentState {
   effortChoice: AgentEffort;
   pendingTitle: string;
   proposals: AgentChange[];
+  organization: Organization | null;
+  confirmOrganization: (count: number, apply: () => Promise<void>) => Promise<void>;
   plan: AgentPlan | null;
   telemetry: SessionTelemetry;
   progress: AgentMessage[];
@@ -198,6 +202,7 @@ function createAgentSessionStore(
     effortChoice: "default" as const,
     pendingTitle: "",
     proposals: [],
+    organization: null,
     plan: null,
     telemetry: emptyTelemetry(),
     progress: [],
@@ -468,6 +473,19 @@ function createAgentSessionStore(
           if (isCurrent()) setSession(updated);
         }, t.historyFailed);
       },
+      confirmOrganization: async (count, apply) => {
+        const { session, organization, busy } = get();
+        if (!session || !organization || busy || area !== "preference" || count < 1) return;
+        await perform(async (isCurrent) => {
+          await apply();
+          if (!isCurrent()) return;
+          set({ organization: null });
+          const updated = await append(session.summary.id, [
+            { role: "notice", content: t.organize.done(count) },
+          ]);
+          if (isCurrent()) setSession(updated, true);
+        }, t.applyFailed);
+      },
       compact: async (preferences) => {
         const session = get().session;
         if (!session || get().busy || get().compacting) {
@@ -531,7 +549,8 @@ function createAgentSessionStore(
         requestedAttachments = [],
       ) => {
         if (get().busy || get().userQuestion || get().proposals.length) return false;
-        if (text.trim().toLowerCase() === "/compact") {
+        const command = parseSlashCommand(text, [], area);
+        if (command?.kind === "builtin" && command.command === "compact") {
           const compacted = await get().compact(preferences);
           if (compacted && get().draft === text) set({ draft: "" });
           return compacted;
@@ -584,21 +603,23 @@ function createAgentSessionStore(
               allSettings.find((item) => item.endpoint === preferences.endpoint);
             const activeAdvanced = activeStatus?.settings.advanced;
             if (!isCurrent() || controller.signal.aborted) return;
+            const organize = command?.kind === "builtin" && command.command === "organize" ? command : null;
+            const attachments = organize ? [] : requestedAttachments;
             if (
-              requestedAttachments.some((item) => item.kind === "image") &&
+              attachments.some((item) => item.kind === "image") &&
               !(activeAdvanced?.supports_vision ?? false)
             ) {
               throw new Error(t.visionRequired);
             }
-            const enrichedAttachments = requestedAttachments.length
-              ? await enrichAttachmentExcerpts(workId, requestedAttachments)
+            const enrichedAttachments = attachments.length
+              ? await enrichAttachmentExcerpts(workId, attachments)
               : [];
             if (!isCurrent() || controller.signal.aborted) return;
             const session = previous ?? (await agentCreateSession(workId, area, preferences));
             if (!isCurrent()) return;
             setSession(session, true);
             if (controller.signal.aborted) return;
-            const prior = await loadModelHistory(workId, area, session, controller.signal);
+            const prior = organize ? [] : await loadModelHistory(workId, area, session, controller.signal);
             if (!isCurrent() || controller.signal.aborted) return;
             id = session.summary.id;
             const request: AgentMessage = {
@@ -611,6 +632,29 @@ function createAgentSessionStore(
             messageSaved = true;
             setSession(saved, true);
             if (controller.signal.aborted) return;
+            if (organize) {
+              set({ organization: null });
+              try {
+                const result = await suggestOrganization(workId, organize.remainder, saved.preferences, controller.signal, {
+                  contextWindow: activeAdvanced?.context_window_tokens,
+                  maxOutput: activeAdvanced?.max_output_tokens,
+                  onProgress: (streaming) => {
+                    if (isCurrent() && !controller.signal.aborted) set({ streaming });
+                  },
+                });
+                if (isCurrent() && !controller.signal.aborted) {
+                  set({
+                    organization: result.plan,
+                    streaming: "",
+                    progress: [{ role: "assistant", content: result.text }],
+                  });
+                }
+              } catch (error) {
+                if (!controller.signal.aborted) throw error;
+                if (isCurrent()) set({ progress: [{ role: "notice", content: t.stopped }] });
+              }
+              return;
+            }
             const history = await resolveChatImages(
               workId,
               buildCompactedHistoryPayload([...prior, request]),

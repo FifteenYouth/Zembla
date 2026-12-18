@@ -18,6 +18,7 @@ import {
   type FileOpenResult_Serialize,
   type FileSaveResult,
   type ImpactPreviewInfo,
+  type OrganizeMove,
   type InsertLevelPreviewInfo_Serialize,
   type LevelDefInfo,
   type LevelDefInput,
@@ -713,6 +714,25 @@ export const agentUpdateSession = async (
       await call(() => commands.agentUpdateSession(workId, area, id, JSON.stringify(update))),
     ),
   );
+export type { OrganizeMove };
+const organizeInventorySchema = z.array(z.object({
+  path: z.string().min(1),
+  base_hash: z.string().regex(/^[a-f0-9]{64}$/),
+}));
+export type OrganizeFile = z.infer<typeof organizeInventorySchema>[number];
+export const agentOrganizeInventory = async (workId: string) =>
+  organizeInventorySchema.parse(JSON.parse(await call(() => commands.agentOrganizeInventory(workId, "preference"))));
+const organizeDocumentSchema = z.object({
+  text: z.string(),
+  warning: z.string().nullable(),
+});
+export const agentOrganizeRead = async (workId: string, file: OrganizeFile) =>
+  organizeDocumentSchema.parse(JSON.parse(await call(() =>
+    commands.agentOrganizeRead(workId, "preference", file.path, file.base_hash),
+  )));
+export const agentOrganizeApply = (workId: string, moves: OrganizeMove[]) =>
+  call(() => commands.agentOrganizeApply(workId, "preference", moves));
+
 export const agentListFiles = async (workId: string, area: string, directory: string | null) =>
   z.array(z.string()).parse(await call(() => commands.agentListFiles(workId, area, directory)));
 export const agentListDirectory = async (

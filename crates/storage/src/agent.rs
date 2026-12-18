@@ -19,6 +19,7 @@ use zembla_core::{
 
 pub mod conversations;
 pub mod materials;
+pub mod organize;
 pub mod search;
 pub mod shell;
 pub mod writing;

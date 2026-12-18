@@ -44,6 +44,10 @@ export const commands = {
 	agentCreateSession: (workId: string, area: string, route: AgentRoute_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_create_session", { workId, area, route }, options),
 	agentUpdateSession: (workId: string, area: string, id: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_update_session", { workId, area, id, input }, options),
 	agentListFiles: (workId: string, area: string, directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_list_files", { workId, area, directory }, options),
+	agentOrganizeInventory: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_organize_inventory", { workId, area }, options),
+	agentOrganizeRead: (workId: string, area: string, source: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_organize_read", { workId, area, source, baseHash }, options),
+	/**  仅由整理清单的人工确认按钮调用，不注册为模型工具。 */
+	agentOrganizeApply: (workId: string, area: string, moves: OrganizeMove[], options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_organize_apply", { workId, area, moves }, options),
 	agentListDirectory: (workId: string, area: string, directory: string | null, pattern: string | null, recursive: boolean, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentDirectoryListing_Serialize>("agent_list_directory", { workId, area, directory, pattern, recursive, limit }, options),
 	agentSearchText: (workId: string, area: string, request: AgentSearchRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentSearchResult>("agent_search_text", { workId, area, request }, options),
 	agentGetShellInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AgentShellInfo_Serialize | null>("agent_get_shell_info", undefined, options),
@@ -1263,6 +1267,12 @@ export type MovedChapterPlanInfo_Serialize = {
 	target_outline_path: string,
 	source_manuscript_path: string | null,
 	target_manuscript_path: string | null,
+};
+
+export type OrganizeMove = {
+	source: string,
+	destination: string,
+	base_hash: string,
 };
 
 export type OutlineNodeKindInfo = "root" | "container" | "chapter";
