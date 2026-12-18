@@ -310,6 +310,57 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn trash_recent_checks_identity_and_lock_before_recycling_the_whole_folder() {
+        // Compare the same Shell operation with/without an open lock-file handle.
+        // Use disposable directories, never an actual user's work.
+        let runner = std::env::var_os("RUNNER_TEMP").map(std::path::PathBuf::from);
+        let test_default = std::env::temp_dir();
+        for base in std::iter::once(test_default).chain(runner) {
+            let fixture = tempfile::tempdir_in(&base).unwrap();
+            for mode in ["plain", "open", "locked", "outside-link"] {
+                let source = fixture.path().join(mode);
+                fs::create_dir_all(source.join(".zembla")).unwrap();
+                fs::write(source.join("draft.md"), "disposable").unwrap();
+                fs::write(source.join(".zembla/lock"), "").unwrap();
+                let root = open_root(&source).unwrap();
+                let nested = root.open_dir_nofollow(".zembla").unwrap();
+                let file = if mode == "outside-link" {
+                    let alias = fixture.path().join("external-lock");
+                    fs::hard_link(source.join(".zembla/lock"), &alias).unwrap();
+                    Some(
+                        fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(alias)
+                            .unwrap(),
+                    )
+                } else {
+                    (mode != "plain").then(|| open_lock(&nested, false).unwrap())
+                };
+                let (handle, lock) = if matches!(mode, "locked" | "outside-link") {
+                    (
+                        None,
+                        Some(crate::lock::WorkLock::try_acquire(file.unwrap()).unwrap()),
+                    )
+                } else {
+                    (file, None)
+                };
+                drop(nested);
+                drop(root);
+                let result = trash::delete(&source);
+                eprintln!(
+                    "RECYCLE_DIAGNOSTIC base={base:?} mode={mode} result={result:?} source_exists={}",
+                    source.exists()
+                );
+                drop((handle, lock));
+            }
+            if let Ok(items) = trash::os_limited::list() {
+                let fixture_root = dunce::canonicalize(fixture.path()).unwrap();
+                let matches = items
+                    .into_iter()
+                    .filter(|item| item.original_path().parent() == Some(fixture_root.as_path()));
+                trash::os_limited::restore_all(matches).unwrap();
+            }
+        }
         let tmp = tempfile::tempdir().unwrap();
         let book = crate::work::create_work(tmp.path(), "新书", levels()).unwrap();
         let settings = SettingsStore::new(tmp.path().join("settings.json"));
