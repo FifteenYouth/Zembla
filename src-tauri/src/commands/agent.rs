@@ -975,6 +975,28 @@ pub async fn agent_list_sessions(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_manage_session(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    id: String,
+    input: String,
+) -> Result<String, AppError> {
+    let manager = services.manager.clone();
+    let area = conversation_area(area)?;
+    blocking(move || {
+        let action = serde_json::from_str(&input)
+            .map_err(|_| AppError::new(ErrorCode::Parse, "会话管理操作无效。"))?;
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        super::file::ensure_writable(work.read_only())?;
+        session_json(conversations::manage(work.db(), area, &id, action)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn agent_load_session(
     services: State<'_, WorkServices>,
     work_id: String,

@@ -24,10 +24,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../migrations/0005_conversation_recovery.sql"),
     ),
     (6, include_str!("../migrations/0006_work_decisions.sql")),
+    (
+        7,
+        include_str!("../migrations/0007_conversation_organization.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 6;
+pub const LATEST_SCHEMA_VERSION: i32 = 7;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -266,6 +270,31 @@ mod tests {
             .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn migration_v7_keeps_existing_sessions_active_and_unpinned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            for &(_, sql) in &MIGRATIONS[..6] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 6).unwrap();
+            conn.execute("INSERT INTO conversations (id, mode, title, created_at, updated_at, messages, harness_settings) VALUES ('old', 'harness_manuscript', '旧标题', '2026-12-16', '2026-12-16', '[]', '{}')", []).unwrap();
+        }
+        let db = WorkDb::open(&db_path).unwrap();
+        db.with_conn(|conn| {
+            let row: (String, bool, bool) = conn.query_row(
+                "SELECT title, archived, pinned FROM conversations WHERE id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(row, ("旧标题".into(), false, false));
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

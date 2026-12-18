@@ -427,6 +427,8 @@ const agentSessionSummarySchema = z.object({
   id: z.string(),
   title: z.string().nullable(),
   updated_at: z.string(),
+  archived: z.boolean().optional(),
+  pinned: z.boolean().optional(),
 });
 const messageAttachmentSchema = z.object({
   path: z.string(),
@@ -666,6 +668,15 @@ export const agentListSessions = async (workId: string, area: string) =>
   agentSessionSummarySchema
     .array()
     .parse(JSON.parse(await call(() => commands.agentListSessions(workId, area))));
+export type AgentSessionManagement =
+  | { action: "rename"; title: string }
+  | { action: "archive"; archived: boolean }
+  | { action: "pin"; pinned: boolean }
+  | { action: "delete" };
+export const agentManageSession = async (workId: string, area: string, id: string, action: AgentSessionManagement) =>
+  agentSessionSummarySchema.nullable().parse(
+    JSON.parse(await call(() => commands.agentManageSession(workId, area, id, JSON.stringify(action)))),
+  );
 export const agentLoadSession = async (workId: string, area: string, id: string) =>
   agentSessionSchema.parse(
     JSON.parse(await call(() => commands.agentLoadSession(workId, area, id))),

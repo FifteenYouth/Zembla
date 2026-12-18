@@ -42,6 +42,10 @@ pub enum AccessError {
     RecycleInUse(#[source] trash::Error),
     #[error("系统回收站未能接收这部作品。")]
     RecycleFailed(#[source] trash::Error),
+    #[error("Windows 无法安全回收这部作品，已取消操作。请检查所在磁盘的回收站设置与可用空间。")]
+    RecycleUnavailable,
+    #[error("未能确认作品已进入回收站，已保留最近记录。请检查原目录和系统回收站。")]
+    RecycleUnconfirmed,
     #[error("{0}")]
     Storage(#[from] Error),
 }
@@ -118,6 +122,7 @@ fn recycle_error(error: trash::Error) -> AccessError {
     // Win32 与 Windows Shell 分别使用系统错误码与 HRESULT。
     match &error {
         trash::Error::Os { code, .. } => match *code as u32 {
+            0x8027_0036 => AccessError::RecycleUnavailable,
             5 | 0x8007_0005 | 0x8027_0021 => AccessError::RecycleDenied(error),
             32 | 33 | 0x8007_0020 | 0x8007_0021 | 0x8027_0027 => AccessError::RecycleInUse(error),
             _ => AccessError::RecycleFailed(error),
@@ -173,6 +178,29 @@ fn external_recycle_lock(
     Ok((lock, alias_dir))
 }
 
+#[cfg(windows)]
+fn recycle_work(target: &Path) -> std::result::Result<(), AccessError> {
+    // 同一路径可能先前已被回收。只有本次新增的记录才能证明本次回收成功。
+    let records = || {
+        trash::os_limited::list().map(|items| {
+            items
+                .into_iter()
+                .filter(|item| item.original_path() == target)
+                .map(|item| item.id)
+                .collect::<std::collections::HashSet<_>>()
+        })
+    };
+    let before = records().map_err(recycle_error)?;
+    trash::DEFAULT_TRASH_CTX
+        .recycle_only(target)
+        .map_err(recycle_error)?;
+    let after = records().map_err(|_| AccessError::RecycleUnconfirmed)?;
+    if target.try_exists()? || after.is_subset(&before) {
+        return Err(AccessError::RecycleUnconfirmed);
+    }
+    Ok(())
+}
+
 /// 回收最近作品前，用受控记录、规范路径、清单 ID 和作品锁共同校验目标。
 pub fn trash_recent(
     manager: &WorkManager,
@@ -208,6 +236,9 @@ pub fn trash_recent(
     }
     drop(private);
     drop(root);
+    #[cfg(windows)]
+    let recycled = recycle_work(target);
+    #[cfg(not(windows))]
     let recycled = trash::delete(target).map_err(recycle_error);
     drop(lock);
     #[cfg(windows)]
@@ -404,6 +435,36 @@ mod tests {
         drop(alias);
         drop(private);
         drop(root);
+        // An independent empty probe distinguishes a non-recycling volume from a
+        // regression that refuses every work. Never use an actual book as the probe.
+        let probe = tmp.path().join("recycle-test");
+        std::fs::create_dir(&probe).unwrap();
+        trash::delete(&probe).unwrap();
+        let records = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.original_path() == probe)
+            .collect::<Vec<_>>();
+        let original_manifest = std::fs::read(path.join("zembla.json")).unwrap();
+        let draft = path.join("原稿.md");
+        let content = "原稿必须完整保留".as_bytes();
+        crate::atomic::atomic_write(&draft, content).unwrap();
+        if records.is_empty() {
+            assert!(matches!(
+                trash_recent(&manager, &settings, &opened.id, &opened.path),
+                Err(AccessError::RecycleUnavailable)
+            ));
+            assert_eq!(
+                std::fs::read(path.join("zembla.json")).unwrap(),
+                original_manifest
+            );
+            assert_eq!(std::fs::read(&draft).unwrap(), content);
+            assert_eq!(settings.recent_works().unwrap()[0].id, opened.id);
+            assert!(open_work(&mut manager, path, &settings).is_ok());
+            return;
+        }
+        trash::os_limited::restore_all(records).unwrap();
+        assert!(probe.is_dir());
         assert!(trash_recent(&manager, &settings, &opened.id, &opened.path).unwrap());
         assert!(!path.exists());
         assert!(settings.recent_works().unwrap().is_empty());
@@ -414,7 +475,11 @@ mod tests {
             .collect();
         assert_eq!(items.len(), 1, "作品必须出现在真实回收站中");
         trash::os_limited::restore_all(items).unwrap();
-        assert!(path.join("zembla.json").is_file());
+        assert_eq!(std::fs::read(&draft).unwrap(), content);
+        assert_eq!(
+            std::fs::read(path.join("zembla.json")).unwrap(),
+            original_manifest
+        );
         assert!(open_work(&mut manager, path, &settings).is_ok());
         manager.close();
     }

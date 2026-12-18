@@ -8,6 +8,10 @@ members = [
     "src-tauri",
 ]
 
+[patch.crates-io]
+# Windows 整部作品回收需要在 PreDeleteItem 拒绝永久删除。见 vendor/trash/ZEMBLA.md。
+trash = { path = "vendor/trash" }
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   testAgentConnection: vi.fn(),
   agentCreateSession: vi.fn(),
   agentListSessions: vi.fn(),
+  agentManageSession: vi.fn(),
   agentLoadSession: vi.fn(),
   agentLoadSessionMessages: vi.fn(),
   agentUpdateSession: vi.fn(),
@@ -139,6 +140,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   testAgentConnection: mocks.testAgentConnection,
   agentCreateSession: mocks.agentCreateSession,
   agentListSessions: mocks.agentListSessions,
+  agentManageSession: mocks.agentManageSession,
   agentLoadSession: mocks.agentLoadSession,
   agentLoadSessionMessages: mocks.agentLoadSessionMessages,
   agentUpdateSession: mocks.agentUpdateSession,
@@ -1258,6 +1260,70 @@ describe("一级目录导航", () => {
     await vi.waitFor(() => expect(mocks.agentComplete).toHaveBeenCalled());
     expect(mocks.agentComplete.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ effort: expected }));
     expect(session.preferences.effort).toBe(effort);
+  });
+
+  it("会话历史可重命名、置顶、归档恢复和确认删除", async () => {
+    const summaries = [
+      { id: "first", title: "另一条会话", updated_at: "2026-12-17", pinned: false, archived: false },
+      { id: "second", title: "章纲", updated_at: "2026-12-16", pinned: false, archived: false },
+    ];
+    mocks.agentListSessions.mockResolvedValue(summaries);
+    mocks.agentManageSession.mockImplementation((_workId, _area, id, action: client.AgentSessionManagement) => {
+      const summary = summaries.find((item) => item.id === id)!;
+      if (action.action === "delete") {
+        summaries.splice(summaries.indexOf(summary), 1);
+        return Promise.resolve(null);
+      }
+      if (action.action === "rename") summary.title = action.title;
+      if (action.action === "pin") summary.pinned = action.pinned;
+      if (action.action === "archive") summary.archived = action.archived;
+      return Promise.resolve({ ...summary });
+    });
+    await click("Quill");
+    await click("管理会话：章纲");
+    await click("重命名");
+    await enterName("第一卷章纲");
+    await click("保存");
+    await click("管理会话：第一卷章纲");
+    await click("置顶");
+    const assistant = container.querySelector('aside[aria-label="Quill"]')!;
+    const titles = () => [...assistant.querySelectorAll("li span[title]")].map((el) => el.textContent);
+    expect(titles()).toEqual(["第一卷章纲", "另一条会话"]);
+    await click("管理会话：第一卷章纲");
+    await click("归档");
+    expect(titles()).toEqual(["另一条会话"]);
+    await click("已归档");
+    expect(titles()).toEqual(["第一卷章纲"]);
+    await click("管理会话：第一卷章纲");
+    await click("移回进行中");
+    expect(titles()).toEqual([]);
+    await click("进行中");
+    await click("管理会话：第一卷章纲");
+    await click("删除");
+    expect(titles()).toContain("第一卷章纲");
+    await click("取消");
+    expect(mocks.agentManageSession).toHaveBeenCalledTimes(4);
+    await click("删除");
+    await click("确认删除");
+    expect(titles()).toEqual(["另一条会话"]);
+    expect(mocks.agentManageSession).toHaveBeenLastCalledWith("1", "manuscript", "second", { action: "delete" });
+  });
+
+  it("模型菜单里的非选项点击不会关闭菜单，外部点击仍会关闭", async () => {
+    await click("Quill");
+    await click("新对话");
+    await click("选择模型");
+    const popup = () => container.querySelector('[role="group"][aria-label="选择模型"]');
+    const heading = popup()?.querySelector("p");
+    const option = popup()?.querySelector("button");
+    expect(heading).not.toBeNull();
+    await actAndFlush(() => {
+      option?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      heading?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(popup()).not.toBeNull();
+    await actAndFlush(() => container.querySelector("aside#writing-assistant textarea")?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    expect(popup()).toBeNull();
   });
 
   it("新对话从不同服务商选择模型并应用 Effort 滑杆", async () => {
