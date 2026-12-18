@@ -1,6 +1,6 @@
 # Zembla 开发交接（`HANDOFF.md`）
 
-> 核对基线：`2026-12-17`
+> 核对基线：`2026-12-18`
 > 接手任务前请按 [AGENTS.md §8](AGENTS.md#L83-L99) 阅读顺序先看 [07 · 概括篇](docs/codebase/07-概括篇-项目目标与当前进度.md)、[领域术语](CONTEXT.md) 与 [代码阅读指南](CODEBASE.md)，并执行 `git status --short` 核对工作树现场。
 
 ---
@@ -92,8 +92,10 @@
 ## 4. 验证状态与回归测试入口
 
 - **最近一次验证结果（`2026-12-18`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**23 个测试文件 / 269 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**214/214 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (17/17)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (122/122)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**23 个测试文件 / 271 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**219/219 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (21/21)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (123/123)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - Windows 调试构建和 Vite 生产构建通过。使用本机模拟服务在 Tauri + WebView2 回归了超过 2 MiB 的流式传输、2,097,156 字节正文和 524,289 字节思考内容。检查 SQLite 与重启后的会话，回答完整，续聊可用。未使用真实服务商或个人作品。
+  - [旧稿整理回归](src/features/agent/organize.test.ts) 覆盖同目录不同用途、分段阅读到末尾、超过 100 篇、无法提取、遗漏编号和取消。新对话问候、快捷入口与确认移动见 [应用交互测试](src/app/App.test.tsx)。
 - **核心回归入口**：
   - 前端：[App.test.tsx](src/app/App.test.tsx)、[Forge 协议](src/features/forge/protocol.test.ts)、[会话隔离](src/features/agent/store.test.ts)、[Home 文件树](src/features/workspace/home-file-tree.test.tsx)、[harness.test.ts](src/features/agent/harness.test.ts)、[Editor.test.tsx](src/features/editor/Editor.test.tsx)、[Welcome.test.tsx](src/features/welcome/Welcome.test.tsx)、[roundtrip.test.ts](src/features/editor/roundtrip.test.ts)
   - 后端：[flat_work_folders.rs](crates/storage/tests/flat_work_folders.rs)、[t2_1a_recovery.rs](crates/storage/tests/t2_1a_recovery.rs)、[t2_5_links.rs](crates/storage/tests/t2_5_links.rs)、[t3_1_file_io.rs](crates/storage/tests/t3_1_file_io.rs)、[t3_5_watcher_conflict.rs](crates/storage/tests/t3_5_watcher_conflict.rs)

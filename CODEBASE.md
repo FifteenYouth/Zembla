@@ -1,6 +1,6 @@
 # Zembla 代码阅读指南（`CODEBASE.md`）
 
-> 核对基线：`2026-12-17` · 面向对象：人类开发者与接手任务的 AI
+> 核对基线：`2026-12-18` · 面向对象：人类开发者与接手任务的 AI
 > 接手前先按 [AGENTS.md §8](AGENTS.md#L83-L99) 顺序阅读：先看 [HANDOFF.md](HANDOFF.md)、[CONTEXT.md](CONTEXT.md) 并跑 `git status --short`。若本地工作区包含 `docs/codebase/`，其中 **7 篇代码分布详篇**（特别是 [07 · 概括篇：项目目标与当前进度](docs/codebase/07-概括篇-项目目标与当前进度.md)）提供了更细的逐文件与时序图解。
 
 ---
