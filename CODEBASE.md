@@ -28,7 +28,7 @@ d:\Codes\Zembla\
 │   ├── ipc/                     # tauri-specta 生成绑定 bindings.ts（禁手改）与 client.ts
 │   ├── ui/theme.css             # 六套浅/深全局配色令牌与编辑器 CSS
 │   └── i18n/zh-CN.ts            # 统一简体中文文案词典
-├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 110 命令注册、WorkServices、CSP/Capabilities）
+├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 113 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Forge 视图规范、Skill 元数据/解析、Agent 个性档案、frontmatter、大纲、双链、字数，无 I/O）
 │   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / attachment / skills & materials 后端）
@@ -43,12 +43,12 @@ d:\Codes\Zembla\
 
 ---
 
-## 2. 分层架构、入口与 110 个 IPC 命令
+## 2. 分层架构、入口与 113 个 IPC 命令
 
 ```text
 React / Zustand ──► src/ipc/client.ts (Zod) ──► src/ipc/bindings.ts
                                                       │
-src-tauri/src/lib.rs (build_bindings: 110 命令) ◄─────┘
+src-tauri/src/lib.rs (build_bindings: 113 命令) ◄─────┘
         ├──► crates/llm-proxy          (无内部存储依赖)
         ├──► crates/snapshot ──┐
         └──► crates/storage ◄──┘──► crates/core (纯逻辑，零 I/O)
@@ -56,7 +56,7 @@ src-tauri/src/lib.rs (build_bindings: 110 命令) ◄─────┘
 
 - **双进程启动与关窗拦截**：[main.rs](src-tauri/src/main.rs) → [lib.rs](src-tauri/src/lib.rs) 设置 Windows `AppUserModelID` 与任务栏大小图标、注入 `WorkServices`（[state.rs](src-tauri/src/state.rs) 持有 `manager`、`settings`、`watcher`、`agent_changes`、`agent_commands`、`allow_close`），Debug 启动自动导出 [bindings.ts](src/ipc/bindings.ts)。关闭主窗口时若 `allow_close == false`，先拦截并发出 `app:close-requested`（[events.rs](src-tauri/src/events.rs)），等待前端保存未落盘正文（最多 5 秒）后再调 `app_confirm_close` 退出。
 - **权限隔离**：[main.json](src-tauri/capabilities/main.json) 不赋予前端 `tauri-plugin-fs` 权限；[tauri.conf.json](src-tauri/tauri.conf.json) 的 CSP 禁用前端直连外网（仅放行 `frame-src 'self' blob:;` 用于严格沙箱化 `<iframe sandbox="allow-scripts">` 渲染工作台自定义 HTML 视图）。
-- **110 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L318)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（46，含 `agent_cancel_complete` 与 `agent_load_session_messages`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
+- **113 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L319)，分属 `system.rs`（17，含全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（49，含 `agent_organize_inventory`、`agent_organize_read`、`agent_organize_apply`、 `agent_cancel_complete` 与 `agent_load_session_messages`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
 - **原生事件**（[events.rs](src-tauri/src/events.rs)）：活跃发出 `fs:changed`、`fs:renamed`、`app:close-requested`；`work:validated` 与 `index:progress` 为预留常量。
 
 ---
@@ -87,6 +87,9 @@ src-tauri/src/lib.rs (build_bindings: 110 命令) ◄─────┘
 
 | 要改的行为 | 先看这些文件 |
 |---|---|
+| 新对话问候、加号菜单、`/compact` 和 `/organize` | [助手面板](src/features/agent/agent-sidebar.tsx)、[命令识别](src/features/agent/skills-context.ts)、[中文文案](src/i18n/zh-CN.ts) |
+| 旧稿全文分析、逐篇调整与确认移动 | [分段阅读与建议](src/features/agent/organize.ts)、[清单面板](src/features/agent/organize-panel.tsx)、[范围与哈希校验](crates/storage/src/agent/organize.rs)、[快照和执行](crates/snapshot/src/agent_edit.rs) |
+| 长回复接收、保存、历史分页与续聊 | [流式响应](crates/llm-proxy/src/compatible/stream.rs)、[普通响应](crates/llm-proxy/src/compatible.rs)、[消息存储](crates/storage/src/agent/conversations.rs)、[跨页读取](src/features/agent/store.ts)、[模型上下文](src/features/agent/harness.ts) |
 | 活动栏、标题栏、导航栏与切区快捷键 | [App.tsx](src/app/App.tsx)、[TitleBar.tsx](src/app/TitleBar.tsx)、[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx)、[useWorkspaceFolder.ts](src/features/workspace/useWorkspaceFolder.ts) |
 | 欢迎页、创建/导入与整部作品回收 | [Welcome.tsx](src/features/welcome/Welcome.tsx)、[work.rs](src-tauri/src/commands/work.rs)、[work_access.rs](crates/storage/src/work_access.rs) |
 | Before 设定卡片、资料档案袋与浮窗 | [entry-library.tsx](src/features/workspace/entry-library.tsx)、[entry-dialog.tsx](src/features/workspace/entry-dialog.tsx)、[material-library.tsx](src/features/workspace/material-library.tsx)、[work_folders.rs](crates/storage/src/work_folders.rs) |
@@ -102,6 +105,8 @@ src-tauri/src/lib.rs (build_bindings: 110 命令) ◄─────┘
 ---
 
 ## 6. 运行、门禁与常用测试命令
+
+Windows 开发环境安装依赖后，可双击 [启动微火.bat](启动微火.bat) 以管理员权限启动。开发服务、编译输出和 WebView2 缓存设置见脚本。
 
 ```powershell
 # 启动桌面开发环境（Vite 固定端口 1420 + Tauri）

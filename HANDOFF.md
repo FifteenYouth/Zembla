@@ -21,9 +21,16 @@
 ### Home 与后台会话（2026-12-16）
 
 - Home 入口迁至顶部标题栏品牌右侧，左侧栏集中展示六个作品分区的目录和文件，右侧直接进入总领助手 **Folio**。原 Preference 会话继续使用 `preference` 区域键，保留历史记录。Folio 可用 17 项工具，含作品决定提议、资料列举与文本提取，不能直接改稿。Preference 保留作品概况、全书总纲和助手/指南总览。
+- 六位助手在新对话中按当前名称和职责自我介绍。Folio 提供「从灵感开始创作」和「整理已有作品」两个入口，分别预填引导对话和 `/organize`。用户发送后才开始对话或通读旧稿，移动文件前仍需确认清单。
 - 分区助手可在侧栏与右侧全宽之间切换。展开时保留编辑器实例。切区、收起面板和切换对话均保留运行任务，历史列表标出运行和待处理状态。每个会话独立管理草稿、流式消息、审批、提案和停止操作。关闭作品时清理任务，退出应用后不继续执行。
 - [会话管理](src/features/agent/store.ts) 在发送时保存编辑器上下文和权限。后台对话不会主动切换当前文稿。[App.tsx](src/app/App.tsx) 按顺序应用并发会话的文件变更，执行前检查取消信号、作品实例和编辑器状态，再由 Rust 校验提案与基准哈希。
 - [模型等待与取消](src/features/agent/model-request.ts) 与 `agent_cancel_complete` 协同工作：停止或中止信号触发时通过 `CancelToken`（`tokio::select!`）即时断开 Rust 侧底层 HTTP 连接与 SSE 读流。并发回归使用模拟模型响应，真实服务商与 Windows 原生窗口仍需联调。
+
+### Home 旧稿整理与内置指令
+
+- 加号菜单按添加与指令分组。所有助手都可调用 `/compact`。仅总助手可用 `/organize`，由应用实现，不依赖作品内 Skill，也不增加模型工具。旧作品打开时保留目录结构，新建作品自动建立六个分区。
+- [整理建议](src/features/agent/organize.ts) 在作者发送指令后逐篇读取分区外旧稿，向当前模型提交相对路径、可提取的全文和作者要求。长稿分段累积阅读笔记，全部读完后再综合全书概览和逐篇笔记给建议。原稿与中间笔记不追加到聊天记录。模型必须覆盖每个可读文件编号，无法完整提取的文档注明原因并默认留在原位。[整理面板](src/features/agent/organize-panel.tsx) 按同目录同去向合并展示，可逐篇查看理由、调整分区与子目录，预览并确认后才执行。
+- [存储层](crates/storage/src/agent/organize.rs) 限制来源为分区外受支持的旧文档，排除点号目录、隐藏文件名和 node_modules。先校验路径与基准哈希、建快照，再按有回滚记录的操作计划移动。禁止覆盖、不改正文、不清理空目录。确认前的建议只在当前会话内存中保留，重新打开需重新分析。
 
 ### 作品决定
 
@@ -33,7 +40,8 @@
 
 ### 长程会话与中断恢复
 
-- 界面默认加载最近 80 条消息。发送、续跑和手动压缩共用 [历史读取逻辑](src/features/agent/store.ts)，没有摘要时向前补齐历史，有摘要时使用存储层保留的最新摘要、保留轮次及后续消息。分页不连续时中止操作并保留草稿。请求因体积限制截断时提醒作者，禁止用截断片段生成新的自动压缩记录。
+- [PR #1](https://github.com/FifteenYouth/Zembla/pull/1) 分开计算请求、流式事件和回复大小。单个 SSE 事件最多 2 MiB，累计正文、思考及工具调用最多 16 MiB，普通回复按完整 JSON 计量，上限 16 MiB。协议开销不计入流式累计内容。存储层允许助手正文和思考合计 16 MiB，用户消息与模型回放上下文各保留 2 MiB 限制。
+- 界面默认加载最近 80 条消息，必要时向前覆盖压缩记录。消息页另有 32 MiB 预算，按整条分页，至少能取到一条。发送、续跑和手动压缩共用 [历史读取逻辑](src/features/agent/store.ts)，跨页补齐最新摘要保留的轮次。分页不连续时中止操作并保留草稿。超长回复续聊只向模型回放首尾节选并提醒作者，本地完整记录不变，禁止用截断片段生成新的自动压缩记录。
 - [会话存储](crates/storage/src/agent/conversations.rs) 在会话 JSON 中返回 `has_unanswered_user`，按整段会话最后一条非过程消息判断。即使首屏全是工具记录也能提示手动继续，无需额外迁移。旧版本已生成的摘要不会自动重写。
 - 压缩输入按预算分段，失败或历史超限时提示；资料重复提取使用缓存。摘要仍可能丢失早期决定，不能代替独立决策账本；预算估算不是精确的模型 tokenizer。
 - 严格模式下，待确认文件修改在生成预览前记录、预览后持久化；重新打开时重新验证，不自动应用。若上次操作的结果不确定，禁止直接重复应用，须检查文件并舍弃后重新生成。
@@ -46,7 +54,7 @@
 - **上下文与压缩修复（Q1–Q4）**：移除 [harness.ts](src/features/agent/harness.ts) 固定 24 条历史硬截断（保留 1.5 MiB 纯文本熔断）；[CompactionRecord](crates/storage/src/agent/conversations.rs) 新增向后兼容可选字段 `kept_recent_count`，重写 `sliceAfterLatestCompaction` 状态机精确保留手动/自动压缩近轮并在 UI/压缩后重置旧 `lastPromptTokens` 校准；新增 `computeRuntimeContextBreakdown` 纳入 `tool`/`tool_calls` 与真实 `prompt_tokens` 增量校准；新增 `groupRuntimeMessages` / `selectCompactionSplit` 按完整 `assistant(tool_calls) + tool` 原子组边界压缩并自动交替摘要角色，单轮支持最多 3 次自动压缩。
 - **落盘、截断、重试与真取消（Q5–Q7）**：[store.ts](src/features/agent/store.ts) 按 48 条自动分批调用 `append`（后端 `MAX_APPEND_BATCH` 放宽至 256）；[compatible.rs](crates/llm-proxy/src/compatible.rs) 与 [stream.rs](crates/llm-proxy/src/compatible/stream.rs) 对 `finish_reason=length` 纯文本截断保留正文并透传 `_finish_reason` 引导续写（仍拒残缺 `tool_calls`），将总超时改为读流空闲超时，对 `429/502/503/504` 与建连/超时增加最多 2 次退避重试，识别上下文超长错误触发一次激进压缩重试；新增 `agent_cancel_complete` 真取消底层 HTTP。
 - **跨轮记忆与多模态预算（Q8–Q9）**：[conversations.rs](crates/storage/src/agent/conversations.rs) 新增向后兼容可选 `Message.plan` 持久化 `update_plan` 并回注系统提示词；跨轮向全模型注入上一轮简洁 `tool_summary` 并让压缩输入纳入 `tool_event`；[attachments.ts](src/features/agent/attachments.ts) 仅保留最近 2 轮且总字节 ≤ 8 MiB 的历史原图（保底最新提问首图），更早轮次图片自动降级为文字占位。
-- **20 步收尾续跑与独立消息分表分页（Q10）**：新增迁移 [0004_conversation_messages.sql](crates/storage/migrations/0004_conversation_messages.sql)（[db.rs](crates/storage/src/db.rs) v4 自动回填存量 `conversations.messages` 到 `conversation_messages`），`Update::Append` 改为 `O(batch)` 行插入；`load` 按最近 80 条及压缩锚点保底返回窗口（`total_messages` / `oldest_seq` / `has_more`），新增 `agent_load_session_messages`（注册 IPC 总数 **110**）向前翻页懒加载；[harness.ts](src/features/agent/harness.ts) 在剩余 2 步与最后 1 步通过末尾 `tool` 消息追加收尾与总结引导（不破坏消息数组协议），[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 提供顶部「加载更早消息」、最新压缩锚点前旧消息默认折叠/展开以及「继续执行」一键续跑衔接条。
+- **20 步收尾续跑与独立消息分表分页（Q10）**：新增迁移 [0004_conversation_messages.sql](crates/storage/migrations/0004_conversation_messages.sql)（[db.rs](crates/storage/src/db.rs) v4 自动回填存量 `conversations.messages` 到 `conversation_messages`），`Update::Append` 改为 `O(batch)` 行插入；`load` 按最近 80 条及压缩锚点保底返回窗口（`total_messages` / `oldest_seq` / `has_more`），新增 `agent_load_session_messages`（注册 IPC 总数 **113**）向前翻页懒加载；[harness.ts](src/features/agent/harness.ts) 在剩余 2 步与最后 1 步通过末尾 `tool` 消息追加收尾与总结引导（不破坏消息数组协议），[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 提供顶部「加载更早消息」、最新压缩锚点前旧消息默认折叠/展开以及「继续执行」一键续跑衔接条。
 
 ### 全局设置与独立备份
 
@@ -59,7 +67,7 @@
 
 - 助手输入框通过「＋ → 上传附件」或粘贴剪贴板文件导入，支持 `md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml` 与 `png / jpg / jpeg / webp / gif`，单文件 ≤ 20 MiB；经 `attachment_import` 或 `attachment_paste` 校验内容与大小后原子复制到 `<资料>/附件/`，重名递增、不引用外部原路径，失败项逐条提示，单条消息最多 8 个附件。
 - 可拖入文件树条目或在正文和大纲编辑器右键引用选区。[引用处理](src/features/agent/composer-attachments.ts) 将路径、选区或文件摘录放入当前会话的附件草稿，原文件无需复制。消息 JSON 的 `attachments[].kind` 新增 `reference` 和 `selection`，兼容已有 `document` 与 `image`，无需数据库结构迁移。
-- [附件命令](src-tauri/src/commands/attachment.rs) 共 3 个，含路径导入、剪贴板导入和图片读取（当前注册总数 **110**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
+- [附件命令](src-tauri/src/commands/attachment.rs) 共 3 个，含路径导入、剪贴板导入和图片读取（当前注册总数 **113**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
 - 资料提取新增 EPUB（按 OPF spine 顺序解析 XHTML、实体解码与加密/损坏检测）；`list_materials` / `extract_material` 保持只读并开放到包括 Home 在内的全部区域。
 - 服务商的 `supports_vision` 默认关闭，启用后可添加图片。每条消息最多 8 个附件或引用，文本摘录单份上限 4,000 字符、合计 12,000 字符。模型可用 `extract_material` 继续按行读取资料。图片通过 `attachment_image_data` 转为 `image_url` 内容段，重放历史时按路径重新读取，文件缺失时提供文字说明。`llm-proxy` 对含图片请求限制总载荷 16 MiB、单图 data URL 2 MiB。
 - [图片缩略图](src/features/agent/attachment-thumbnail.tsx) 在输入框和历史消息中按需加载。移除草稿附件不会删除已导入的文件。当前没有 OCR，暂不支持扫描件识别、加密 EPUB 或音视频。
@@ -77,15 +85,15 @@
 
 1. **数据库与事件预留**：`0001_init.sql` 中的 `proposals` 表（`work_snapshots` 与 `annotations` 已在 P2 接入）及 `events.rs` 中的 `work:validated`、`index:progress` 尚未接入界面流程；主界面暂无独立全库历史快照时间线页面。
 2. **兼容旧模块**：`src/features/tree/`（除复用的 `ActivityRailView`）、`src/features/preference/PreferencePanel.tsx` 与 `tree_*`/`hierarchy_*` 13 个命令保留以维持旧层级测试与兼容，当前主应用 `Preference` 已采用 [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)。
-3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**110 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
+3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**113 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
 
 ---
 
 ## 4. 验证状态与回归测试入口
 
-- **最近一次验证结果（`2026-12-17`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**22 个测试文件 / 258 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**211/211 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (17/17)、`zembla-snapshot` (9/9)、`zembla-storage --lib` (121/121)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+- **最近一次验证结果（`2026-12-18`）**：
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**23 个测试文件 / 269 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**214/214 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (4/4)、`zembla-core` (38/38)、`zembla-llm-proxy` (17/17)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (122/122)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
 - **核心回归入口**：
   - 前端：[App.test.tsx](src/app/App.test.tsx)、[Forge 协议](src/features/forge/protocol.test.ts)、[会话隔离](src/features/agent/store.test.ts)、[Home 文件树](src/features/workspace/home-file-tree.test.tsx)、[harness.test.ts](src/features/agent/harness.test.ts)、[Editor.test.tsx](src/features/editor/Editor.test.tsx)、[Welcome.test.tsx](src/features/welcome/Welcome.test.tsx)、[roundtrip.test.ts](src/features/editor/roundtrip.test.ts)
   - 后端：[flat_work_folders.rs](crates/storage/tests/flat_work_folders.rs)、[t2_1a_recovery.rs](crates/storage/tests/t2_1a_recovery.rs)、[t2_5_links.rs](crates/storage/tests/t2_5_links.rs)、[t3_1_file_io.rs](crates/storage/tests/t3_1_file_io.rs)、[t3_5_watcher_conflict.rs](crates/storage/tests/t3_5_watcher_conflict.rs)
