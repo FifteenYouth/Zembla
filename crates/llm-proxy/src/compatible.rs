@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -271,6 +271,28 @@ struct Choice {
     message: Value,
 }
 
+/// Chat-compatible providers such as Mistral may use separate typed answer/thought chunks.
+fn split_reply_chunks(chunks: &[Value]) -> (String, String) {
+    let mut text = String::new();
+    let mut thinking = String::new();
+    for chunk in chunks {
+        match chunk["type"].as_str() {
+            Some("text") => text.push_str(chunk["text"].as_str().unwrap_or_default()),
+            Some("thinking") => {
+                if let Some(parts) = chunk["thinking"].as_array() {
+                    for part in parts {
+                        if part["type"].as_str() == Some("text") {
+                            thinking.push_str(part["text"].as_str().unwrap_or_default());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (text, thinking)
+}
+
 fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo>)> {
     let reply: Completion = serde_json::from_slice(bytes)
         .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
@@ -283,6 +305,24 @@ fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo
     let mut message = choice.message;
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return Err(Error::Parse("回复角色无效。".into()));
+    }
+    if let Some(chunks) = message["content"].as_array() {
+        let (text, thinking) = split_reply_chunks(chunks);
+        message["content"] = json!(text);
+        if !thinking.is_empty()
+            && message["reasoning_content"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
+            message["reasoning_content"] = json!(thinking);
+        }
+    }
+    if message["reasoning_content"]
+        .as_str()
+        .is_none_or(str::is_empty)
+        && let Some(reasoning) = message["reasoning"].as_str()
+    {
+        message["reasoning_content"] = json!(reasoning);
     }
     match choice.finish_reason.as_str() {
         "stop" => {
@@ -390,8 +430,8 @@ pub async fn complete_cancellable(
     {
         body["tools"] = input["tools"].clone();
     }
-    apply_reasoning_effort(&mut body, config.provider, effort)?;
-    if matches!(effort, "default" | "none") {
+    apply_reasoning_effort(&mut body, config.provider, &config.endpoint, effort)?;
+    if matches!(effort, "default" | "none" | "off") {
         if let Some(temperature) = config.options.temperature {
             body["temperature"] = json!(temperature);
         }
@@ -513,12 +553,62 @@ fn extract_error_snippet(bytes: &[u8]) -> Option<String> {
     Some(compact.chars().take(240).collect())
 }
 
-/// The composer selects the model's supported values. Preserve their wire names rather than
-/// treating one provider's "max" as another's "xhigh".
-fn apply_reasoning_effort(body: &mut Value, provider: Provider, effort: &str) -> Result<()> {
+#[derive(Deserialize)]
+struct ReasoningCatalog {
+    providers: Vec<ReasoningProvider>,
+}
+#[derive(Deserialize)]
+struct ReasoningProvider {
+    id: String,
+    hosts: Vec<String>,
+    suffixes: Vec<String>,
+    #[serde(default)]
+    host_prefix: String,
+    levels: Vec<String>,
+    extra: Vec<String>,
+    wire: String,
+}
+
+fn reasoning_provider(provider: Provider, endpoint: &Url) -> Option<&'static ReasoningProvider> {
+    static CATALOG: OnceLock<ReasoningCatalog> = OnceLock::new();
+    let catalog = CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("../reasoning-providers.json"))
+            .expect("validated bundled reasoning provider catalog")
+    });
+    let host = endpoint.host_str()?.trim_end_matches('.');
+    catalog.providers.iter().find(|item| match provider {
+        Provider::OpenAi => item.id == "openai",
+        Provider::DeepSeek => item.id == "deepseek",
+        Provider::Compatible => {
+            item.hosts.iter().any(|exact| exact == host)
+                || (host.starts_with(&item.host_prefix)
+                    && item.suffixes.iter().any(|suffix| {
+                        host.strip_suffix(suffix)
+                            .is_some_and(|prefix| prefix.ends_with('.'))
+                    }))
+        }
+    })
+}
+
+/// Apply the protocol of the configured endpoint, not a guess based on model IDs or aliases.
+fn apply_reasoning_effort(
+    body: &mut Value,
+    provider: Provider,
+    endpoint: &Url,
+    effort: &str,
+) -> Result<()> {
     if !matches!(
         effort,
-        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        "default"
+            | "off"
+            | "none"
+            | "minimal"
+            | "low"
+            | "medium"
+            | "high"
+            | "xhigh"
+            | "max"
+            | "ultra"
     ) {
         return Err(Error::Config("推理强度无效。".into()));
     }
@@ -529,13 +619,34 @@ fn apply_reasoning_effort(body: &mut Value, provider: Provider, effort: &str) ->
         }
         return Ok(());
     }
-    if provider == Provider::DeepSeek {
-        if !matches!(effort, "none" | "low" | "high" | "max") {
-            return Err(Error::Config("此 DeepSeek 模型不支持所选推理强度。".into()));
-        }
-        body["thinking"] = json!({"type": if effort == "none" { "disabled" } else { "enabled" }});
+    let profile = reasoning_provider(provider, endpoint);
+    if profile.is_some_and(|item| {
+        !item
+            .levels
+            .iter()
+            .chain(item.extra.iter())
+            .any(|level| level == effort)
+    }) {
+        return Err(Error::Config("此服务商接口不支持所选推理档位。".into()));
     }
-    body["reasoning_effort"] = json!(effort);
+    match profile.map(|item| item.wire.as_str()) {
+        Some("thinking_effort") => {
+            body["thinking"] =
+                json!({"type": if effort == "none" { "disabled" } else { "enabled" }});
+            body["reasoning_effort"] = json!(effort);
+        }
+        Some("ark") => {
+            let disabled = effort == "none";
+            body["thinking"] = json!({"type": if disabled { "disabled" } else { "enabled" }});
+            body["reasoning_effort"] = json!(if disabled { "minimal" } else { effort });
+        }
+        Some("tencent") => {
+            body["reasoning_effort"] = json!(if effort == "none" { "no_think" } else { effort })
+        }
+        Some("reasoning_object") => body["reasoning"] = json!({"effort": effort}),
+        Some("effort") | None => body["reasoning_effort"] = json!(effort),
+        _ => return Err(Error::Config("此服务商接口不接收推理档位。".into())),
+    }
     Ok(())
 }
 
@@ -889,28 +1000,66 @@ mod tests {
     }
 
     #[test]
-    fn keeps_wire_effort_values_distinct_and_omits_default() {
-        let mut body = json!({});
-        apply_reasoning_effort(&mut body, Provider::Compatible, "default").unwrap();
-        assert_eq!(body, json!({}));
-        apply_reasoning_effort(&mut body, Provider::DeepSeek, "default").unwrap();
-        assert_eq!(body, json!({"thinking": {"type": "disabled"}}));
-        for effort in ["max", "xhigh", "none"] {
-            let mut body = json!({});
-            apply_reasoning_effort(&mut body, Provider::OpenAi, effort).unwrap();
-            assert_eq!(body, json!({"reasoning_effort": effort}));
-        }
-        let mut body = json!({});
-        apply_reasoning_effort(&mut body, Provider::Compatible, "minimal").unwrap();
-        assert_eq!(body, json!({"reasoning_effort": "minimal"}));
+    fn reads_structured_thinking_and_answer_from_chat_completions() {
+        let payload = json!({"choices":[{"finish_reason":"stop","message":{
+            "role":"assistant","content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"思考"}]},
+                {"type":"text","text":"回答"}
+            ]
+        }}]});
+        let reply: Value =
+            serde_json::from_str(&parse_completion(payload.to_string().as_bytes()).unwrap())
+                .unwrap();
+        assert_eq!(reply["content"], "回答");
+        assert_eq!(reply["reasoning_content"], "思考");
+    }
 
-        let mut body = json!({});
-        apply_reasoning_effort(&mut body, Provider::DeepSeek, "none").unwrap();
+    #[test]
+    fn routes_effort_by_endpoint_not_model_name() {
+        let wire = |base: &str, effort: &str| -> Result<Value> {
+            let url = Url::parse(base).unwrap();
+            let mut body = json!({"model": "arbitrary-alias"});
+            apply_reasoning_effort(&mut body, Provider::Compatible, &url, effort)?;
+            Ok(body)
+        };
         assert_eq!(
-            body,
-            json!({"thinking": {"type": "disabled"}, "reasoning_effort": "none"})
+            wire(
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "xhigh"
+            )
+            .unwrap()["reasoning_effort"],
+            "xhigh"
         );
-        assert!(apply_reasoning_effort(&mut body, Provider::DeepSeek, "xhigh").is_err());
+        assert_eq!(
+            wire("https://api.openai.com/v1", "max").unwrap()["reasoning_effort"],
+            "max"
+        );
+        assert!(wire("https://api.anthropic.com/v1", "high").is_err());
+        assert_eq!(
+            wire("https://openrouter.ai/api/v1", "high").unwrap()["reasoning"]["effort"],
+            "high"
+        );
+        let ark = wire("https://ark.cn-beijing.volces.com/api/v3", "none").unwrap();
+        assert_eq!(ark["thinking"]["type"], "disabled");
+        assert_eq!(ark["reasoning_effort"], "minimal");
+        assert_eq!(
+            wire("https://tokenhub.tencentmaas.com/v1", "none").unwrap()["reasoning_effort"],
+            "no_think"
+        );
+        assert_eq!(
+            wire("https://api.deepseek.com", "high").unwrap()["thinking"]["type"],
+            "enabled"
+        );
+        assert!(wire("https://api.deepseek.com", "medium").is_err());
+        let unknown = wire("https://openrouter.ai.example.com/v1", "high").unwrap();
+        assert!(unknown.get("reasoning").is_none());
+        assert_eq!(unknown["reasoning_effort"], "high");
+        assert!(
+            wire("https://openrouter.ai/api/v1", "default")
+                .unwrap()
+                .get("reasoning")
+                .is_none()
+        );
     }
 
     #[tokio::test]

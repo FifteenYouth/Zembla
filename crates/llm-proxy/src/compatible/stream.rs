@@ -1,6 +1,6 @@
 use super::{
     CancelToken, MAX_RESPONSE_BYTES, StreamDelta, UsageInfo, attach_metrics, parse_completion,
-    parse_usage, saturating_ms,
+    parse_usage, saturating_ms, split_reply_chunks,
 };
 use crate::{Error, Result};
 use serde::Deserialize;
@@ -26,8 +26,9 @@ struct Choice {
 
 #[derive(Deserialize)]
 struct Delta {
-    content: Option<String>,
+    content: Option<Value>,
     reasoning_content: Option<String>,
+    reasoning: Option<String>,
     tool_calls: Option<Vec<ToolDelta>>,
 }
 
@@ -83,13 +84,25 @@ impl Reply {
         if self.finish_reason.is_some() {
             return Err(invalid_stream());
         }
-        let delta_bytes = choice.delta.content.as_ref().map_or(0, String::len)
-            + choice
-                .delta
-                .reasoning_content
-                .as_ref()
-                .map_or(0, String::len)
-            + choice.delta.tool_calls.as_ref().map_or(0, |calls| {
+        let Delta {
+            content,
+            reasoning_content,
+            reasoning: gateway_reasoning,
+            tool_calls,
+        } = choice.delta;
+        let (content, chunk_reasoning) = match content {
+            None => (String::new(), String::new()),
+            Some(Value::String(text)) => (text, String::new()),
+            Some(Value::Array(chunks)) => split_reply_chunks(&chunks),
+            _ => return Err(invalid_stream()),
+        };
+        let reasoning = reasoning_content
+            .filter(|part| !part.is_empty())
+            .or(gateway_reasoning)
+            .unwrap_or(chunk_reasoning);
+        let delta_bytes = content.len()
+            + reasoning.len()
+            + tool_calls.as_ref().map_or(0, |calls| {
                 calls
                     .iter()
                     .map(|call| {
@@ -108,37 +121,21 @@ impl Reply {
         }
         self.stored_bytes += delta_bytes;
         self.finish_reason = choice.finish_reason;
-        let has_token = choice
-            .delta
-            .content
-            .as_deref()
-            .is_some_and(|text| !text.is_empty())
-            || choice
-                .delta
-                .reasoning_content
-                .as_deref()
-                .is_some_and(|text| !text.is_empty())
-            || choice
-                .delta
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty());
+        let has_token = !content.is_empty()
+            || !reasoning.is_empty()
+            || tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
         if has_token && self.first_token_ms.is_none() {
             self.first_token_ms = Some(saturating_ms(started.elapsed()));
         }
-        if let Some(content) = choice.delta.content {
+        if !content.is_empty() {
             self.content.push_str(&content);
-            if !content.is_empty() {
-                output(StreamDelta::Text(content));
-            }
+            output(StreamDelta::Text(content));
         }
-        if let Some(reasoning) = choice.delta.reasoning_content {
+        if !reasoning.is_empty() {
             self.reasoning.push_str(&reasoning);
-            if !reasoning.is_empty() {
-                output(StreamDelta::Reasoning(reasoning));
-            }
+            output(StreamDelta::Reasoning(reasoning));
         }
-        for delta in choice.delta.tool_calls.into_iter().flatten() {
+        for delta in tool_calls.into_iter().flatten() {
             let tool = self.tools.get_mut(delta.index).ok_or_else(invalid_stream)?;
             let tool = tool.get_or_insert_with(Tool::default);
             if let Some(id) = delta.id {
@@ -255,6 +252,26 @@ pub(super) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handles_streamed_thinking_chunks_and_text_chunks() {
+        let mut reply = Reply::default();
+        let val = json!({"choices":[{"delta":{"content":[
+            {"type":"thinking","thinking":[{"type":"text","text":"thinking"}]},
+            {"type":"text","text":"answer"}
+        ]},"finish_reason":"stop"}]});
+        let mut chunks = Vec::new();
+        reply
+            .event(val.to_string().as_bytes(), Instant::now(), &mut |chunk| {
+                chunks.push(chunk)
+            })
+            .unwrap();
+        assert!(chunks.contains(&StreamDelta::Reasoning("thinking".into())));
+        assert!(chunks.contains(&StreamDelta::Text("answer".into())));
+        let result: Value = serde_json::from_str(&reply.finish().unwrap()).unwrap();
+        assert_eq!(result["content"], "answer");
+        assert_eq!(result["reasoning_content"], "thinking");
+    }
 
     #[test]
     fn assembles_visible_output_and_complete_tool_calls() {

@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { AgentEffort, AgentSettings } from "../../ipc/client";
+import catalog from "../../../crates/llm-proxy/reasoning-providers.json";
 
 export const selectableEfforts = [
+  "off",
   "none",
   "minimal",
   "low",
@@ -9,71 +11,62 @@ export const selectableEfforts = [
   "high",
   "xhigh",
   "max",
+  "ultra",
 ] as const;
 type ExplicitEffort = (typeof selectableEfforts)[number];
-type RouteProfile = Pick<AgentSettings, "provider" | "id">;
-const defaultOnly = ["default"] as const;
-const balanced = ["low", "medium", "high"] as const;
-
-function family(model: string, name: string) {
-  return (
-    model === name ||
-    (model.startsWith(name + "-") && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(name.length + 1)))
-  );
+type Provider = AgentSettings["provider"];
+interface ReasoningProvider {
+  id: string;
+  name: string;
+  hosts: readonly string[];
+  suffixes: readonly string[];
+  host_prefix?: string;
+  base_url: string;
+  levels: readonly string[];
+  extra: readonly string[];
+  doc: string;
+  note: string;
 }
 
-export function baseEfforts(
-  provider: RouteProfile["provider"] | undefined,
-  model: string,
-): readonly AgentEffort[] {
-  const id = model
-    .trim()
-    .toLowerCase()
-    .replace(/^(models|openai|google|deepseek)\//, "");
-  const is = (...names: string[]) => names.some((name) => family(id, name));
-  let explicit: readonly ExplicitEffort[] = [];
-  if (provider === "deep_seek") {
-    if (is("deepseek-flash", "deepseek-v4-pro")) explicit = ["none", "low", "high", "max"];
-    else if (is("deepseek-chat", "deepseek-reasoner")) return defaultOnly;
+export const reasoningProviders: readonly ReasoningProvider[] = catalog.providers;
+
+export function reasoningProvider(provider: Provider | undefined, endpoint: string) {
+  if (provider === "deep_seek" || provider === "open_ai") {
+    const id = provider === "deep_seek" ? "deepseek" : "openai";
+    return reasoningProviders.find((item) => item.id === id);
   }
-  if (provider === "open_ai" || provider === "compatible") {
-    if (is("gpt-5", "gpt-5-mini", "gpt-5-nano")) explicit = ["minimal", ...balanced];
-    else if (is("gpt-5.1")) explicit = ["none", ...balanced];
-    else if (is("gpt-5.2", "gpt-5.3-codex", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano")) {
-      explicit = ["none", ...balanced, "xhigh"];
-    } else if (is("gpt-5.6", "gpt-6.1-sol")) {
-      explicit = [...(is("gpt-5.6") ? ["none" as const] : []), ...balanced, "xhigh", "max"];
-    } else if (is("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")) {
-      explicit = [...balanced, "xhigh", "max"];
-    }
+  if (provider !== "compatible") return undefined;
+  try {
+    const host = new URL(endpoint).hostname.toLowerCase().replace(/\.$/, "");
+    return reasoningProviders.find(
+      (item) =>
+        item.hosts.includes(host) ||
+        ((!item.host_prefix || host.startsWith(item.host_prefix)) &&
+          item.suffixes.some((suffix) => host.endsWith("." + suffix))),
+    );
+  } catch {
+    return undefined;
   }
-  if (provider === "compatible") {
-    if (
-      is(
-        "gemini-3-flash",
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-      )
-    ) {
-      explicit = ["minimal", ...balanced];
-    } else if (is("gemini-3-pro", "gemini-3-pro-preview")) explicit = ["low", "high"];
-    else if (is("gemini-3.1-pro", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools")) {
-      explicit = balanced;
-    } else if (is("gemini-2.5-flash", "gemini-2.5-flash-lite")) explicit = ["none", ...balanced];
-    else if (is("gemini-2.5-pro", "gemini-4-carbon", "gemini-3.8-flash")) explicit = balanced;
-    else if (is("gemini-4-neon", "gemini-4-hydrogen")) explicit = [...balanced, "xhigh"];
-  }
-  return explicit.length ? ["default", ...explicit] : defaultOnly;
+}
+
+export function baseEfforts(profile: ReasoningProvider | undefined): readonly AgentEffort[] {
+  return ["default", ...selectableEfforts.filter((level) => profile?.levels.includes(level))];
+}
+
+export function editableProviderEfforts(
+  profile: ReasoningProvider | undefined,
+): readonly ExplicitEffort[] {
+  if (!profile) return selectableEfforts;
+  return selectableEfforts.filter(
+    (level) => profile.levels.includes(level) || profile.extra.includes(level),
+  );
 }
 
 // Old saves used "max" for OpenAI's xhigh, and DeepSeek treated "medium" as "high".
 export function resolveEffort(
   saved: AgentEffort,
   choices: readonly AgentEffort[],
-  provider?: RouteProfile["provider"],
+  provider?: Provider,
 ): AgentEffort {
   if (choices.includes(saved)) return saved;
   if (provider === "open_ai" && saved === "max" && choices.includes("xhigh")) return "xhigh";

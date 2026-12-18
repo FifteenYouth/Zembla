@@ -39,7 +39,7 @@ import {
   type OrganizeMove,
   type WorkFolder,
 } from "../../ipc/client";
-import { baseEfforts, resolveEffort, saveEffortOverride, selectableEfforts, useEffortOverride } from "./reasoning-effort";
+import { baseEfforts, editableProviderEfforts, reasoningProvider, resolveEffort, saveEffortOverride, useEffortOverride } from "./reasoning-effort";
 import { skillsChangedEvent } from "../skills/store";
 import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -402,11 +402,10 @@ export function AgentSidebar({
       selected?.settings.model ||
       "");
   const provider = selected?.settings.provider;
-  const presetEfforts = baseEfforts(provider, model);
+  const effortProfile = reasoningProvider(provider, endpoint);
+  const presetEfforts = baseEfforts(effortProfile);
   const overrideEfforts = useEffortOverride(providerId, endpoint, model);
-  const editableEfforts = provider === "compatible"
-    ? selectableEfforts
-    : selectableEfforts.filter((level) => presetEfforts.includes(level));
+  const editableEfforts = editableProviderEfforts(effortProfile);
   const effortChoices = overrideEfforts === null
     ? presetEfforts
     : ["default" as const, ...overrideEfforts.filter((level) => editableEfforts.includes(level))];
@@ -1294,6 +1293,8 @@ export function AgentSidebar({
                   model={model}
                   effort={effort}
                   effortChoices={effortChoices}
+                  profileName={effortProfile?.name ?? zhCN.agent.effortUnknownProvider}
+                  profileNote={effortProfile?.note || undefined}
                   editableEfforts={editableEfforts}
                   hasEffortOverride={overrideEfforts !== null}
                   onEffortOverride={(levels) => saveEffortOverride(providerId, endpoint, model, levels)}

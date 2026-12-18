@@ -1,0 +1,421 @@
+{
+  "verified": "2026-12-18",
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.openai.com/v1",
+      "levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "extra": [
+        "none",
+        "minimal"
+      ],
+      "wire": "effort",
+      "doc": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create",
+      "note": ""
+    },
+    {
+      "id": "google",
+      "name": "Google Gemini",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "extra": [
+        "none",
+        "minimal"
+      ],
+      "wire": "effort",
+      "doc": "https://ai.google.dev/gemini-api/docs/openai",
+      "note": "xhigh 已在最新部分 Gemini 接口开放。如果当前接入的型号不支持，可以在此模型档位里关闭。"
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic Claude",
+      "hosts": [
+        "api.anthropic.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.anthropic.com/v1",
+      "levels": [],
+      "extra": [],
+      "wire": "unsupported",
+      "doc": "https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk",
+      "note": "官方 Chat Completions 兼容接口忽略推理档位；原生 Messages 的 output_config.effort 不是这个接口。可用有档位映射的网关。"
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "hosts": [
+        "api.deepseek.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.deepseek.com",
+      "levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "extra": [],
+      "wire": "thinking_effort",
+      "doc": "https://api-docs.deepseek.com/api/create-chat-completion/",
+      "note": ""
+    },
+    {
+      "id": "xai",
+      "name": "xAI Grok",
+      "hosts": [
+        "api.x.ai",
+        "api.grok.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.x.ai/v1",
+      "levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "extra": [
+        "none"
+      ],
+      "wire": "effort",
+      "doc": "https://docs.grok.com/developers/model-capabilities/text/reasoning",
+      "note": ""
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral AI",
+      "hosts": [
+        "api.mistral.ai"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.mistral.ai/v1",
+      "levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "extra": [
+        "off",
+        "none",
+        "max"
+      ],
+      "wire": "effort",
+      "doc": "https://docs.mistral.ai/inference/conversations/reasoning",
+      "note": ""
+    },
+    {
+      "id": "qwen",
+      "name": "阿里云百炼 / Qwen",
+      "hosts": [
+        "dashscope.aliyuncs.com",
+        "dashscope-intl.aliyuncs.com",
+        "dashscope-us.aliyuncs.com"
+      ],
+      "suffixes": [
+        "maas.aliyuncs.com"
+      ],
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "levels": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "extra": [],
+      "wire": "effort",
+      "doc": "https://www.alibabacloud.com/help/en/model-studio/deep-thinking",
+      "note": ""
+    },
+    {
+      "id": "kimi",
+      "name": "Moonshot AI / Kimi",
+      "hosts": [
+        "api.moonshot.cn",
+        "api.moonshot.ai"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.moonshot.cn/v1",
+      "levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "extra": [],
+      "wire": "effort",
+      "doc": "https://platform.kimi.com/docs/api/chat",
+      "note": "较早仅支持思考开关的接口请保持默认，不把厂商档位当作模型能力证明。"
+    },
+    {
+      "id": "glm",
+      "name": "智谱 Z.ai / GLM",
+      "hosts": [
+        "open.bigmodel.cn",
+        "api.z.ai"
+      ],
+      "suffixes": [],
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "extra": [],
+      "wire": "effort",
+      "doc": "https://docs.z.ai/api-reference/llm/chat-completion",
+      "note": ""
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "hosts": [
+        "api.minimax.io",
+        "api.minimaxi.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.minimaxi.com/v1",
+      "levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "extra": [],
+      "wire": "effort",
+      "doc": "https://platform.minimax.io/docs/api-reference/text-openai-api",
+      "note": ""
+    },
+    {
+      "id": "ark",
+      "name": "火山方舟 / 豆包",
+      "hosts": [
+        "ark.cn-beijing.volces.com",
+        "ark.ap-southeast.bytepluses.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "extra": [],
+      "wire": "ark",
+      "doc": "https://console.volcengine.com/ark/region:cn-beijing/docs/context-management",
+      "note": ""
+    },
+    {
+      "id": "tencent",
+      "name": "腾讯混元 / TokenHub",
+      "hosts": [
+        "tokenhub.tencentmaas.com",
+        "tokenhub-intl.tencentcloudmaas.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://tokenhub.tencentmaas.com/v1",
+      "levels": [
+        "none",
+        "low",
+        "high"
+      ],
+      "extra": [],
+      "wire": "tencent",
+      "doc": "https://cloud.tencent.com/document/product/1823/131208",
+      "note": ""
+    },
+    {
+      "id": "hunyuan",
+      "name": "腾讯混元直连",
+      "hosts": [
+        "api.hunyuan.cloud.tencent.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
+      "levels": [],
+      "extra": [],
+      "wire": "unsupported",
+      "doc": "https://cloud.tencent.com/document/product/1729",
+      "note": "直连与 TokenHub 参数不等同；此入口不猜测数值档位。"
+    },
+    {
+      "id": "baidu",
+      "name": "百度千帆 / 文心",
+      "hosts": [
+        "qianfan.baidubce.com",
+        "qianfan.bj.baidubce.com"
+      ],
+      "suffixes": [],
+      "base_url": "https://qianfan.baidubce.com/v2",
+      "levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "extra": [
+        "max"
+      ],
+      "wire": "effort",
+      "doc": "https://cloud.baidu.com/doc/qianfan-api/s/5mwsodmx3",
+      "note": ""
+    },
+    {
+      "id": "stepfun",
+      "name": "阶跃星辰 StepFun",
+      "hosts": [
+        "api.stepfun.com",
+        "api.stepfun.ai"
+      ],
+      "suffixes": [],
+      "base_url": "https://api.stepfun.com/v1",
+      "levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "extra": [],
+      "wire": "effort",
+      "doc": "https://platform.stepfun.com/cookbook/step-5-reasoning",
+      "note": ""
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter（含 Claude、Llama 等）",
+      "hosts": [
+        "openrouter.ai"
+      ],
+      "suffixes": [],
+      "base_url": "https://openrouter.ai/api/v1",
+      "levels": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "extra": [
+        "max"
+      ],
+      "wire": "reasoning_object",
+      "doc": "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens",
+      "note": ""
+    },
+    {
+      "id": "azure",
+      "name": "Microsoft Azure OpenAI",
+      "hosts": [],
+      "suffixes": [
+        "openai.azure.com"
+      ],
+      "base_url": "",
+      "levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "extra": [
+        "none",
+        "minimal"
+      ],
+      "wire": "effort",
+      "doc": "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/reasoning",
+      "note": "请填写自己的 Azure OpenAI v1 地址；部署的模型决定最终支持范围。"
+    },
+    {
+      "id": "bedrock",
+      "name": "Amazon Bedrock（OpenAI 兼容）",
+      "hosts": [],
+      "suffixes": [
+        "api.aws"
+      ],
+      "base_url": "",
+      "levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "extra": [
+        "none",
+        "minimal",
+        "xhigh",
+        "max"
+      ],
+      "wire": "effort",
+      "doc": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html",
+      "note": "请填写 Bedrock Mantle 账户端点；只有暴露该参数的模型会应用。",
+      "host_prefix": "bedrock-mantle."
+    },
+    {
+      "id": "cohere",
+      "name": "Cohere Command",
+      "hosts": [
+        "api.cohere.com",
+        "api.cohere.ai"
+      ],
+      "suffixes": [],
+      "base_url": "",
+      "levels": [],
+      "extra": [],
+      "wire": "unsupported",
+      "doc": "https://docs.cohere.com/docs/reasoning",
+      "note": "原生 Chat API 用 thinking / token_budget；不是可直接发送的 reasoning_effort 枚举。"
+    },
+    {
+      "id": "meta",
+      "name": "Meta Llama / 自托管",
+      "hosts": [
+        "api.llama.com"
+      ],
+      "suffixes": [],
+      "base_url": "",
+      "levels": [],
+      "extra": [],
+      "wire": "unsupported",
+      "doc": "https://www.llama.com/docs/",
+      "note": "Llama 权重不定义统一的 HTTP 档位；请用实际托管入口（如 OpenRouter），或给兼容网关自定义。"
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity Agent API（Sonar 已退役）",
+      "hosts": [
+        "api.perplexity.ai"
+      ],
+      "suffixes": [],
+      "base_url": "",
+      "levels": [],
+      "extra": [],
+      "wire": "unsupported",
+      "doc": "https://www.perplexity.ai/en-GB/hub/blog/agent-api-one-place-to-build-with-llms-the-web-and-agents",
+      "note": "官方已将 Sonar 迁到 Agent API；不能把 Agent API 的预设发给 Chat Completions。"
+    }
+  ]
+}

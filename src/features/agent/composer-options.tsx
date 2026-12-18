@@ -23,6 +23,8 @@ export function ComposerOptions({
   model,
   effort,
   effortChoices,
+  profileName,
+  profileNote,
   editableEfforts,
   hasEffortOverride,
   onEffortOverride,
@@ -35,6 +37,8 @@ export function ComposerOptions({
   model: string;
   effort: AgentEffort;
   effortChoices: readonly AgentEffort[];
+  profileName: string;
+  profileNote: string | undefined;
   editableEfforts: readonly ExplicitEffort[];
   hasEffortOverride: boolean;
   onEffortOverride: (levels: readonly ExplicitEffort[] | null) => void;
@@ -175,6 +179,10 @@ export function ComposerOptions({
             <span className="h-px flex-1 bg-line" aria-hidden="true" />
             <span className="font-mark text-[12px] italic text-ink-soft">{t.effortLabel}</span>
           </label>
+          <p className="mt-2 text-[12px] text-ink-soft">
+            {profileName} · {t.effortProviderPreset}
+          </p>
+          {profileNote && <p className="mt-1 text-[12px] text-ink-soft">{profileNote}</p>}
           <div className="mt-2 mb-3">
             {effortChoices.length > 1 && (
               <input

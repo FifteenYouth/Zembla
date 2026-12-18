@@ -388,7 +388,7 @@ export type AgentSnapshotDocument = z.infer<typeof agentSnapshotDocumentSchema>;
 export type AgentSnapshotDiff = z.infer<typeof agentSnapshotDiffSchema>;
 export type AgentWorkCheckpoint = z.infer<typeof agentWorkCheckpointSchema>;
 export type AgentAnnotation = z.infer<typeof agentAnnotationSchema>;
-const agentEffortSchema = z.enum(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const agentEffortSchema = z.enum(["default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const agentShellEventSchema = z.object({
   label: z.string(),
   cwd: z.string(),

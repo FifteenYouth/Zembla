@@ -1227,10 +1227,10 @@ describe("一级目录导航", () => {
         id: "gateway",
         name: "写作网关",
         provider: "compatible",
-        base_url: "https://example.com/v1",
-        model: "gemini-3.1-pro-preview",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        model: "google-alias",
       },
-      endpoint: "https://example.com/v1/chat/completions",
+      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     } satisfies client.AgentSettingsStatus;
     mocks.getAgentSettings.mockResolvedValue([deepSeek, gateway]);
     await click("Quill");
@@ -1241,14 +1241,14 @@ describe("一级目录导航", () => {
       "写作网关",
     );
     expect(container.querySelector('[role="group"][aria-label="写作网关"]')?.textContent).toContain(
-      "gemini-3.1-pro-preview",
+      "google-alias",
     );
-    await click("gemini-3.1-pro-preview");
+    await click("google-alias");
     await click("推理强度（Effort）");
     const slider = container.querySelector<HTMLInputElement>('aside form input[type="range"]');
     if (!slider) throw new Error("找不到推理强度滑杆");
     expect(container.textContent).not.toContain("极低");
-    expect(container.textContent).not.toContain("最高");
+    expect(container.querySelector('[title="xhigh"]')).not.toBeNull();
     await click("细读 · 中");
     expect(slider.value).toBe("2");
     expect(slider.getAttribute("aria-valuetext")).toBe("中 · 细读");
@@ -1278,12 +1278,12 @@ describe("一级目录导航", () => {
     expect(mocks.agentCreateSession).toHaveBeenCalledExactlyOnceWith("1", "manuscript", {
       provider_id: "gateway",
       endpoint: gateway.endpoint,
-      model: "gemini-3.1-pro-preview",
+      model: "google-alias",
       effort: "high",
     });
   });
 
-  it("按模型切换档位，并将自定义限制在当前网关模型", async () => {
+  it("档位由 API 厂商确定，网关自定义只影响当前模型", async () => {
     const gateway = {
       ...deepSeek,
       settings: {
@@ -1291,31 +1291,23 @@ describe("一级目录导航", () => {
         id: "reasoning-gateway",
         name: "模型网关",
         provider: "compatible",
-        model: "gemini-3-flash-preview",
-        extra_models: ["gpt-5.4-mini", "custom-alias"],
+        model: "custom-alias",
+        extra_models: ["gpt-5.4-mini"],
       },
       endpoint: "https://example.com/v1/chat/completions",
     } satisfies client.AgentSettingsStatus;
+    const google = {
+      ...gateway,
+      settings: { ...gateway.settings, id: "google", name: "Google", model: "google-alias", extra_models: [] },
+      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    } satisfies client.AgentSettingsStatus;
     localStorage.clear();
     try {
-      mocks.getAgentSettings.mockResolvedValue([gateway]);
+      mocks.getAgentSettings.mockResolvedValue([gateway, google]);
       await click("Quill");
       await click("新对话");
       await click("推理强度（Effort）");
-      await click("轻思 · 极低");
-      await click("应用");
-
-      await click("选择模型");
-      await click("gpt-5.4-mini");
-      await click("推理强度（Effort）");
       const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
-      expect(menu()?.querySelector('[title="minimal"]')).toBeNull();
-      expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
-      expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
-
-      await click("选择模型");
-      await click("custom-alias");
-      await click("推理强度（Effort）");
       expect(menu()?.querySelector('[title="high"]')).toBeNull();
       const checkbox = Array.from(menu()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])
         .find((input) => input.parentElement?.textContent === "high");
@@ -1328,12 +1320,22 @@ describe("一级目录导航", () => {
       await click("保存档位");
       await click("推理强度（Effort）");
       expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+      await click("推敲 · 高");
+      await click("应用");
 
       await click("选择模型");
-      await click("gemini-3-flash-preview");
+      await click("gpt-5.4-mini");
       await click("推理强度（Effort）");
-      expect(menu()?.querySelector('[title="minimal"]')).not.toBeNull();
+      expect(menu()?.querySelector('[title="high"]')).toBeNull();
       expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
+      expect(menu()?.querySelector('[aria-pressed="true"]')?.getAttribute("title")).toBe("default");
+
+      await click("选择模型");
+      await click("google-alias");
+      await click("推理强度（Effort）");
+      expect(menu()?.querySelector('[title="medium"]')).not.toBeNull();
+      expect(menu()?.querySelector('[title="none"]')).toBeNull();
+      expect(menu()?.querySelector('[title="xhigh"]')).not.toBeNull();
     } finally {
       localStorage.clear();
     }

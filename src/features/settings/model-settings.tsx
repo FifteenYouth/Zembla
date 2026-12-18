@@ -15,6 +15,7 @@ import {
   type AgentSettings,
   type AgentSettingsStatus,
 } from "../../ipc/client";
+import { reasoningProvider, reasoningProviders } from "../agent/reasoning-effort";
 import { agentSettingsChanged, providerModels } from "../agent/store";
 
 const t = zhCN.settings;
@@ -557,6 +558,33 @@ function ProviderSettings({
             </select>
           </label>
         </div>
+        {draft.provider === "compatible" && (
+          <label className={label}>
+            {t.reasoningProviderPreset}
+            <select
+              className={control}
+              aria-label={t.reasoningProviderPreset}
+              value={reasoningProviders.find((vendor) => vendor.base_url &&
+                vendor.id === reasoningProvider("compatible", endpoint)?.id)?.id ?? ""}
+              disabled={!!working}
+              onChange={(event) => {
+                const vendor = reasoningProviders.find((item) => item.id === event.currentTarget.value);
+                if (!vendor?.base_url) return;
+                changeEndpoint({
+                  ...draft,
+                  name: draft.name.trim() || vendor.name,
+                  base_url: vendor.base_url,
+                });
+              }}
+            >
+              <option value="">{t.reasoningProviderManual}</option>
+              {reasoningProviders.filter((vendor) => vendor.base_url && vendor.id !== "openai" && vendor.id !== "deepseek").map((vendor) => (
+                <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
+              ))}
+            </select>
+            <span>{t.reasoningProviderHint}</span>
+          </label>
+        )}
         <label className={label}>
           {t.endpoint}
           <input
