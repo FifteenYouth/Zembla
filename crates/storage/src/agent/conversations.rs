@@ -144,6 +144,10 @@ pub struct PlanRecord {
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: u32 = 80;
 pub const MAX_MESSAGE_PAGE_LIMIT: u32 = 256;
 const MAX_APPEND_BATCH: usize = 256;
+/// 单次模型回复的正文与思考共用预算。工具步骤的思考会单独存为 Notice。
+pub const MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
+const PAGE_BYTE_BUDGET: usize = 2 * MAX_REPLY_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageAttachment {
@@ -406,6 +410,34 @@ pub fn load(db: &WorkDb, area: Area, id: &str) -> Result<Conversation> {
     db.with_conn(|conn| read_window(conn, area, id, DEFAULT_MESSAGE_PAGE_LIMIT))
 }
 
+/// 从最近一条向前读取，按整条消息分页。即使一条记录转义后超过预算也保证翻页前进。
+fn read_page(
+    conn: &rusqlite::Connection,
+    id: &str,
+    before: u32,
+    limit: u32,
+    budget: usize,
+) -> Result<(Vec<Message>, u32)> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, payload FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+    )?;
+    let mut rows = stmt.query(params![id, before, limit])?;
+    let mut messages = Vec::new();
+    let mut remaining = budget;
+    let mut oldest = before;
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(1)?;
+        if !messages.is_empty() && payload.len() > remaining {
+            break;
+        }
+        remaining = remaining.saturating_sub(payload.len());
+        messages.push(serde_json::from_str(&payload)?);
+        oldest = row.get(0)?;
+    }
+    messages.reverse();
+    Ok((messages, oldest))
+}
+
 pub fn load_older(
     db: &WorkDb,
     area: Area,
@@ -438,7 +470,11 @@ pub fn load_older(
             let start = end.saturating_sub(take);
             let oldest_seq = u32::try_from(start).unwrap_or(0);
             return Ok(MessagePage {
-                messages: legacy_all.into_iter().skip(start).take(end - start).collect(),
+                messages: legacy_all
+                    .into_iter()
+                    .skip(start)
+                    .take(end - start)
+                    .collect(),
                 total_messages: total,
                 oldest_seq,
                 has_more: oldest_seq > 0,
@@ -446,27 +482,8 @@ pub fn load_older(
         }
 
         let total = u32::try_from(total_i64).unwrap_or(u32::MAX);
-        let rows: Vec<(u32, String)> = {
-            let mut stmt = conn.prepare(
-                "SELECT seq, payload FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-            )?;
-            let mapped = stmt.query_map(
-                params![id, i64::from(before_seq), i64::from(clamped)],
-                |row| {
-                    let seq_i64: i64 = row.get(0)?;
-                    let payload: String = row.get(1)?;
-                    Ok((u32::try_from(seq_i64).unwrap_or(0), payload))
-                },
-            )?;
-            mapped.collect::<std::result::Result<Vec<_>, _>>()?
-        };
-
-        let mut messages = Vec::with_capacity(rows.len());
-        let oldest_seq = rows.last().map(|(seq, _)| *seq).unwrap_or(before_seq);
-        let empty = rows.is_empty();
-        for (_, payload) in rows.into_iter().rev() {
-            messages.push(serde_json::from_str(&payload)?);
-        }
+        let (messages, oldest_seq) = read_page(conn, id, before_seq, clamped, PAGE_BYTE_BUDGET)?;
+        let empty = messages.is_empty();
         Ok(MessagePage {
             messages,
             total_messages: total,
@@ -576,17 +593,13 @@ fn read_window(
         page_start
     };
 
-    let payloads: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT payload FROM conversation_messages WHERE conversation_id = ?1 AND seq >= ?2 ORDER BY seq ASC",
-        )?;
-        let mapped = stmt.query_map(params![id, i64::from(start_seq)], |row| row.get(0))?;
-        mapped.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let mut messages = Vec::with_capacity(payloads.len());
-    for payload in payloads {
-        messages.push(serde_json::from_str(&payload)?);
-    }
+    let (messages, start_seq) = read_page(
+        conn,
+        id,
+        total,
+        total.saturating_sub(start_seq),
+        PAGE_BYTE_BUDGET,
+    )?;
 
     let has_unanswered_user = conn
         .query_row(
@@ -648,20 +661,25 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                 }
                 backfill_single_legacy_messages(&tx, id, &legacy_raw, &updated_at)?;
                 for message in &messages {
-                    if message.content.trim().is_empty() || message.content.len() > 2 * 1024 * 1024 {
+                    let reasoning_bytes = message.reasoning.as_ref().map_or(0, String::len);
+                    let content_limit = match message.role {
+                        Role::Assistant => MAX_REPLY_BYTES.saturating_sub(reasoning_bytes),
+                        Role::User | Role::Notice => MAX_INPUT_BYTES,
+                    };
+                    if message.content.trim().is_empty() || message.content.len() > content_limit {
                         return Err(Error::InvalidPath("会话消息为空或过长。".into()));
                     }
                     if let Some(context) = &message.model_context {
                         if !matches!(message.role, Role::Assistant)
-                            || serde_json::to_vec(context)?.len() > 2 * 1024 * 1024
+                            || serde_json::to_vec(context)?.len() > MAX_INPUT_BYTES
                         {
                             return Err(Error::InvalidPath("会话的模型上下文过长或无效。".into()));
                         }
                     }
-                    if let Some(reasoning) = &message.reasoning {
-                        if matches!(message.role, Role::User) || reasoning.len() > 512 * 1024 {
-                            return Err(Error::InvalidPath("思考内容过长或无效。".into()));
-                        }
+                    if message.reasoning.is_some()
+                        && (matches!(message.role, Role::User) || reasoning_bytes > MAX_REPLY_BYTES)
+                    {
+                        return Err(Error::InvalidPath("思考内容过长或无效。".into()));
                     }
                     if let Some(tool_event) = &message.tool_event {
                         if !matches!(message.role, Role::Notice)
@@ -1250,6 +1268,87 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn long_replies_survive_reopen_and_follow_up_without_relaxing_user_limits() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.db");
+        let db = WorkDb::open(&path).unwrap();
+        let area = Area::Preference;
+        let id = create(
+            &db,
+            area,
+            Preferences {
+                endpoint: "https://example.com/v1/chat/completions".into(),
+                provider_id: None,
+                model: "demo".into(),
+                effort: Effort::High,
+            },
+        )
+        .unwrap()
+        .summary
+        .id;
+        let message = |role, content, reasoning| Message {
+            role,
+            content,
+            reasoning,
+            model_context: None,
+            tool_event: None,
+            compaction: None,
+            plan: None,
+            attachments: Vec::new(),
+        };
+        let append = |db: &WorkDb, messages| update(db, area, &id, Update::Append { messages });
+        let content = format!("{}末", "文".repeat(699_051));
+        let reasoning = "想".repeat(174_763);
+        append(
+            &db,
+            vec![
+                message(Role::User, "问题".into(), None),
+                message(Role::Notice, "思考".into(), Some(reasoning.clone())),
+                message(Role::Assistant, content.clone(), Some(reasoning.clone())),
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let db = WorkDb::open(&path).unwrap();
+        let loaded = load(&db, area, &id).unwrap();
+        assert!(!loaded.has_unanswered_user);
+        assert_eq!(loaded.messages[1].reasoning.as_ref(), Some(&reasoning));
+        assert_eq!(loaded.messages[2].content, content);
+        assert_eq!(loaded.messages[2].reasoning.as_ref(), Some(&reasoning));
+        assert!(append(&db, vec![message(Role::User, content, None)]).is_err());
+        let exact = "a".repeat(MAX_REPLY_BYTES - 1);
+        assert!(
+            append(
+                &db,
+                vec![message(Role::Assistant, exact.clone(), Some("xx".into()))]
+            )
+            .is_err()
+        );
+        append(
+            &db,
+            vec![
+                message(Role::User, "继续".into(), None),
+                message(Role::Assistant, exact, Some("x".into())),
+            ],
+        )
+        .unwrap();
+        let loaded = load(&db, area, &id).unwrap();
+        assert_eq!(loaded.total_messages, 5);
+        assert_eq!(loaded.messages[4].content.len(), MAX_REPLY_BYTES - 1);
+        assert!(!loaded.has_unanswered_user);
+        db.with_conn(|conn| {
+            let (last, before) = read_page(conn, &id, 5, 80, 1024)?;
+            assert_eq!(before, 4);
+            assert_eq!(last[0].content.len(), MAX_REPLY_BYTES - 1);
+            let (previous, before) = read_page(conn, &id, before, 80, 1024)?;
+            assert_eq!(before, 3);
+            assert_eq!(previous[0].content, "继续");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

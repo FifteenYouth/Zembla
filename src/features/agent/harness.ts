@@ -458,9 +458,19 @@ function isContextLengthFailure(err: unknown): boolean {
   ].some((needle) => message.includes(needle));
 }
 
+// 只缩短发往模型的副本。按 UTF-16 切片时保留完整的代理对。
+function replyExcerpt(text: string, windowTokens: number): string {
+  const edge = Math.min(8192, Math.floor(windowTokens / 16));
+  if (text.length <= edge * 2) return text;
+  const head = text.slice(0, edge).replace(/[\uD800-\uDBFF]$/, "");
+  const tail = text.slice(-edge).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${head}\n[长回复中段已省略，完整内容保存在本地会话中]\n${tail}`;
+}
+
 function makeHistory(
   history: (ChatMessage | AgentMessage)[],
   resumeThinking: boolean,
+  windowTokens: number,
 ): { messages: Message[]; persistedChatCounts: WeakMap<Message, number>; truncated: boolean } {
   let compactionSummary: string | null = null;
   let sliced: (ChatMessage | AgentMessage)[] = [];
@@ -516,7 +526,20 @@ function makeHistory(
           ? [{ role, content: enrichedContent, reasoning_content: "" } satisfies Message]
           : [{ role, content: enrichedContent }];
     }
-    size += modelMessageBytes(group);
+    let bytes = modelMessageBytes(group);
+    // 一个过大的回复不能挤掉整个上轮对话。完整工具调用链必须作为整体取舍。
+    if (
+      role === "assistant" &&
+      !isSyntheticSummary &&
+      (bytes > maxHistoryBytes ||
+        (bytes > 512 * 1024 && estimateTextTokens(JSON.stringify(group)) > windowTokens / 2))
+    ) {
+      const excerpt = replyExcerpt(content, windowTokens);
+      group = [{ role, content: excerpt, ...(resumeThinking && { reasoning_content: "" }) }];
+      bytes = modelMessageBytes(group);
+      truncated = true;
+    }
+    size += bytes;
     if (size > maxHistoryBytes) {
       if (!groups.length) throw new Error(t.contextWindow.latestMessageTooLarge);
       truncated = true;
@@ -1085,7 +1108,8 @@ export async function runHarness({
     : buildAssistantRole(area, agentNames);
   const shellLine = formatShellInstruction(shellInfo);
   const activePlanBlock = formatActivePlanPrompt(currentPlan);
-  const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinking);
+  const windowTokens = inferContextWindow(preferences.model, contextWindowTokens);
+  const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinking, windowTokens);
   if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
   const systemMessageContent = [
     role,
@@ -1095,7 +1119,7 @@ export async function runHarness({
     personalizationBlock,
     skillPromptBlock,
     activePlanBlock,
-    formatWorkDecisions(workDecisions ?? [], Math.min(24_000, Math.floor(inferContextWindow(preferences.model, contextWindowTokens) * 0.2))),
+    formatWorkDecisions(workDecisions ?? [], Math.min(24_000, Math.floor(windowTokens * 0.2))),
     shellLine,
     t.permissionOptions[permission].detail,
   ]

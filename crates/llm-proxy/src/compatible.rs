@@ -16,6 +16,10 @@ use tokio::sync::Notify;
 mod stream;
 
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
+// Request and response budgets are separate: an SSE stream's wire size also
+// contains protocol overhead, so its limit must not be based on total traffic.
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MULTIMODAL_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
@@ -445,7 +449,14 @@ pub async fn complete_cancellable(
         )
         .await;
     }
-    let bytes = read_bytes(response, idle_timeout, cancel).await?;
+    let bytes = read_bytes(
+        response,
+        idle_timeout,
+        cancel,
+        MAX_RESPONSE_BYTES,
+        "模型回复内容超过安全上限，请将任务分段后重试。",
+    )
+    .await?;
     let duration_ms = saturating_ms(started.elapsed());
     let (message, usage) = parse_completion_with_usage(&bytes)?;
     if let Some(output) = output {
@@ -728,6 +739,8 @@ async fn read_bytes(
     mut response: Response,
     idle_timeout: Duration,
     cancel: Option<&CancelToken>,
+    max_bytes: usize,
+    too_large: &str,
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     loop {
@@ -745,8 +758,8 @@ async fn read_bytes(
             Ok(Err(_)) => return Err(Error::Network("读取模型回复时连接中断。".into())),
             Err(_) => return Err(Error::Network("读取模型回复超时。".into())),
         };
-        if bytes.len() + chunk.len() > MAX_PAYLOAD {
-            return Err(Error::Parse("模型回复过大。".into()));
+        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+            return Err(Error::Parse(too_large.into()));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -782,7 +795,14 @@ pub async fn list_models(
         None,
     )
     .await?;
-    let bytes = read_bytes(response, timeout, None).await?;
+    let bytes = read_bytes(
+        response,
+        timeout,
+        None,
+        MAX_MODEL_LIST_BYTES,
+        "服务商返回的模型列表过大。",
+    )
+    .await?;
     let models: Models = serde_json::from_slice(&bytes)
         .map_err(|_| Error::Parse("服务商没有返回有效的模型列表。".into()))?;
     let mut ids: Vec<_> = models
@@ -809,9 +829,10 @@ mod tests {
 
     fn serve_reply(
         content_type: &'static str,
-        reply: &'static str,
+        reply: impl Into<String>,
         streaming: bool,
     ) -> (Config, thread::JoinHandle<()>) {
+        let reply = reply.into();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -843,7 +864,7 @@ mod tests {
             assert_eq!(request["stream"], streaming);
             if !streaming {
                 assert_eq!(request["temperature"], 0.4);
-                assert_eq!(request["max_tokens"], 1024);
+                assert!(request["max_tokens"] == 1024 || request["max_completion_tokens"] == 1024);
             }
             assert_eq!(
                 request["reasoning_effort"].as_str(),
@@ -940,6 +961,118 @@ mod tests {
             "你好"
         );
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn accepts_deepseek_style_stream_when_wire_overhead_exceeds_old_limit() {
+        // DeepSeek sends a JSON envelope for every small delta. The wire size
+        // can exceed 2 MiB even when the actual answer is only a few KiB.
+        let event = concat!(
+            "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",",
+            "\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,",
+            "\"delta\":{\"reasoning_content\":\"想\",\"content\":null},",
+            "\"finish_reason\":null}]}\n\n"
+        );
+        let mut response = event.repeat(15_000);
+        assert!(response.len() > MAX_PAYLOAD);
+        response.push_str(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"继续读取\",",
+            "\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
+            "\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"chapter.md\\\"}\"}}]},",
+            "\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let (mut config, server) = serve_reply("text/event-stream", response, true);
+        config.provider = Provider::DeepSeek;
+        let mut reasoning = String::new();
+        let reply = complete(
+            &config,
+            INPUT,
+            "high",
+            Some(&mut |delta| {
+                if let StreamDelta::Reasoning(text) = delta {
+                    reasoning.push_str(&text);
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(parsed["content"], "继续读取");
+        assert_eq!(parsed["reasoning_content"], reasoning);
+        assert_eq!(parsed["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(
+            parsed["tool_calls"][0]["function"]["arguments"],
+            r#"{"path":"chapter.md"}"#
+        );
+        assert_eq!(reasoning.chars().count(), 15_000);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn accepts_large_wire_streams_for_every_provider() {
+        let event = concat!(
+            "data: {\"id\":\"response-123\",\"object\":\"chat.completion.chunk\",",
+            "\"model\":\"example-model\",\"choices\":[{\"index\":0,",
+            "\"delta\":{\"content\":\"文\"},\"finish_reason\":null}]}\n\n"
+        );
+        let mut response = event.repeat(18_000);
+        assert!(response.len() > MAX_PAYLOAD);
+        response.push_str(concat!(
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":18000}}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        for provider in [Provider::DeepSeek, Provider::OpenAi, Provider::Compatible] {
+            let (mut config, server) = serve_reply("text/event-stream", response.clone(), true);
+            config.provider = provider;
+            let mut visible = String::new();
+            let reply = complete(
+                &config,
+                INPUT,
+                "high",
+                Some(&mut |delta| {
+                    if let StreamDelta::Text(text) = delta {
+                        visible.push_str(&text);
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(parsed["content"], visible, "{provider:?}");
+            assert_eq!(visible.chars().count(), 18_000, "{provider:?}");
+            assert_eq!(
+                parsed["_metrics"]["completion_tokens"], 18000,
+                "{provider:?}"
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_non_streaming_reply_larger_than_old_request_limit() {
+        let content = "a".repeat(MAX_PAYLOAD + 1);
+        let response = json!({"choices": [{
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": content}
+        }]})
+        .to_string();
+        for provider in [Provider::DeepSeek, Provider::OpenAi, Provider::Compatible] {
+            let (mut config, server) = serve_reply("application/json", response.clone(), false);
+            config.provider = provider;
+            let config =
+                config.with_options(RequestOptions::new(Some(0.4), Some(1024), 120).unwrap());
+            let reply = complete(&config, INPUT, "default", None).await.unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(
+                parsed["content"].as_str().unwrap().len(),
+                MAX_PAYLOAD + 1,
+                "{provider:?}"
+            );
+            server.join().unwrap();
+        }
     }
 
     #[test]

@@ -2428,6 +2428,29 @@ it("历史超出体积上限时提醒作者，并告知模型早期内容不完�
   expect(String(commands.agentComplete.mock.calls[0]?.[0])).toContain("Some earlier conversation was omitted");
 });
 
+it("续聊保留超长回答的首尾和用户问题，省略部分有提示，原文不变", async () => {
+  commands.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "继续。" }));
+  const onNotice = vi.fn();
+  const answer = { role: "assistant" as const, content: "始".repeat(8191) + "🌙" + "中".repeat(700_000) + "🌙" + "末".repeat(8191) };
+  const original = answer.content;
+  await runHarness({
+    workId: "work", area: "manuscript", permission: "full", preferences, activePath: null,
+    history: [{ role: "user", content: "上一轮问题" }, answer, { role: "user", content: "请接着写" }],
+    isCurrent: () => true, onApproval: vi.fn(), onApply: commands.agentApplyChange,
+    onProposal: vi.fn(), onText: vi.fn(), onNotice,
+  });
+  const payload = String(commands.agentComplete.mock.calls[0]?.[0]);
+  expect(payload).toContain("上一轮问题");
+  expect(payload).toContain("始始始");
+  expect(payload).toContain("末末末");
+  expect(payload).toContain("请接着写");
+  expect(payload).not.toContain("中中中");
+  expect(payload).not.toMatch(/\\ud[89ab][a-f0-9]{2}|\\ud[cdef][a-f0-9]{2}/i);
+  expect(new TextEncoder().encode(payload).length).toBeLessThan(2 * 1024 * 1024);
+  expect(onNotice).toHaveBeenCalledWith(zhCN.agent.contextWindow.historyTruncatedNotice);
+  expect(answer.content).toBe(original);
+});
+
 it("单条最新消息超出体积限制时拒绝请求，不发送不完整内容", async () => {
   await expect(runHarness({
     workId: "work", area: "manuscript", permission: "full", preferences, activePath: null,
