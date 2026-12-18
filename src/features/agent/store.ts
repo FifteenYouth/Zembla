@@ -136,8 +136,6 @@ function mergeUpdatedSession(previous: AgentSession | null, next: AgentSession):
   };
 }
 
-// read_window 已保留最近一次摘要及其前面的保留轮次。没有摘要时，单独补齐
-// 未显示的历史，避免把模型输入绑定到界面翻页位置。
 async function loadModelHistory(
   workId: string,
   area: WorkspaceArea,
@@ -145,7 +143,21 @@ async function loadModelHistory(
   signal: AbortSignal,
 ): Promise<AgentMessage[]> {
   let before = session.oldest_seq ?? 0;
-  if (!before || session.messages.some((message) => message.compaction)) return session.messages;
+  // 按字节分页可能把摘要前需保留的轮次分到上一页。只统计最新摘要之前的对话。
+  let remaining: number | undefined;
+  function completePage(messages: AgentMessage[]) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (remaining === undefined) {
+        if (message.compaction) remaining = message.compaction.kept_recent_count ?? 0;
+      } else if (message.role !== "notice") {
+        remaining--;
+      }
+      if (remaining === 0) return true;
+    }
+    return false;
+  }
+  if (!before || completePage(session.messages)) return session.messages;
   const pages = [session.messages];
   const total = before + session.messages.length;
   while (before > 0 && !signal.aborted) {
@@ -159,6 +171,7 @@ async function loadModelHistory(
     }
     pages.push(page.messages);
     before = page.oldest_seq;
+    if (completePage(page.messages)) break;
   }
   return pages.reverse().flat();
 }

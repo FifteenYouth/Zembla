@@ -974,6 +974,25 @@ it("未翻页时手动压缩也覆盖首条，后续发送复用摘要及保留�
   expect(ipc.agentLoadSessionMessages).toHaveBeenCalledTimes(1);
 });
 
+it("大回复造成摘要和保留轮次跨页时续聊能补齐两轮并停止回溯", async () => {
+  const store = await openPagedSession([{
+    role: "notice", content: "已压缩",
+    compaction: { summary: "前情", compacted_count: 90, kept_recent_count: 2,
+      before_tokens: 500, after_tokens: 50, created_at: "2026-12-17T00:00:00Z" },
+  }], 93);
+  ipc.agentLoadSessionMessages
+    .mockResolvedValueOnce({ oldest_seq: 92, total_messages: 94, has_more: true,
+      messages: [{ role: "assistant", content: "长回答" }] })
+    .mockResolvedValueOnce({ oldest_seq: 90, total_messages: 94, has_more: true,
+      messages: [{ role: "user", content: "问题" }, { role: "notice", content: "思考" }] });
+  harness.mockResolvedValueOnce("完成");
+  await store.getState().send("接着写", firstPath, preferences, "strict", apply);
+  expect(runFor("接着写").history.map((m) => m.content)).toEqual([
+    "[早期对话摘要]\n前情", "问题", "长回答", "接着写",
+  ]);
+  expect(ipc.agentLoadSessionMessages).toHaveBeenCalledTimes(2);
+});
+
 it("分页缺失时不保存部分摘要或追加用户消息，保留续跑入口和草稿", async () => {
   const store = await openPagedSession([{ role: "user", content: "任务" }], 3, true);
   ipc.agentLoadSessionMessages.mockResolvedValue({

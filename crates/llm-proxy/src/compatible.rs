@@ -18,7 +18,7 @@ mod stream;
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
 // Request and response budgets are separate: an SSE stream's wire size also
 // contains protocol overhead, so its limit must not be based on total traffic.
-const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MULTIMODAL_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES: usize = 2 * 1024 * 1024;

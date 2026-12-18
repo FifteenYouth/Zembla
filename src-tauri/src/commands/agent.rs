@@ -15,6 +15,9 @@ use zembla_core::path::WorkPath;
 use zembla_llm_proxy::{Config, Provider, RequestOptions, StreamDelta};
 use zembla_storage::{agent, db::WorkDb, work_fs::WorkRoot};
 
+// 两个 crate 相互独立。在汇合处保证代理接收的回复也能完整落盘。
+const _: () = assert!(conversations::MAX_REPLY_BYTES >= zembla_llm_proxy::MAX_RESPONSE_BYTES);
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentProvider {
