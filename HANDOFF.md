@@ -1,9 +1,16 @@
 # Zembla 开发交接（`HANDOFF.md`）
 
-> 核对基线：`2026-12-18`
-> 接手任务前请按 [AGENTS.md §8](AGENTS.md#L83-L99) 阅读顺序先看 [07 · 概括篇](docs/codebase/07-概括篇-项目目标与当前进度.md)、[领域术语](CONTEXT.md) 与 [代码阅读指南](CODEBASE.md)，并执行 `git status --short` 核对工作树现场。
+> 核对基线：`2026-12-19`
+> 接手时先运行 `git status --short`，再对照 [领域术语](CONTEXT.md) 和 [代码阅读指南](CODEBASE.md)。本地若有 `AGENTS.md` 和 `docs/`，按 `AGENTS.md` 第 8 节的顺序补读。这两项按仓库规则只在本地保留。
 
 ---
+
+## 本轮交接要点
+
+- **会话与模型**。在同一条历史会话内可以选择任意已启用服务商的模型。选中时恢复默认推理档位，允许再次调节。当前模型请求保持原路由，生成中切换模型会从下一轮起生效，包括已有队列。此时 Enter 加入队列，避免把给新模型的消息追加给原模型。后续请求会携带会话上下文，密钥由后端按新服务商读取。
+- **计划与恢复**。[会话状态](src/features/agent/store.ts) 在新请求开始时清空活动计划。请求未保存时恢复原计划。[会话存储](crates/storage/src/agent/conversations.rs) 区分 `append` 和 `continue_turn`，重开旧版会话时核对最近一次用户请求与计划的先后顺序。清空计划不影响历史消息或待确认的变更。
+- **升级方式**。本轮沿用现有会话表，未新增数据库迁移。旧附件仍从原位置读取。更新代码后重启桌面应用，使前端与 Rust 一起生效。
+- **回归重点**。用两个服务商下的同名模型验证切换与历史保留。在计划未完成时排队发一条新问题，再重开会话，确认旧计划只保留在历史中。另测「立即追加」与「继续执行」能接回当前任务。
 
 ## 1. 当前已落地能力总览
 
@@ -11,10 +18,10 @@
 |---|---|---|
 | **作品与存储底座** | 新建六大空目录、打开与无损导入旧目录、排他 `.zembla/lock`、`atomic_write` + Windows `MoveFileExW` 重试、SQLite WAL（schema v7，13 张表定义，12 张活跃使用含 `conversation_messages`、`conversation_recovery` 与 `work_decisions`）、`op_log` 崩溃恢复、`watcher`（300ms 去抖 + 2s 自身写入过滤）与整部作品安全回收 | [work_access.rs](crates/storage/src/work_access.rs)、[atomic.rs](crates/storage/src/atomic.rs)、[index.rs](crates/storage/src/index.rs)、[watcher.rs](crates/storage/src/watcher.rs) |
 | **双模无损编辑器** | Milkdown 富文本 + CodeMirror 6 源码切换、默认 1.5s 自动保存、300ms 字数统计（中英/标点/emoji/三万字 `<10ms`）、中文 IME 保护、`PropertiesBar` 属性编辑、`AnnotationsPanel` 审稿批注栏与行号定位、`[[双链]]` 高亮、查找替换、外部修改三选一冲突处理与 5s 关窗拦截保存 | [EditorPane.tsx](src/features/editor/EditorPane.tsx)、[AnnotationsPanel.tsx](src/features/editor/AnnotationsPanel.tsx)、[store.ts](src/features/editor/store.ts)、[file_io.rs](crates/storage/src/file_io.rs)、[lib.rs](src-tauri/src/lib.rs) |
-| **工作区与 Before / Forge** | 欢迎页与顶部标题栏集成的 `Home` 入口（品牌区居中展示书名与当前文档，移除左侧导航栏底部重复作品名）、左侧活动栏（After/Vague/Before/Forge/Tutorial/Preference）；Before 统一由 **Lore** 助手服务，同级呈现「设定分类」卡片与「资料档案」档案袋（Markdown 全文 + PDF/EPUB/DOCX/TXT/HTML/RTF 预览弹窗及一键提炼，兼容历史 `harness_material` 会话）；**Forge** 落地 `zembla.forge/v1` 可扩展工作台规范，支持单文件（`工作台/*.forge.json` / 兼容 `.board.json`）与分离目录包（`工作台/<视图>/forge.json` + `data.json` + `view.html`）以及三层渲染架构（内建 `builtin:graph`/`timeline`/`matrix` + 严格 `sandbox="allow-scripts"` 隔离沙箱 HTML 桥接 `window.ZemblaForge` + `plugin:<id>/<view>` 扩展槽位与降级），**Atlas** 可跨区读取并在 `工作台/` 内受控创建/编辑视图（含写前快照与回收站回收）；**Preference** 落地「全书总纲」元数据与总纲编辑（同步 `zembla.json` 书名）+ 助手与指南总览；**Tutorial** 重塑为「写作指南合集」首屏 + 四卷常驻分区指南（`After · 正文指南` / `Vague · 大纲指南` / `Before · 设定与资料指南` / `Forge · 工作台指南`，兼容旧 `指南/资料/`）+ 卷下「专项技能 / `/指令`」树，全面面向写作者去除工程术语 | [App.tsx](src/app/App.tsx)、[TitleBar.tsx](src/app/TitleBar.tsx)、[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx)、[ForgeWorkspaceView.tsx](src/features/forge/ForgeWorkspaceView.tsx)、[protocol.ts](src/features/forge/protocol.ts)、[forge.rs](crates/core/src/forge.rs)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills.rs](crates/storage/src/skills.rs) |
+| **工作区与 Before / Forge** | 欢迎页与顶部标题栏集成的 `Home` 入口（品牌区居中展示书名与当前文档，移除左侧导航栏底部重复作品名）、左侧活动栏（After/Vague/Before/Forge/Tutorial/Preference）；Before 统一由 **Lore** 助手服务，同级呈现「设定分类」卡片与「资料档案」档案袋（Markdown 全文 + PDF/EPUB/DOCX/TXT/HTML/RTF 预览弹窗及一键提炼，兼容历史 `harness_material` 会话）；**Forge** 落地 `zembla.forge/v1` 可扩展工作台规范，支持单文件（`工作台/*.forge.json` / 兼容 `.board.json`）与分离目录包（`工作台/<视图>/forge.json` + `data.json` + `view.html`）以及三层渲染架构（内建 `builtin:graph`/`timeline`/`matrix` + 严格 `sandbox="allow-scripts"` 隔离沙箱 HTML 桥接 `window.ZemblaForge` + `plugin:<id>/<view>` 扩展槽位与降级），**Atlas** 可跨区读取并在 `工作台/` 内受控创建/编辑视图（含写前快照与回收站回收）；**Preference** 落地「全书总纲」元数据与总纲编辑（同步 `zembla.json` 书名）+ 助手分工与会话入口；**Tutorial** 重塑为「写作指南合集」首屏 + 四卷常驻分区指南（`After · 正文指南` / `Vague · 大纲指南` / `Before · 设定与资料指南` / `Forge · 工作台指南`，兼容旧 `指南/资料/`）+ 卷下「专项技能 / `/指令`」树，全面面向写作者去除工程术语 | [App.tsx](src/app/App.tsx)、[TitleBar.tsx](src/app/TitleBar.tsx)、[FolderNavigation.tsx](src/features/workspace/FolderNavigation.tsx)、[ForgeWorkspaceView.tsx](src/features/forge/ForgeWorkspaceView.tsx)、[protocol.ts](src/features/forge/protocol.ts)、[forge.rs](crates/core/src/forge.rs)、[WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)、[SkillEditorPane.tsx](src/features/skills/SkillEditorPane.tsx)、[skills.rs](crates/storage/src/skills.rs) |
 | **设置、个性化与全局配色** | 多栏设置页管理多服务商（DeepSeek / OpenAI / 自定义兼容端点 + 上下文窗口/自动压缩阈值配置）、独立「联网考据」搜索设置（DuckDuckGo/Tavily/Brave/Custom）、**「助手个性」设置页**（支持 **个性与记忆**：消极/主动/自由三档动态记忆模式 + 跨作品全局 `user.md` 与 6 位助手各自的[角色档案](CONTEXT.md)编辑，落盘应用配置目录 `agents/`；支持 **助手名称**：英文文学默认命名 `Folio`/`Quill`/`Arc`/`Lore`/`Atlas`/`Rubric` 及全局/单作品两级自定义覆盖）、Windows 凭据管理器存储密钥与三浅三深 6 套配色 | [settings-dialog.tsx](src/features/settings/settings-dialog.tsx)、[agent-settings.tsx](src/features/settings/agent-settings.tsx)、[agent-persona-settings.tsx](src/features/settings/agent-persona-settings.tsx)、[agent-names-settings.tsx](src/features/settings/agent-names-settings.tsx)、[model-settings.tsx](src/features/settings/model-settings.tsx)、[web-search-settings.tsx](src/features/settings/web-search-settings.tsx)、[theme.css](src/ui/theme.css)、[recent.rs](crates/storage/src/recent.rs)、[credentials.rs](crates/llm-proxy/src/credentials.rs) |
-| **Harness（P0–P3 + 指南、记忆与长对话全阶段加固）** | **39 项工具体系**落地，并完整解决多轮长对话 **Q1–Q10**：取消固定 24 条静默硬截断、修复手动/自动压缩近轮保留与工具体积校准、按原子消息组防孤儿 `tool` 400、分批落盘、`finish_reason=length` 长文保留与续写提示、`429/502/503/504` 退避重试与空闲超时、HTTP 400 上下文超长自动压缩重试、`agent_cancel_complete` 真取消、跨轮工具摘要与 `PlanRecord` 回注、历史图片预算降级，以及 **20 步收尾引导与一键「继续执行」、SQLite `conversation_messages` 独立行表（0004 迁移）+ 80 条窗口分页加载与旧压缩段默认折叠** | [registry.ts](src/features/agent/tools/registry.ts)、[harness.ts](src/features/agent/harness.ts)、[tool-process.tsx](src/features/agent/tool-process.tsx)、[context-window-popover.tsx](src/features/agent/context-window-popover.tsx)、[subagent.ts](src/features/agent/subagent.ts)、[compaction.ts](src/features/agent/compaction.ts)、[compatible.rs](crates/llm-proxy/src/compatible.rs)、[conversations.rs](crates/storage/src/agent/conversations.rs) |
-| **工程与调试环境** | 统一构建产物回项目内 `target/`、`src-tauri` 启用 `rlib` 并关闭三方依赖及详细 DWARF 调试符号控体积（干净构建约 2.67 GB）；通过 `.cargo/config.toml` 将编译器与链接器 `TMP`/`TEMP` 固定到项目内 `linktmp/` 规避 Windows `LNK1104`；配妥 `.vscode/` 审阅、断点调试与插件配置 | [Cargo.toml](Cargo.toml)、[.cargo/config.toml](.cargo/config.toml)、[src-tauri/Cargo.toml](src-tauri/Cargo.toml)、[settings.json](.vscode/settings.json)、[launch.json](.vscode/launch.json) |
+| **Harness（P0–P3 + 指南、记忆与长对话全阶段加固）** | **39 项工具体系**落地，并完整解决多轮长对话 **Q1–Q10**：取消固定 24 条静默硬截断、修复手动/自动压缩近轮保留与工具体积校准、按原子消息组防孤儿 `tool` 400、分批落盘、`finish_reason=length` 长文保留与续写提示、`429/502/503/504` 退避重试与空闲超时、HTTP 400 上下文超长自动压缩重试、`agent_cancel_complete` 真取消、跨轮工具摘要与续跑时的 `PlanRecord` 恢复、历史图片预算降级，以及 **20 步收尾引导与一键「继续执行」、SQLite `conversation_messages` 独立行表（0004 迁移）+ 80 条窗口分页加载与旧压缩段默认折叠** | [registry.ts](src/features/agent/tools/registry.ts)、[harness.ts](src/features/agent/harness.ts)、[tool-process.tsx](src/features/agent/tool-process.tsx)、[context-window-popover.tsx](src/features/agent/context-window-popover.tsx)、[subagent.ts](src/features/agent/subagent.ts)、[compaction.ts](src/features/agent/compaction.ts)、[compatible.rs](crates/llm-proxy/src/compatible.rs)、[conversations.rs](crates/storage/src/agent/conversations.rs) |
+| **工程与调试环境** | 构建统一到项目内 `Build/rust/` 和 `Build/web/`，关闭增量编译和详细调试信息。`pnpm dev` 和 `pnpm build` 启动前通过 [空间检查脚本](scripts/check-build-cache.mjs) 回收超过 4 GiB 的开发缓存；通过 `.cargo/config.toml` 将编译器与链接器 `TMP`/`TEMP` 固定到项目内 `linktmp/` 规避 Windows `LNK1104`；配妥 `.vscode/` 审阅、断点调试与插件配置 | [Cargo.toml](Cargo.toml)、[.cargo/config.toml](.cargo/config.toml)、[src-tauri/Cargo.toml](src-tauri/Cargo.toml)、[settings.json](.vscode/settings.json)。`.vscode/launch.json` 为本地调试配置 |
 
 ---
 
@@ -24,23 +31,37 @@
 
 测试用同目录的独立空文件夹判断回收站是否可用。可用时检查恢复、原稿内容与重新打开，不可用时检查操作被拒绝、原稿与清单未变、最近记录保留且作品仍能打开。
 
+### 助手输入、工具调用与模型错误
+
+- Enter 发送，Shift+Enter 换行。中文输入法组合与指令补全优先。Preference 左栏只展示六位助手的分工，点击后切到对应工作区和会话。写作指南树保留在 Tutorial。
+- Rust 的流式、普通回复和前端主助手、子助手统一接收每轮最多 32 个工具调用。逐项校验和权限控制不变。重复 ID 拒绝整批调用，未收到结束标记时不执行残缺的工具请求。
+- HTTP 错误保留实际状态码，流内错误显示服务商传来的错误码和原因。不能从连接中断推定 HTTP 状态。带有失败项的工具过程默认展开。
+
 ### 模型推理档位
 
-- 前端和 Rust 共用 [厂商协议目录](crates/llm-proxy/reasoning-providers.json)，按接口选择预设。旧会话与各厂商映射见 [推理档位说明](crates/llm-proxy/REASONING.md)。
+- 前端和 Rust 共用 [厂商协议目录](crates/llm-proxy/reasoning-providers.json)，已知接口按协议选择预设，本地和未知兼容网关额外使用 [模型系列与名称匹配](src/features/agent/reasoning-effort.ts)。旧会话与各厂商映射见 [推理档位说明](crates/llm-proxy/REASONING.md)。
 - `agent_save_effort_override` 在锁内按服务商 ID、当前端点和模型更新 `settings.json` 的 `harness[].effort_overrides`。旧配置缺失该字段时使用预设，无需迁移作品。传入空数组只保留默认档位，传入 `null` 恢复自动适配。保存服务商资料会保留已写入的档位。
+
+### 运行中追加、归档和分层目录
+
+- 「全部会话」显示归档入口和数量。归档、移回可直接在行尾操作，永久删除需确认。归档和删除会检查运行、未发队列和待处理提案。
+- 普通对话生成中，未切换模型时 Enter 默认立即追加，单独取消当前模型请求，保留工具历史。队列按会话独立运行，切区不影响，停止或失败后手动继续。队列仅在内存中，关闭作品会清空。权限与推理强度分别用于后续工具审批和模型请求。
+- Before 的两棵树支持独立展开多个分支。资料 `shelf` 是相对资料根的完整父目录，指定时仅列直接文件。列表和卡片按同一路径选择。
+- 新附件在 `.zembla/attachments/` 中，附件接口限定为单层、受支持的文件名。旧版上传按用户消息中的路径和哈希核对后隐藏，保留磁盘原件，避免误动个人资料。独立备份仍不包含私有目录。
 
 ### 会话整理与模型菜单
 
 - 历史列表支持标题搜索、重命名、置顶、归档和移回。迁移 0007 增加归档和置顶标记；既有会话默认不归档、不置顶。测试请使用作品副本：升级打开之后，旧版本不会打开新版本的数据库。
 - 删除时二次确认，只删除该会话和对应消息、恢复数据。未处理的提案会阻止删除，作品文件和作品决定保留。未发送的草稿可丢弃，但不走数据库删除。
-- 模型列表只在焦点移到外部控件、点击外部或按 Esc 时关闭；触碰列表标题或滚动区不会被当作离开。已有会话仍沿用绑定的服务商，列表中会直接说明这一点。
+- 模型列表只在焦点移到外部控件、点击外部或按 Esc 时关闭；触碰列表标题或滚动区不会被当作离开。所有会话都可跨服务商切换模型。保存前校验服务商和端点，切换时重置推理档位。运行中的模型保持不变，下一轮及已排队的消息使用新选择。
+- 活动计划跟随当前轮次。普通发送与排队请求会清除旧活动计划，立即追加与「继续执行」保留当前计划。历史记录和待确认变更独立保留。
 
 ### Home 与后台会话（2026-12-16）
 
-- Home 入口迁至顶部标题栏品牌右侧，左侧栏集中展示六个作品分区的目录和文件，右侧直接进入总领助手 **Folio**。原 Preference 会话继续使用 `preference` 区域键，保留历史记录。Folio 可用 17 项工具，含作品决定提议、资料列举与文本提取，不能直接改稿。Preference 保留作品概况、全书总纲和助手/指南总览。
+- Home 入口迁至顶部标题栏品牌右侧，左侧栏集中展示六个作品分区的目录和文件，右侧直接进入总领助手 **Folio**。原 Preference 会话继续使用 `preference` 区域键，保留历史记录。Folio 可用 17 项工具，含作品决定提议、资料列举与文本提取，不能直接改稿。Preference 保留作品概况、全书总纲和助手分工与会话入口。
 - 六位助手在新对话中按当前名称和职责自我介绍。Folio 提供「从灵感开始创作」和「整理已有作品」两个入口，分别预填引导对话和 `/organize`。用户发送后才开始对话或通读旧稿，移动文件前仍需确认清单。
 - 分区助手可在侧栏与右侧全宽之间切换。展开时保留编辑器实例。切区、收起面板和切换对话均保留运行任务，历史列表标出运行和待处理状态。每个会话独立管理草稿、流式消息、审批、提案和停止操作。关闭作品时清理任务，退出应用后不继续执行。
-- [会话管理](src/features/agent/store.ts) 在发送时保存编辑器上下文和权限。后台对话不会主动切换当前文稿。[App.tsx](src/app/App.tsx) 按顺序应用并发会话的文件变更，执行前检查取消信号、作品实例和编辑器状态，再由 Rust 校验提案与基准哈希。
+- [会话管理](src/features/agent/store.ts) 发送时保存编辑器上下文和初始权限，运行期间按会话调整后续审批和推理强度。后台对话不会主动切换当前文稿。[App.tsx](src/app/App.tsx) 按顺序应用并发会话的文件变更，执行前检查取消信号、作品实例和编辑器状态，再由 Rust 校验提案与基准哈希。
 - [模型等待与取消](src/features/agent/model-request.ts) 与 `agent_cancel_complete` 协同工作：停止或中止信号触发时通过 `CancelToken`（`tokio::select!`）即时断开 Rust 侧底层 HTTP 连接与 SSE 读流。并发回归使用模拟模型响应，真实服务商与 Windows 原生窗口仍需联调。
 
 ### Home 旧稿整理与内置指令
@@ -82,13 +103,17 @@
 
 ### 输入框附件与多模态资料（2026-12-16）
 
-- 助手输入框通过「＋ → 上传附件」或粘贴剪贴板文件导入，支持 `md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml` 与 `png / jpg / jpeg / webp / gif`，单文件 ≤ 20 MiB；经 `attachment_import` 或 `attachment_paste` 校验内容与大小后原子复制到 `<资料>/附件/`，重名递增、不引用外部原路径，失败项逐条提示，单条消息最多 8 个附件。
+- 助手输入框通过「＋ → 上传附件」或粘贴剪贴板文件导入，支持 `md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml` 与 `png / jpg / jpeg / webp / gif`，单文件 ≤ 20 MiB；经 `attachment_import` 或 `attachment_paste` 校验内容与大小后原子复制到 `.zembla/attachments/`，重名递增、不引用外部原路径，失败项逐条提示，单条消息最多 8 个附件。
 - 可拖入文件树条目或在正文和大纲编辑器右键引用选区。[引用处理](src/features/agent/composer-attachments.ts) 将路径、选区或文件摘录放入当前会话的附件草稿，原文件无需复制。消息 JSON 的 `attachments[].kind` 新增 `reference` 和 `selection`，兼容已有 `document` 与 `image`，无需数据库结构迁移。
 - [附件命令](src-tauri/src/commands/attachment.rs) 共 3 个，含路径导入、剪贴板导入和图片读取（当前注册总数 **115**）；图片读取按需缩放并重编码为 ≤ 1.5 MB 的 JPEG/PNG data URL。
 - 资料提取新增 EPUB（按 OPF spine 顺序解析 XHTML、实体解码与加密/损坏检测）；`list_materials` / `extract_material` 保持只读并开放到包括 Home 在内的全部区域。
 - 服务商的 `supports_vision` 默认关闭，启用后可添加图片。每条消息最多 8 个附件或引用，文本摘录单份上限 4,000 字符、合计 12,000 字符。模型可用 `extract_material` 继续按行读取资料。图片通过 `attachment_image_data` 转为 `image_url` 内容段，重放历史时按路径重新读取，文件缺失时提供文字说明。`llm-proxy` 对含图片请求限制总载荷 16 MiB、单图 data URL 2 MiB。
 - [图片缩略图](src/features/agent/attachment-thumbnail.tsx) 在输入框和历史消息中按需加载。移除草稿附件不会删除已导入的文件。当前没有 OCR，暂不支持扫描件识别、加密 EPUB 或音视频。
 - 自动化测试覆盖粘贴、文件拖放、选区引用、草稿隔离、缩略图显示和加载失败。App 测试使用模拟 IPC。Windows 桌面剪贴板、拖放、原生文件选择框与真实视觉模型仍待实机验证。
+
+### 构建与验收目录
+
+Cargo 使用项目内 `Build/rust/`。请勿再将 `CARGO_TARGET_DIR` 指向 `target/` 或 `D:\Build`。测试期间如确实需要独立构建，使用本项目 `Build/` 下专属子目录，结束后清理该测试生成的编译缓存和临时浏览器缓存，保留验收记录和用户数据。正常验收无需创建额外构建目录。2026-12-19 完成编译、Clippy 和全量测试后，开发缓存约 2.70 GiB。4 GiB 为启动时的清理阈值，直接使用 Cargo 时不会自动执行。
 
 ## 2. 开发红线与边界提醒
 
@@ -108,9 +133,12 @@
 
 ## 4. 验证状态与回归测试入口
 
-- **最近一次验证结果（`2026-12-18`）**：
-  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**24 个测试文件 / 281 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**226/226 全过**）全部通过。
-  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (5/5)、`zembla-core` (38/38)、`zembla-llm-proxy` (24/24)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (126/126)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+- **最近一次验证结果（`2026-12-19`）**：
+  - `pnpm lint`、`pnpm typecheck`、`pnpm test`（**24 个测试文件 / 294 项用例全过**）、`./scripts/check-layering.ps1`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（**231/231 全过**）全部通过。
+  - Rust 测试已移除对 `fixtures/示例作品/` 的依赖（现保留供手工实机测试自由改动）：`zembla` (5/5)、`zembla-core` (38/38)、`zembla-llm-proxy` (28/28)、`zembla-snapshot` (11/11)、`zembla-storage --lib` (127/127)、`flat_work_folders` (6/6)、`t2_1a_recovery` (2/2)、`t2_4_fs_ops` (3/3)、`t2_4_hierarchy` (4/4)、`t2_5_links` (1/1)、`t3_1_file_io` (4/4)、`t3_5_watcher_conflict` (2/2) 均全部通过。
+  - [界面测试](src/app/App.test.tsx) 和 [会话测试](src/features/agent/store.test.ts) 用模拟接口验证跨服务商切换、同名模型排队、旧历史保留与计划卡清除。Rust 测试验证重开后的模型与端点、旧计划缓存和待确认变更。跨服务商切换尚未连接真实厂商实测。
+  - 新增桌面回归覆盖本地兼容网关的 Gemini 档位自动识别、Enter 发送、偏好助手导航、HTTP 403 与 502，以及成功建连后收到的流式错误事件。使用隔离配置和本机模拟端点。
+  - Windows 隔离作品实测通过。模拟接口收到立即追加和后续排队请求，两次均使用新选的高推理档位。归档、移回、设定多分支、资料父层 1 份与子层 4 份、粘贴 Markdown 与截图、历史缩略图均可用。另用混合目录模拟旧作品，未改动的历史上传隐藏，作者自存文件可见，重启后旧图可读。
   - Windows 调试构建和 Vite 生产构建通过。使用本机模拟服务在 Tauri + WebView2 回归了超过 2 MiB 的流式传输、2,097,156 字节正文和 524,289 字节思考内容。检查 SQLite 与重启后的会话，回答完整，续聊可用。未使用真实服务商或个人作品。
   - [旧稿整理回归](src/features/agent/organize.test.ts) 覆盖同目录不同用途、分段阅读到末尾、超过 100 篇、无法提取、遗漏编号和取消。新对话问候、快捷入口与确认移动见 [应用交互测试](src/app/App.test.tsx)。
 - **核心回归入口**：
