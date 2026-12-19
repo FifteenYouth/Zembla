@@ -489,6 +489,14 @@ export function App({
     selectSkillNode(skillId ?? GUIDE_COLLECTION_VIEW_ID);
   }
 
+  async function openAgentFromPreference(area: WorkspaceArea) {
+    if (area === "preference") {
+      await onSelectFolder("home");
+    } else if (await onSelectFolder(area)) {
+      setAgentView({ area, panel: "chat" });
+    }
+  }
+
   async function jumpToPreference() {
     if (getSelectedFolder() !== "preference") {
       await onSelectFolder("preference");
@@ -693,7 +701,7 @@ export function App({
             workId={work.id}
             selected={selectedFolder}
             onSelect={onSelectFolder}
-            onJumpToSkill={(skillId) => void jumpToSkill(skillId)}
+            onOpenAgent={(area) => void openAgentFromPreference(area)}
             onJumpToPreference={() => void jumpToPreference()}
             activePath={selectedPath}
             visible={sidebarVisible}

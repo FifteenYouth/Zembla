@@ -80,7 +80,7 @@ interface FolderNavigationProps {
   workId: string;
   selected: WorkspaceView;
   onSelect: (folder: WorkspaceView) => Promise<boolean>;
-  onJumpToSkill: (skillId?: string) => void;
+  onOpenAgent: (area: WorkspaceArea) => void;
   onJumpToPreference: () => void;
   activePath: string | null;
   visible: boolean;
@@ -104,7 +104,7 @@ export function FolderNavigation({
   workId,
   selected,
   onSelect,
-  onJumpToSkill,
+  onOpenAgent,
   onJumpToPreference,
   activePath,
   visible,
@@ -191,7 +191,7 @@ export function FolderNavigation({
           </div>
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-5">
             {selected === "preference" ? (
-              <PreferenceSidebar onJumpToSkill={(skillId) => onJumpToSkill(skillId)} />
+              <PreferenceSidebar onOpenAgent={onOpenAgent} />
             ) : selected === "guide" ? (
               <SkillTreeSidebar
                 workId={workId}

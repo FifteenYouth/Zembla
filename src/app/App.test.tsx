@@ -1520,6 +1520,15 @@ describe("一级目录导航", () => {
     expect(container.textContent).toContain("作品概况与总纲");
   });
 
+  it("从偏好左栏进入对应助手会话", async () => {
+    await click("Preference");
+    const names = container.querySelectorAll<HTMLButtonElement>('nav[aria-label="助手分工"] button');
+    const quill = Array.from(names).find((button) => button.textContent?.includes("Quill"));
+    expect(quill).toBeDefined();
+    await actAndFlush(() => quill?.click());
+    expect(container.querySelector('aside[aria-label="Quill"] textarea')).not.toBeNull();
+  });
+
   it("分区助手在新对话中介绍自己的职责，只有 Folio 提供整理入口", async () => {
     for (const [tab, name, duty] of [
       ["After", "Quill", "正文"],
@@ -3039,7 +3048,7 @@ describe("一级目录导航", () => {
     expect(shellDetails?.querySelector('button[aria-label="复制"]')).not.toBeNull();
   });
 
-  it("在 Preference 展示并保存作品概况，并可通过助手与指南总览跳转 Tutorial", async () => {
+  it("Preference 左侧只显示助手分工，作品概况可以保存，指南由 Tutorial 管理", async () => {
     const updatedTree = makeSampleSkillTree();
     updatedTree.root.on_disk = true;
     updatedTree.root.book_meta = {
@@ -3157,6 +3166,10 @@ describe("一级目录导航", () => {
     ).toBe(true);
     expect(container.querySelector('main input[type="checkbox"]')).toBeNull();
 
+    const agents = container.querySelector('nav[aria-label="助手分工"]');
+    expect(agents?.querySelectorAll("button")).toHaveLength(6);
+    expect(agents?.textContent).not.toMatch(/指南|总纲|服装描写/);
+    await click("Tutorial");
     await click("服装描写");
     await click("新建下级技能");
 

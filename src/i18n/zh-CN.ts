@@ -1295,19 +1295,21 @@ export const zhCN = {
     },
   },
   workPreference: {
+    agentTree: "助手分工",
+    agentDuties: {
+      preference: "统筹全书进度，协调分区助手",
+      manuscript: "起草、续写与润色正文",
+      outline: "规划大纲、场次与节奏",
+      entry: "整理设定，核对参考资料",
+      board: "梳理人物关系与情节线索",
+      guide: "维护写作偏好与协作规则",
+    },
     eyebrow: "全书总纲",
     heading: "作品概况与总纲",
     rootNavLabel: "全书总纲",
     rootSkillName: "本书综述",
     rootSkillBodyTitle: "全书写作总纲",
-    treeOverviewTitle: "助手与写作指南",
-    treeOverviewHint: "点击下方任一分卷，即可在 Tutorial 中编写对应指南。",
     coordinatorTitle: (name = "Folio") => `Home · ${name}`,
-    coordinatorMeta: "统筹全书进度、结构与各区助手",
-    guideSubagentTitle: "Rubric",
-    guideSubagentMeta: "写作时可随时请各区助手帮你记录或修改指南",
-    domainSummary: (enabled: number, total: number) =>
-      total > 0 ? `${enabled}/${total} 项专项技能已启用` : "暂无专项技能",
     fields: {
       title: "作品名称",
       titlePlaceholder: "输入书名",
