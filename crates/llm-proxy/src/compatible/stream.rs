@@ -1,6 +1,7 @@
 use super::{
-    CancelToken, MAX_RESPONSE_BYTES, StreamDelta, UsageInfo, attach_metrics, parse_completion,
-    parse_usage, saturating_ms, split_reply_chunks,
+    CancelToken, MAX_RESPONSE_BYTES, MAX_TOOL_CALLS_PER_STEP, StreamDelta, UsageInfo,
+    attach_metrics, parse_completion, parse_usage, response_parse_error, saturating_ms,
+    split_reply_chunks, upstream_error,
 };
 use crate::{Error, Result};
 use serde::Deserialize;
@@ -12,8 +13,8 @@ const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Event {
-    #[serde(default)]
-    choices: Vec<Choice>,
+    error: Option<Value>,
+    choices: Option<Vec<Choice>>,
     #[serde(default)]
     usage: Option<Value>,
 }
@@ -53,36 +54,43 @@ struct Tool {
 }
 
 #[derive(Default)]
-struct Reply {
+struct Reply<'a> {
+    secret: Option<&'a str>,
+    event_number: usize,
     content: String,
     reasoning: String,
-    tools: [Option<Tool>; 8],
+    tools: [Option<Tool>; MAX_TOOL_CALLS_PER_STEP],
     stored_bytes: usize,
     finish_reason: Option<String>,
     usage: Option<UsageInfo>,
     first_token_ms: Option<u32>,
 }
 
-fn invalid_stream() -> Error {
-    Error::Parse("服务商返回了无效的流式对话结果。".into())
-}
-
-impl Reply {
+impl Reply<'_> {
     fn event(
         &mut self,
         payload: &[u8],
         started: Instant,
         output: &mut (dyn FnMut(StreamDelta) + Send),
     ) -> Result<()> {
-        let event: Event = serde_json::from_slice(payload).map_err(|_| invalid_stream())?;
+        self.event_number += 1;
+        let event: Event = serde_json::from_slice(payload).map_err(|err| {
+            response_parse_error(&format!("第 {} 个流式事件", self.event_number), &err)
+        })?;
+        if let Some(error) = &event.error {
+            return Err(upstream_error(error, self.secret));
+        }
         if let Some(parsed_usage) = event.usage.as_ref().and_then(parse_usage) {
             self.usage = Some(parsed_usage);
         }
-        let Some(choice) = event.choices.into_iter().next() else {
+        let Some(choice) = event.choices.into_iter().flatten().next() else {
             return Ok(());
         };
         if self.finish_reason.is_some() {
-            return Err(invalid_stream());
+            return Err(Error::Parse(format!(
+                "结束标记后仍收到第 {} 个流式事件中的回复内容。",
+                self.event_number
+            )));
         }
         let Delta {
             content,
@@ -94,7 +102,11 @@ impl Reply {
             None => (String::new(), String::new()),
             Some(Value::String(text)) => (text, String::new()),
             Some(Value::Array(chunks)) => split_reply_chunks(&chunks),
-            _ => return Err(invalid_stream()),
+            _ => {
+                return Err(Error::Parse(
+                    "流式回复 delta.content 应为文本或内容数组。".into(),
+                ));
+            }
         };
         let reasoning = reasoning_content
             .filter(|part| !part.is_empty())
@@ -136,7 +148,12 @@ impl Reply {
             output(StreamDelta::Reasoning(reasoning));
         }
         for delta in tool_calls.into_iter().flatten() {
-            let tool = self.tools.get_mut(delta.index).ok_or_else(invalid_stream)?;
+            let tool = self.tools.get_mut(delta.index).ok_or_else(|| {
+                Error::Parse(format!(
+                    "工具调用索引 {} 超出范围，每轮最多接收 {MAX_TOOL_CALLS_PER_STEP} 个调用。",
+                    delta.index
+                ))
+            })?;
             let tool = tool.get_or_insert_with(Tool::default);
             if let Some(id) = delta.id {
                 tool.id.push_str(&id);
@@ -161,15 +178,19 @@ impl Reply {
     }
 
     fn finish(self) -> Result<String> {
-        let finish_reason = self
-            .finish_reason
-            .ok_or_else(|| Error::Parse("模型回复未完整结束，请重试。".into()))?;
+        let finish_reason = self.finish_reason.ok_or_else(|| {
+            Error::Parse(
+                "流式连接已结束，但没有收到 finish_reason，未执行未完成的工具调用。".into(),
+            )
+        })?;
         let has_partial_tools = self.tools.iter().any(Option::is_some);
         let mut calls = Vec::new();
         if finish_reason == "tool_calls" {
             for tool in self.tools.into_iter().flatten() {
                 if tool.id.is_empty() || tool.name.is_empty() {
-                    return Err(invalid_stream());
+                    return Err(Error::Parse(
+                        "流式工具调用缺少 id 或 function.name。".into(),
+                    ));
                 }
                 calls.push(json!({"id": tool.id, "type": "function", "function": {
                     "name": tool.name, "arguments": tool.arguments,
@@ -196,8 +217,12 @@ pub(super) async fn read(
     idle_timeout: Duration,
     cancel: Option<&CancelToken>,
     output: &mut (dyn FnMut(StreamDelta) + Send),
+    secret: Option<&str>,
 ) -> Result<String> {
-    let mut reply = Reply::default();
+    let mut reply = Reply {
+        secret,
+        ..Reply::default()
+    };
     let mut pending = Vec::new();
     let mut payload = Vec::new();
     loop {
@@ -210,12 +235,14 @@ pub(super) async fn read(
             tokio::time::timeout(idle_timeout, response.chunk()).await
         };
         let chunk = match next {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break,
+            Ok(Ok(chunk)) => chunk,
             Ok(Err(_)) => return Err(Error::Network("读取模型回复时连接中断。".into())),
             Err(_) => return Err(Error::Network("读取模型回复超时。".into())),
         };
-        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+        // Some gateways close immediately after the last data line. Flush it,
+        // but still require a finish_reason before accepting any tool calls.
+        let bytes = chunk.as_deref().unwrap_or(b"\n\n");
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             let complete = part.ends_with(b"\n");
             let part = part.strip_suffix(b"\n").unwrap_or(part);
             if part.len() > MAX_EVENT_BYTES.saturating_sub(pending.len()) {
@@ -244,6 +271,9 @@ pub(super) async fn read(
                 payload.extend_from_slice(data);
             }
             pending.clear();
+        }
+        if chunk.is_none() {
+            break;
         }
     }
     reply.finish_with_duration(saturating_ms(started.elapsed()))
@@ -322,6 +352,58 @@ mod tests {
         assert_eq!(message["_metrics"]["cached_tokens"], 900);
         assert_eq!(message["_metrics"]["duration_ms"], 42);
         assert!(message["_metrics"]["ttft_ms"].is_number());
+    }
+
+    #[test]
+    fn accepts_large_delegated_batches_but_bounds_indices() {
+        let started = Instant::now();
+        let mut reply = Reply::default();
+        let mut output = |_: StreamDelta| {};
+        for index in 0..MAX_TOOL_CALLS_PER_STEP {
+            let event = json!({"choices":[{"delta":{"tool_calls":[{"index":index,"id":format!("call_{index}"),
+                "function":{"name":"read_file","arguments":"{}"}}]}}]});
+            reply
+                .event(event.to_string().as_bytes(), started, &mut output)
+                .unwrap();
+        }
+        reply
+            .event(
+                br#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                started,
+                &mut output,
+            )
+            .unwrap();
+        let result: Value = serde_json::from_str(&reply.finish().unwrap()).unwrap();
+        assert_eq!(
+            result["tool_calls"].as_array().unwrap().len(),
+            MAX_TOOL_CALLS_PER_STEP
+        );
+        let invalid =
+            json!({"choices":[{"delta":{"tool_calls":[{"index":MAX_TOOL_CALLS_PER_STEP}]}}]});
+        let err = Reply::default()
+            .event(invalid.to_string().as_bytes(), started, &mut output)
+            .unwrap_err();
+        assert!(err.to_string().contains("工具调用索引"));
+    }
+
+    #[test]
+    fn surfaces_gateway_error_after_partial_stream() {
+        let mut reply = Reply::default();
+        let started = Instant::now();
+        let mut output = |_: StreamDelta| {};
+        reply
+            .event(
+                br#"{"choices":[{"delta":{"content":"partial"}}]}"#,
+                started,
+                &mut output,
+            )
+            .unwrap();
+        let err = reply.event(br#"{"error":{"code":"upstream_error","type":"server_error","message":"Upstream stream interrupted: NetworkError"}}"#,started,&mut output).unwrap_err();
+        assert!(err.to_string().contains("upstream_error"));
+        assert!(err.to_string().contains("NetworkError"));
+        assert!(!err.to_string().contains("502"));
+        let invalid = reply.event(b"{", started, &mut output).unwrap_err();
+        assert!(invalid.to_string().contains("第 3 个流式事件"));
     }
 
     #[test]

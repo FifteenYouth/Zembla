@@ -13,12 +13,12 @@ pub enum Error {
     Network(String),
 
     /// 密钥无效或缺失。
-    #[error("密钥无效或未配置：{0}")]
+    #[error("访问被拒绝或凭据不可用：{0}")]
     Auth(String),
 
     /// 被上游限流。
-    #[error("请求过于频繁，请稍后再试")]
-    RateLimit,
+    #[error("请求过于频繁：{0}")]
+    RateLimit(String),
 
     /// 凭据管理器操作失败。
     #[error("无法访问 Windows 凭据管理器：{0}")]

@@ -249,7 +249,7 @@ pub async fn web_search(
 async fn check_status(response: Response, auth_error: &str) -> Result<Response> {
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Auth(auth_error.into())),
-        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimit),
+        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimit("HTTP 429 Too Many Requests".into())),
         status if !status.is_success() => Err(Error::Network(format!(
             "远端服务返回 HTTP {}，请稍后重试或检查接口配置。",
             status.as_u16()

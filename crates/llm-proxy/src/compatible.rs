@@ -23,6 +23,8 @@ const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MULTIMODAL_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
+// The main assistant and delegated assistants validate the same batch size.
+const MAX_TOOL_CALLS_PER_STEP: usize = 32;
 const MAX_RETRIES: usize = 2;
 const MAX_RETRY_AFTER_SECS: u64 = 5;
 const IMAGE_DATA_URL_PREFIXES: [&str; 4] = [
@@ -260,6 +262,8 @@ pub(super) fn attach_metrics(
 
 #[derive(Deserialize)]
 struct Completion {
+    error: Option<Value>,
+    #[serde(default)]
     choices: Vec<Choice>,
     #[serde(default)]
     usage: Option<Value>,
@@ -293,9 +297,15 @@ fn split_reply_chunks(chunks: &[Value]) -> (String, String) {
     (text, thinking)
 }
 
-fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo>)> {
-    let reply: Completion = serde_json::from_slice(bytes)
-        .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
+fn parse_completion_with_usage(
+    bytes: &[u8],
+    secret: Option<&str>,
+) -> Result<(String, Option<UsageInfo>)> {
+    let reply: Completion =
+        serde_json::from_slice(bytes).map_err(|err| response_parse_error("对话回复", &err))?;
+    if let Some(error) = &reply.error {
+        return Err(upstream_error(error, secret));
+    }
     let usage = reply.usage.as_ref().and_then(parse_usage);
     let choice = reply
         .choices
@@ -334,9 +344,11 @@ fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo
             if !message
                 .get("tool_calls")
                 .and_then(Value::as_array)
-                .is_some_and(|calls| !calls.is_empty() && calls.len() <= 8)
+                .is_some_and(|calls| !calls.is_empty() && calls.len() <= MAX_TOOL_CALLS_PER_STEP)
             {
-                return Err(Error::Parse("工具调用数量无效。".into()));
+                return Err(Error::Parse(format!(
+                    "工具调用数量无效，每轮应为 1 至 {MAX_TOOL_CALLS_PER_STEP} 个。"
+                )));
             }
         }
         "length" => {
@@ -356,15 +368,23 @@ fn parse_completion_with_usage(bytes: &[u8]) -> Result<(String, Option<UsageInfo
                 object.insert("_finish_reason".into(), json!("length"));
             }
         }
-        _ => {
-            return Err(Error::Parse("回复未完整结束，请缩短请求后重试。".into()));
+        "content_filter" => {
+            return Err(Error::Parse(
+                "服务商内容过滤器中止了回复（finish_reason=content_filter）。".into(),
+            ));
+        }
+        other => {
+            let reason = safe_detail(other, secret).unwrap_or_else(|| "未知".into());
+            return Err(Error::Parse(format!(
+                "无法处理服务商返回的 finish_reason={reason}。"
+            )));
         }
     }
     Ok((message.to_string(), usage))
 }
 
 fn parse_completion(bytes: &[u8]) -> Result<String> {
-    Ok(parse_completion_with_usage(bytes)?.0)
+    Ok(parse_completion_with_usage(bytes, None)?.0)
 }
 
 /// 代理一个模型步骤。正文与思考增量分别以 `StreamDelta` 发送到输出通道。
@@ -450,7 +470,7 @@ pub async fn complete_cancellable(
     let client = client()?;
     let idle_timeout = config.options.timeout;
     let started = Instant::now();
-    let response = send_with_retry(
+    let (response, key) = send_with_retry(
         || client.post(config.endpoint.clone()).json(&body),
         &config.endpoint,
         config.profile.as_deref(),
@@ -458,6 +478,7 @@ pub async fn complete_cancellable(
         cancel,
     )
     .await?;
+    let secret = key.as_ref().map(|value| value.as_str());
     if response
         .headers()
         .get(CONTENT_TYPE)
@@ -471,6 +492,7 @@ pub async fn complete_cancellable(
             idle_timeout,
             cancel,
             output.take().unwrap_or(&mut ignore),
+            secret,
         )
         .await;
     }
@@ -483,7 +505,7 @@ pub async fn complete_cancellable(
     )
     .await?;
     let duration_ms = saturating_ms(started.elapsed());
-    let (message, usage) = parse_completion_with_usage(&bytes)?;
+    let (message, usage) = parse_completion_with_usage(&bytes, secret)?;
     if let Some(output) = output {
         let parsed: Value = serde_json::from_str(&message)
             .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
@@ -529,28 +551,89 @@ fn parse_retry_after(response: &Response) -> Option<Duration> {
     Some(Duration::from_secs(secs.clamp(1, MAX_RETRY_AFTER_SECS)))
 }
 
-fn extract_error_snippet(bytes: &[u8]) -> Option<String> {
-    let raw = if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-        json.get("error")
-            .and_then(|err| {
-                err.get("message")
-                    .and_then(Value::as_str)
-                    .or_else(|| err.as_str())
-            })
-            .or_else(|| json.get("message").and_then(Value::as_str))
-            .map(str::to_owned)
-    } else {
-        None
-    }
-    .or_else(|| {
-        let text = String::from_utf8_lossy(bytes).trim().to_owned();
-        (!text.is_empty()).then_some(text)
-    })?;
-    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.is_empty() {
+fn response_parse_error(label: &str, err: &serde_json::Error) -> Error {
+    // serde's Display can include untrusted text from the response.
+    let reason = match err.classify() {
+        serde_json::error::Category::Eof => "JSON 被截断",
+        serde_json::error::Category::Data => "字段缺失或类型不匹配",
+        serde_json::error::Category::Syntax => "JSON 语法错误",
+        serde_json::error::Category::Io => "读取失败",
+    };
+    Error::Parse(format!(
+        "{label}第 {} 行第 {} 列，{reason}。",
+        err.line(),
+        err.column()
+    ))
+}
+
+fn safe_detail(raw: &str, secret: Option<&str>) -> Option<String> {
+    let redacted = match secret.filter(|s| !s.is_empty()) {
+        Some(key) => raw.replace(key, "[已隐藏]"),
+        None => raw.to_owned(),
+    };
+    let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = compact.to_ascii_lowercase();
+    if compact.is_empty() || compact.starts_with('<') {
         return None;
     }
-    Some(compact.chars().take(240).collect())
+    if [
+        "bearer ",
+        "sk-",
+        "aiza",
+        "authorization:",
+        "api_key=",
+        "api-key:",
+        "token=",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
+        return Some("服务商的错误信息可能包含凭据，已隐藏。".into());
+    }
+    Some(compact.chars().take(320).collect())
+}
+
+fn error_detail(error: &Value, secret: Option<&str>) -> Option<String> {
+    let mut parts = Vec::new();
+    for field in ["status", "status_code", "code", "type"] {
+        let value = &error[field];
+        let part = if value.is_number() {
+            Some(value.to_string())
+        } else {
+            value.as_str().and_then(|s| safe_detail(s, secret))
+        };
+        if let Some(part) = part
+            && !parts.contains(&part)
+        {
+            parts.push(part);
+        }
+    }
+    if let Some(message) = error
+        .as_str()
+        .or_else(|| error["message"].as_str())
+        .or_else(|| error["detail"].as_str())
+        .and_then(|s| safe_detail(s, secret))
+    {
+        parts.push(message);
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn upstream_error(error: &Value, secret: Option<&str>) -> Error {
+    let detail = error_detail(error, secret).unwrap_or_else(|| "服务商未返回错误详情。".into());
+    Error::Network(format!("模型服务报告错误：{detail}"))
+}
+
+fn extract_error_snippet(bytes: &[u8], secret: Option<&str>) -> Option<String> {
+    if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
+        return error_detail(json.get("error").unwrap_or(&json), secret);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    // Never echo malformed/truncated JSON containing a request or credentials.
+    if text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    safe_detail(&text, secret)
 }
 
 #[derive(Deserialize)]
@@ -681,7 +764,7 @@ fn is_context_length_error(status: StatusCode, snippet: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-async fn read_error_snippet(mut response: Response) -> Option<String> {
+async fn read_error_snippet(mut response: Response, secret: Option<&str>) -> Option<String> {
     let mut buf = Vec::new();
     while let Ok(Ok(Some(chunk))) =
         tokio::time::timeout(Duration::from_secs(3), response.chunk()).await
@@ -695,7 +778,20 @@ async fn read_error_snippet(mut response: Response) -> Option<String> {
             break;
         }
     }
-    extract_error_snippet(&buf)
+    extract_error_snippet(&buf, secret)
+}
+
+fn http_error(status: StatusCode, snippet: Option<String>) -> Error {
+    let detail = match snippet {
+        Some(text) => format!("HTTP {status} · {text}"),
+        None => format!("HTTP {status}"),
+    };
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Auth(detail),
+        StatusCode::TOO_MANY_REQUESTS => Error::RateLimit(detail),
+        _ if is_context_length_error(status, &detail) => Error::ContextLength(detail),
+        _ => Error::Network(detail),
+    }
 }
 
 async fn send_with_retry(
@@ -704,7 +800,7 @@ async fn send_with_retry(
     profile: Option<&str>,
     idle_timeout: Duration,
     cancel: Option<&CancelToken>,
-) -> Result<Response> {
+) -> Result<(Response, Option<zeroize::Zeroizing<String>>)> {
     let key = read_key(credential_endpoint, profile)?;
     if key.is_none() && credential_endpoint.scheme() != "http" {
         return Err(Error::Auth("请先在设置中添加此端点的 API Key。".into()));
@@ -750,50 +846,26 @@ async fn send_with_retry(
                 return Err(Error::Network("模型请求超时。".into()));
             }
         };
-        match response.status() {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(Error::Auth("服务商拒绝了此凭据。".into()));
-            }
-            StatusCode::TOO_MANY_REQUESTS => {
-                if attempt < MAX_RETRIES {
-                    let delay = parse_retry_after(&response)
-                        .unwrap_or_else(|| Duration::from_secs((attempt as u64) + 1));
-                    wait_retry_delay(delay, cancel).await?;
-                    continue;
-                }
-                return Err(Error::RateLimit);
-            }
-            StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT => {
-                if attempt < MAX_RETRIES {
-                    let delay = parse_retry_after(&response)
-                        .unwrap_or_else(|| Duration::from_secs((attempt as u64) + 1));
-                    wait_retry_delay(delay, cancel).await?;
-                    continue;
-                }
-                let code = response.status().as_u16();
-                let snippet = read_error_snippet(response).await;
-                return Err(Error::Network(match snippet {
-                    Some(detail) => format!("服务商返回 HTTP {code}：{detail}"),
-                    None => format!("服务商返回 HTTP {code}，请稍后重试。"),
-                }));
-            }
-            status if !status.is_success() => {
-                let code = status.as_u16();
-                let snippet = read_error_snippet(response).await;
-                if let Some(detail) = snippet.as_deref()
-                    && is_context_length_error(status, detail)
-                {
-                    return Err(Error::ContextLength(detail.to_owned()));
-                }
-                return Err(Error::Network(match snippet {
-                    Some(detail) => format!("服务商返回 HTTP {code}：{detail}"),
-                    None => format!("服务商返回 HTTP {code}，请检查接口地址、参数和访问权限。"),
-                }));
-            }
-            _ => return Ok(response),
+        let status = response.status();
+        if status.is_success() {
+            return Ok((response, key));
         }
+        if attempt < MAX_RETRIES
+            && matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::BAD_GATEWAY
+                    | StatusCode::SERVICE_UNAVAILABLE
+                    | StatusCode::GATEWAY_TIMEOUT
+            )
+        {
+            let delay = parse_retry_after(&response)
+                .unwrap_or_else(|| Duration::from_secs((attempt as u64) + 1));
+            wait_retry_delay(delay, cancel).await?;
+            continue;
+        }
+        let snippet = read_error_snippet(response, key.as_ref().map(|value| value.as_str())).await;
+        return Err(http_error(status, snippet));
     }
     Err(Error::Network("模型请求失败，请稍后重试。".into()))
 }
@@ -915,7 +987,7 @@ pub async fn list_models(
     url.set_path(&format!("{path}/models"));
     let client = client()?;
     let timeout = Duration::from_secs(30);
-    let response = send_with_retry(
+    let (response, _) = send_with_retry(
         || client.get(url.clone()),
         &endpoint,
         profile,
@@ -954,6 +1026,33 @@ mod tests {
     };
 
     const INPUT: &str = r#"{"messages":[{"role":"user","content":"hello"}],"tools":[]}"#;
+
+    #[test]
+    fn reports_http_status_and_provider_code_without_credentials() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            let bytes =
+                br#"{"error":{"code":"gateway_denied","message":"denied credential-private"}}"#;
+            let snippet = extract_error_snippet(bytes, Some("credential-private"));
+            let message = http_error(status, snippet).to_string();
+            assert!(message.contains(&format!("HTTP {}", status.as_u16())));
+            assert!(message.contains("gateway_denied"));
+            assert!(!message.contains("credential-private"));
+        }
+        assert!(
+            !extract_error_snippet(b"Bearer fake-test-token", None)
+                .unwrap()
+                .contains("fake-test-token")
+        );
+        let err =
+            parse_completion(br#"{"error":{"code":502,"message":"Bad Gateway"}}"#).unwrap_err();
+        assert!(err.to_string().contains("502"));
+        assert!(err.to_string().contains("Bad Gateway"));
+    }
 
     fn serve_reply(
         content_type: &'static str,
@@ -1152,6 +1251,33 @@ mod tests {
             "你好"
         );
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn handles_final_sse_line_without_separator_and_surfaces_midstream_error() {
+        for (last, ok) in [
+            (r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#, true),
+            (
+                r#"{"error":{"message":"Gateway failed","code":502}}"#,
+                false,
+            ),
+        ] {
+            let response = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"ok\"}}}}]}}\n\ndata: {last}"
+            );
+            let (config, server) = serve_reply("text/event-stream", response, true);
+            let result = complete(&config, INPUT, "high", Some(&mut |_| {})).await;
+            server.join().unwrap();
+            if ok {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&result.unwrap()).unwrap()["content"],
+                    "ok"
+                );
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("502") && error.contains("Gateway failed"));
+            }
+        }
     }
 
     #[tokio::test]
