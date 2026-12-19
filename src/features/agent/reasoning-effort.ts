@@ -48,6 +48,38 @@ export function reasoningProvider(provider: Provider | undefined, endpoint: stri
   }
 }
 
+// A local OpenAI-compatible relay can route each model to a different vendor.
+// Use these only to populate the chooser. The relay still owns the wire protocol.
+const families: readonly [RegExp, string][] = [
+  [/^gemini(?:[-.:]|$)/, "google"],
+  [/^(?:gpt(?:[-.]|$)|o[134](?:[-.]|$)|chatgpt-)/, "openai"],
+  [/^deepseek(?:[-.]|$)/, "deepseek"],
+  [/^grok(?:[-.]|$)/, "xai"],
+  [/^qwen(?:[0-9.-]|$)/, "qwen"],
+  [/^(?:kimi|moonshot)(?:[-.]|$)/, "kimi"],
+  [/^glm(?:[-.]|$)/, "glm"],
+  [/^minimax(?:[-.]|$)/, "minimax"],
+  [/^(?:mistral|magistral|codestral)(?:[-.]|$)/, "mistral"],
+  [/^doubao(?:[-.]|$)/, "ark"],
+  [/^step(?:[-.]|$)/, "stepfun"],
+];
+
+export function gatewayEffortProfile(model: string, name: string) {
+  const segments = model.trim().toLowerCase().split("/");
+  const alias = segments.at(-1) ?? "";
+  const family = families.find(([pattern]) => pattern.test(alias))?.[1];
+  const normalize = (value: string) => value.toLowerCase().replace(/[\s_-]/g, "");
+  const labels = [segments.length > 1 ? segments[0] ?? "" : "", name].map(normalize);
+  const google = ["aistudio", "aistudio2api", "googleai", "geminiweb", "gemini"];
+  const byName = labels.some((label) => google.includes(label))
+    ? "google"
+    : reasoningProviders.find((item) =>
+        labels.includes(item.id) || labels.includes(normalize(item.name)),
+      )?.id;
+  const id = family ?? byName;
+  return reasoningProviders.find((item) => item.id === id && item.levels.length > 0);
+}
+
 export function baseEfforts(profile: ReasoningProvider | undefined): readonly AgentEffort[] {
   return ["default", ...selectableEfforts.filter((level) => profile?.levels.includes(level))];
 }

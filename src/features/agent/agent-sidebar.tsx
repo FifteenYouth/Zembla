@@ -39,7 +39,13 @@ import {
   type OrganizeMove,
   type WorkFolder,
 } from "../../ipc/client";
-import { baseEfforts, editableProviderEfforts, reasoningProvider, resolveEffort } from "./reasoning-effort";
+import {
+  baseEfforts,
+  editableProviderEfforts,
+  gatewayEffortProfile,
+  reasoningProvider,
+  resolveEffort,
+} from "./reasoning-effort";
 import { skillsChangedEvent } from "../skills/store";
 import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
@@ -165,7 +171,7 @@ export function AgentSidebar({
   panel,
   activePath,
   readOnly,
-  permission,
+  permission: defaultPermission,
   onPermissionChange,
   onPanelChange,
   onApply,
@@ -207,6 +213,12 @@ export function AgentSidebar({
     pendingTitle,
     modelChoice,
     effortChoice,
+    pendingEffort,
+    pendingModel,
+    livePermission,
+    queue,
+    processing,
+    queuePaused,
     proposals: sessionProposals,
     organization,
     plan: sessionPlan,
@@ -227,6 +239,8 @@ export function AgentSidebar({
     busy,
     error,
   } = useStore(store);
+  const permission = running ? livePermission ?? defaultPermission : defaultPermission;
+  const canAppend = running && !compacting;
   const lookup = useMemo(
     () => indexWorkReferences(panel === "chat" ? folders : null, area),
     [folders, area, panel],
@@ -260,19 +274,21 @@ export function AgentSidebar({
       if (target !== area || readOnly) return;
       const item = selectedReference(snapshot);
       if (!item) return;
-      if (busy || loadingSession || importingAttachments) directory.getState().start();
+      if ((busy && !canAppend) || loadingSession || importingAttachments) directory.getState().start();
       addReference(directory.getState().active.store, item);
       onPanelChange("chat");
       requestAnimationFrame(() => composer.current?.focus());
     }
     window.addEventListener(mentionSelectionEvent, onMention);
     return () => window.removeEventListener(mentionSelectionEvent, onMention);
-  }, [area, busy, directory, importingAttachments, loadingSession, onPanelChange, readOnly]);
+  }, [area, busy, canAppend, directory, importingAttachments, loadingSession, onPanelChange, readOnly]);
   const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
   const approvalHint = approvalRequest && reviewHint(approvalRequest.tool, change, guideName);
-  const preferences = session?.preferences;
+  const preferences = pendingModel
+    ? { ...pendingModel, provider_id: pendingModel.provider.id, endpoint: pendingModel.provider.endpoint, native_effort: true }
+    : session?.preferences;
   const messages = [...(session?.messages ?? []), ...progress];
   const visible = panel !== "closed";
   const currentView = useRef<{
@@ -398,20 +414,23 @@ export function AgentSidebar({
       selected?.settings.model ||
       "");
   const provider = selected?.settings.provider;
-  const effortProfile = reasoningProvider(provider, endpoint);
+  const directProfile = reasoningProvider(provider, endpoint);
+  const effortProfile = directProfile ?? (provider === "compatible"
+    ? gatewayEffortProfile(model, selected?.settings.name ?? "")
+    : undefined);
   const presetEfforts = baseEfforts(effortProfile);
   const overrideEfforts = selected?.settings.effort_overrides?.find(
     (entry) => entry.endpoint === endpoint && entry.model === model,
   )?.levels ?? null;
-  const editableEfforts = editableProviderEfforts(effortProfile);
+  const editableEfforts = editableProviderEfforts(directProfile);
   const effortChoices = overrideEfforts === null
     ? presetEfforts
     : ["default" as const, ...overrideEfforts.filter((level) => editableEfforts.includes(level))];
   const effort = resolveEffort(
-    preferences?.effort ?? effortChoice, effortChoices, provider,
-    preferences ? preferences.native_effort === true : true,
+    pendingModel?.effort ?? pendingEffort ?? preferences?.effort ?? effortChoice, effortChoices, provider,
+    pendingEffort !== undefined || !preferences || preferences.native_effort === true,
   );
-  const choices = (preferences ? (selected ? [selected] : []) : providers).map(({ settings }) => ({
+  const choices = providers.map(({ settings }) => ({
     id: settings.id,
     name: settings.name,
     models: [
@@ -427,10 +446,8 @@ export function AgentSidebar({
     initialized &&
     ready &&
     !readOnly &&
-    !busy &&
+    (canAppend || (!busy && !hasProposals && !userQuestion)) &&
     !loadingSession &&
-    !hasProposals &&
-    !userQuestion &&
     !importingAttachments &&
     !!model &&
     (!!message.trim() || attachments.length > 0);
@@ -503,7 +520,7 @@ export function AgentSidebar({
     void store.getState().compact({ provider_id: providerId, endpoint, model, effort });
   }
 
-  const attachmentDisabled = busy || readOnly || loadingSession || importingAttachments;
+  const attachmentDisabled = (busy && !canAppend) || readOnly || loadingSession || importingAttachments;
   async function importAttachments(files?: File[], workPath?: string) {
     if (attachmentDisabled || store.getState().importingAttachments) return;
     store.setState({ importingAttachments: true, attachmentError: "" });
@@ -590,15 +607,13 @@ export function AgentSidebar({
     onPanelChange("chat");
   }
 
-  function submitPrompt(promptText: string, sentAttachments: MessageAttachment[]) {
+  function submitPrompt(promptText: string, sentAttachments: MessageAttachment[], mode: "steer" | "queue" | "resume" = "steer") {
     if (
       !initialized ||
       !ready ||
       readOnly ||
-      busy ||
+      (!canAppend && (busy || hasProposals || userQuestion)) ||
       loadingSession ||
-      hasProposals ||
-      userQuestion ||
       importingAttachments ||
       !model
     ) {
@@ -624,14 +639,8 @@ export function AgentSidebar({
             }
           : undefined,
         sentAttachments,
-      )
-      .then((ok) => {
-        if (!ok || !sentAttachments.length) return;
-        store.setState((state) => ({
-          attachments: state.attachments.filter((item) => !sentAttachments.includes(item)),
-          attachmentError: "",
-        }));
-      });
+        mode === "resume" || canAppend ? mode : undefined,
+      );
   }
 
   return (
@@ -802,7 +811,8 @@ export function AgentSidebar({
                 busy={busy}
                 references={references}
               />
-              {sessionPlan && <PlanCard plan={sessionPlan} />}
+              {sessionPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress") &&
+                <PlanCard plan={sessionPlan} />}
               {organization && area === "preference" && folders && (
                 <OrganizePanel
                   key={viewKey + ":" + messages.length}
@@ -974,7 +984,7 @@ export function AgentSidebar({
                   <span className="text-ink">{t.continueBannerTitle}</span>
                   <button
                     type="button"
-                    onClick={() => submitPrompt(t.continuePrompt, [])}
+                    onClick={() => submitPrompt(t.continuePrompt, [], "resume")}
                     className="shrink-0 rounded-sm bg-accent px-2.5 py-1 font-medium text-white hover:opacity-90"
                   >
                     {t.continueButton}
@@ -994,9 +1004,49 @@ export function AgentSidebar({
                 return;
               }
               const sentAttachments = parsedCommand?.kind === "builtin" ? [] : attachments;
-              submitPrompt(message, sentAttachments);
+              if (canAppend && parsedCommand?.kind === "builtin") {
+                store.setState({ error: t.waitForCommand });
+                return;
+              }
+              const trigger = event.nativeEvent.submitter;
+              submitPrompt(message, sentAttachments, pendingModel || trigger?.getAttribute("value") === "queue" ? "queue" : "steer");
             }}
           >
+            {queue.length > 0 && (
+              <section aria-label={t.queued(queue.length)} className="space-y-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px]">
+                <div className="flex items-center justify-between px-1 font-medium text-ink-soft">
+                  <span>{queuePaused ? t.queuePaused : t.queued(queue.length)}</span>
+                  {!busy && !hasProposals && !readOnly && (
+                    <button type="button" className="text-accent hover:underline" onClick={() => store.getState().resumeQueue()}>{t.resumeQueue}</button>
+                  )}
+                </div>
+                <ol className="max-h-28 overflow-auto">
+                  {queue.map((item, index) => (
+                    <li key={index} className="flex items-center gap-2 px-1 py-0.5">
+                      <span className="shrink-0 text-ink-soft">{item.mode === "steer" ? t.steer : index + 1}</span>
+                      <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
+                      {item.attachments.length > 0 && <Paperclip size={13} />}
+                      <button type="button" aria-label={t.removeQueued} title={t.removeQueued}
+                        className="rounded p-1 text-ink-soft hover:bg-bg-muted hover:text-danger" disabled={processing.includes(item)}
+                        onClick={() => store.getState().removeQueued(item)}><X size={13} /></button>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+            {canAppend && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5 text-[12px]" title={t.runningHint}>
+                {pendingModel ? <span className="mr-auto text-ink-soft">{t.modelNextTurn}</span> :
+                <button type="submit" value="steer" disabled={!sendEnabled} title={t.steerHint}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-white hover:opacity-90 disabled:opacity-45">
+                  <ArrowUp size={14} />{t.steer}
+                </button>}
+                <button type="submit" value="queue" disabled={!sendEnabled} title={t.queueHint}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-bg px-2.5 text-ink hover:bg-bg-muted disabled:opacity-50">
+                  <ListChecks size={14} />{t.queue}
+                </button>
+              </div>
+            )}
             {(readOnly || !ready) && (
               <p className="selectable max-h-20 overflow-y-auto px-1 text-[12px] wrap-anywhere text-ink-soft">
                 {readOnly
@@ -1113,7 +1163,7 @@ export function AgentSidebar({
                             type="button"
                             aria-label={`${t.removeAttachment} ${item.name}`}
                             title={t.removeAttachment}
-                            disabled={busy || importingAttachments}
+                            disabled={attachmentDisabled}
                             className={item.kind === "image"
                               ? "absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-black/65 text-white shadow-sm hover:bg-black/85 disabled:opacity-50"
                               : "grid size-4 shrink-0 place-items-center rounded-sm text-ink-soft hover:bg-bg hover:text-ink disabled:opacity-50"}
@@ -1146,9 +1196,14 @@ export function AgentSidebar({
                   void importAttachments(files);
                 }}
                 aria-label={t.input}
-                aria-keyshortcuts="Control+Enter"
+                aria-keyshortcuts="Enter Control+Enter"
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") {
+                    if (event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    if (event.repeat) return;
+                  }
                   if (slashMenuOpen) {
                     if (event.key === "ArrowDown") {
                       event.preventDefault();
@@ -1183,9 +1238,7 @@ export function AgentSidebar({
                       }
                     }
                   }
-                  if (event.repeat) return;
-                  if (event.key === "Enter" && event.ctrlKey && sendEnabled) {
-                    event.preventDefault();
+                  if (event.key === "Enter" && sendEnabled) {
                     event.currentTarget.form?.requestSubmit();
                   }
                 }}
@@ -1238,7 +1291,7 @@ export function AgentSidebar({
                       {
                         section: t.slash.commands, label: t.slash.compactLabel, command: "compact",
                         description: t.slash.compactHint, Icon: Minimize,
-                        disabled: !canCompact || !ready || hasProposals || !!userQuestion,
+                        disabled: busy || !canCompact || !ready || hasProposals || !!userQuestion,
                         run: compactSession,
                       },
                       ...(area === "preference" ? [{
@@ -1251,37 +1304,43 @@ export function AgentSidebar({
                 )}
                 <ComposerOptions
                   groups={choices}
-                  providerLocked={!!preferences}
+                  showProviderHint={!!preferences || canAppend}
                   providerId={providerId}
                   model={model}
                   effort={effort}
                   effortChoices={effortChoices}
                   profileName={effortProfile?.name ?? zhCN.agent.effortUnknownProvider}
-                  profileNote={effortProfile?.note || undefined}
+                  profileNote={directProfile?.note || undefined}
+                  inferred={!!effortProfile && !directProfile}
                   editableEfforts={editableEfforts}
                   hasEffortOverride={overrideEfforts !== null}
                   onEffortOverride={async (levels) => {
                     await saveEffortOverride(providerId, endpoint, model, levels);
                     window.dispatchEvent(new Event(agentSettingsChanged));
                   }}
-                  disabled={busy || readOnly || loadingSession}
+                  disabled={(busy && !canAppend) || readOnly || loadingSession}
                   onModel={(id, name) => {
                     if (id === providerId && name === model) return;
-                    if (session) void store.getState().options(name, "default");
-                    else {
+                    if (session || canAppend) {
+                      const target = providers.find((item) => item.settings.id === id);
+                      if (target) void store.getState().options(name, "default", { id, endpoint: target.endpoint });
+                    } else {
                       store.getState().setModelChoice(id, name);
                       store.getState().setEffortChoice("default");
                     }
                   }}
                   onEffort={(value) => {
-                    if (session) void store.getState().options(model, value);
+                    if (session || canAppend) void store.getState().options(model, value);
                     else store.getState().setEffortChoice(value);
                   }}
                 />
                 <PermissionSelect
                   value={permission}
-                  disabled={busy || readOnly || hasProposals}
-                  onSelect={onPermissionChange}
+                  disabled={readOnly || (busy && !canAppend)}
+                  onSelect={(next) => {
+                    store.getState().setPermission(next);
+                    onPermissionChange(next);
+                  }}
                 />
                 <ContextWindowPopover
                   model={model}

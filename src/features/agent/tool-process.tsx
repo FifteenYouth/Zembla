@@ -523,7 +523,7 @@ export function ToolActivity({
   const headline = summarizeToolActivity(entries, activeTool, guideName);
   const failedCount = entries.filter((entry) => entry.tool_event?.status === "error").length;
   return (
-    <details open={expanded} className="group/activity">
+    <details open={expanded || failedCount > 0} className="group/activity">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-ink-soft transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
         {activeTool ? (
           <LoaderCircle

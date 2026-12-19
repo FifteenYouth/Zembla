@@ -1148,17 +1148,28 @@ pub async fn agent_create_session(
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_update_session(
+    app: AppHandle,
     services: State<'_, WorkServices>,
     work_id: String,
     area: String,
     id: String,
     input: String,
 ) -> Result<String, AppError> {
+    let store = settings(&app, &services)?;
     let manager = services.manager.clone();
     let area = conversation_area(area)?;
     blocking(move || {
         let update = serde_json::from_str(&input)
             .map_err(|_| AppError::new(ErrorCode::Parse, "会话更新格式无效。"))?;
+        if let conversations::Update::Options {
+            model,
+            provider: Some(route),
+            ..
+        } = &update
+        {
+            let config = configured(&store, Some(&route.id))?.config(model)?;
+            check_endpoint(&config, &route.endpoint)?;
+        }
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, _) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;

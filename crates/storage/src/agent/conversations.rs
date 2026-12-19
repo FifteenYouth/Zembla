@@ -263,13 +263,35 @@ pub struct MessagePage {
 }
 
 #[derive(Deserialize)]
+pub struct ProviderRoute {
+    pub id: String,
+    pub endpoint: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Update {
-    Append { messages: Vec<Message> },
-    Options { model: String, effort: Effort },
-    Recovery { records: Vec<RecoveryRecord> },
-    SaveDecision { id: Option<String>, content: String },
-    RemoveDecision { id: String },
+    Append {
+        messages: Vec<Message>,
+    },
+    ContinueTurn {
+        messages: Vec<Message>,
+    },
+    Options {
+        model: String,
+        effort: Effort,
+        provider: Option<ProviderRoute>,
+    },
+    Recovery {
+        records: Vec<RecoveryRecord>,
+    },
+    SaveDecision {
+        id: Option<String>,
+        content: String,
+    },
+    RemoveDecision {
+        id: String,
+    },
 }
 
 fn validate_model(model: &str) -> Result<()> {
@@ -597,6 +619,26 @@ fn read_window(
         ),
         None => (Vec::new(), None),
     };
+    // Older builds retained latest_plan across unrelated user requests. Check
+    // the newest boundary even when the active turn spans several pages.
+    let latest_plan = if latest_plan.is_some()
+        && conn
+            .query_row(
+                "SELECT role = 'user' FROM conversation_messages
+         WHERE conversation_id = ?1 AND (
+            (role = 'user' AND COALESCE(json_extract(payload, '$.continue_turn'), 0) = 0)
+            OR (role = 'notice' AND json_type(payload, '$.plan') = 'object')
+         ) ORDER BY seq DESC LIMIT 1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false)
+    {
+        None
+    } else {
+        latest_plan
+    };
     let decisions = read_decisions(conn)?;
     let clamped = clamp_page_limit(limit);
     let total_i64: i64 = conn.query_row(
@@ -730,8 +772,9 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
         let tx = conn.transaction()?;
         let (Summary { mut title, updated_at, .. }, preferences_raw, legacy_raw) =
             query_conversation_row(&tx, area, id)?;
+        let continuing = matches!(update, Update::ContinueTurn { .. });
         match update {
-            Update::Append { messages } => {
+            Update::Append { messages } | Update::ContinueTurn { messages } => {
                 if messages.is_empty() || messages.len() > MAX_APPEND_BATCH {
                     return Err(Error::InvalidPath("会话消息数量无效。".into()));
                 }
@@ -784,7 +827,9 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                             || message.attachments.iter().any(|attachment| {
                                 attachment.path.is_empty()
                                     || attachment.path.len() > 1024
-                                    || WorkPath::new(&attachment.path).is_err()
+                                    || (WorkPath::new(&attachment.path).is_err()
+                                        && !(matches!(attachment.kind.as_str(), "image" | "document")
+                                            && crate::attachment::private_name(&attachment.path).is_some()))
                                     || attachment.hash.len() > 128
                                     || !matches!(attachment.kind.as_str(), "image" | "document" | "reference" | "selection")
                                     || attachment
@@ -819,7 +864,14 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                     )?;
                     for (offset, message) in messages.iter().enumerate() {
                         let seq = base_seq + i64::try_from(offset).unwrap_or(i64::MAX);
-                        let payload = serde_json::to_string(message)?;
+                        // This flag belongs only to stored history, not to model input.
+                        let payload = if continuing && matches!(message.role, Role::User) {
+                            let mut value = serde_json::to_value(message)?;
+                            value["continue_turn"] = serde_json::Value::Bool(true);
+                            serde_json::to_string(&value)?
+                        } else {
+                            serde_json::to_string(message)?
+                        };
                         stmt.execute(params![
                             id,
                             seq,
@@ -830,11 +882,18 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                         ])?;
                     }
                 }
-                if let Some(plan) = messages.iter().rev().find_map(|message| message.plan.as_ref()) {
+                // A fresh user turn supersedes the active plan, never the proposal
+                // recovery payload. Steering and explicit resumes stay in the same turn.
+                let boundary = messages.iter().rev().find(|message|
+                    message.plan.is_some() || (!continuing && matches!(message.role, Role::User))
+                );
+                if let Some(plan) = boundary.and_then(|message| message.plan.as_ref()) {
                     tx.execute(
                         "INSERT INTO conversation_recovery (conversation_id, payload, latest_plan) VALUES (?1, '[]', ?2) ON CONFLICT(conversation_id) DO UPDATE SET latest_plan = excluded.latest_plan",
                         params![id, serde_json::to_string(plan)?],
                     )?;
+                } else if boundary.is_some() {
+                    tx.execute("UPDATE conversation_recovery SET latest_plan = NULL WHERE conversation_id = ?1", [id])?;
                 }
                 tx.execute(
                     "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
@@ -881,9 +940,13 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
             Update::RemoveDecision { id: decision_id } => {
                 tx.execute("DELETE FROM work_decisions WHERE id = ?1", [decision_id])?;
             }
-            Update::Options { model, effort } => {
+            Update::Options { model, effort, provider } => {
                 validate_model(&model)?;
                 let mut preferences: Preferences = serde_json::from_str(&preferences_raw)?;
+                if let Some(provider) = provider {
+                    preferences.provider_id = Some(provider.id);
+                    preferences.endpoint = provider.endpoint;
+                }
                 preferences.model = model;
                 preferences.effort = effort;
                 preferences.native_effort = true;
@@ -931,6 +994,7 @@ mod tests {
             Area::Manuscript,
             &session.summary.id,
             Update::Options {
+                provider: None,
                 model: "demo".into(),
                 effort: Effort::Max,
             },
@@ -1000,6 +1064,16 @@ mod tests {
         assert_eq!(loaded.recovery.len(), 1);
         assert_eq!(loaded.recovery[0].request["content"], "新");
         assert!(matches!(loaded.recovery[0].state, RecoveryState::Pending));
+        let resume: Update = serde_json::from_str(
+            r#"{"action":"continue_turn","messages":[{"role":"user","content":"继续执行"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            update(&db, Area::Manuscript, &id, resume)
+                .unwrap()
+                .latest_plan
+                .is_some()
+        );
         let mut in_flight = record;
         in_flight.state = RecoveryState::InFlight;
         update(
@@ -1015,6 +1089,17 @@ mod tests {
             load(&db, Area::Manuscript, &id).unwrap().recovery[0].state,
             RecoveryState::InFlight
         ));
+        let fresh: Update = serde_json::from_str(
+            r#"{"action":"append","messages":[{"role":"user","content":"另一个问题"}]}"#,
+        )
+        .unwrap();
+        let next = update(&db, Area::Manuscript, &id, fresh).unwrap();
+        assert!(next.latest_plan.is_none());
+        assert_eq!(next.recovery.len(), 1);
+        assert_eq!(
+            next.messages[0].plan.as_ref().unwrap().title.as_deref(),
+            Some("待完成")
+        );
         update(
             &db,
             Area::Manuscript,
@@ -1024,9 +1109,22 @@ mod tests {
         .unwrap();
         let cleared = load(&db, Area::Manuscript, &id).unwrap();
         assert!(cleared.recovery.is_empty());
-        assert_eq!(
-            cleared.latest_plan.unwrap().title.as_deref(),
-            Some("待完成")
+        assert!(cleared.latest_plan.is_none());
+
+        // Simulate a pre-fix database still carrying the first turn's plan.
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO conversation_recovery (conversation_id, payload, latest_plan)
+                 VALUES (?1, '[]', ?2) ON CONFLICT(conversation_id) DO UPDATE SET latest_plan = excluded.latest_plan",
+                params![id, serde_json::to_string(&loaded.latest_plan)?],
+            )?;
+            Ok(())
+        }).unwrap();
+        assert!(
+            load(&db, Area::Manuscript, &id)
+                .unwrap()
+                .latest_plan
+                .is_none()
         );
     }
 
@@ -1258,6 +1356,10 @@ mod tests {
             Area::Manuscript,
             &first,
             Update::Options {
+                provider: Some(ProviderRoute {
+                    id: "gateway".into(),
+                    endpoint: "https://gateway.example/v1/chat/completions".into(),
+                }),
                 model: "another-model".into(),
                 effort: Effort::High,
             },
@@ -1272,6 +1374,11 @@ mod tests {
         assert_eq!(list(&reopened, Area::Outline).unwrap().len(), 1);
         let saved = load(&reopened, Area::Manuscript, &first).unwrap();
         assert_eq!(saved.summary.title.as_deref(), Some("续写 第一章"));
+        assert_eq!(saved.preferences.provider_id.as_deref(), Some("gateway"));
+        assert_eq!(
+            saved.preferences.endpoint,
+            "https://gateway.example/v1/chat/completions"
+        );
         assert_eq!(saved.preferences.model, "another-model");
         assert_eq!(saved.preferences.effort.as_str(), "high");
         assert_eq!(saved.messages[0].content, "续写 第一章");
@@ -1288,6 +1395,7 @@ mod tests {
                 Area::Outline,
                 &first,
                 Update::Options {
+                    provider: None,
                     model: "unrelated".into(),
                     effort: Effort::Default
                 }
@@ -1743,7 +1851,7 @@ mod tests {
             compaction: None,
             plan: None,
             attachments: vec![MessageAttachment {
-                path: "资料/附件/长文.pdf".into(),
+                path: ".zembla/attachments/长文.pdf".into(),
                 name: "长文.pdf".into(),
                 kind: "document".into(),
                 extension: "pdf".into(),

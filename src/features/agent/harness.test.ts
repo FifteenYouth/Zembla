@@ -271,6 +271,34 @@ function scenario(permission: "strict" | "auto" | "full") {
   };
 }
 
+it("工具调用 ID 重复时指出问题并拒绝整批调用", async () => {
+  const duplicate = { id: "same", type: "function", function: { name: "list_files", arguments: "{}" } };
+  commands.agentComplete.mockResolvedValueOnce(JSON.stringify({
+    role: "assistant", tool_calls: [duplicate, duplicate],
+  }));
+  await expect(runHarness(scenario("full"))).rejects.toThrow("重复的工具调用 ID");
+  expect(commands.agentListFiles).not.toHaveBeenCalled();
+});
+
+it("研究子助手能完整处理同轮第九次工具调用，结果逐项返回", async () => {
+  const batch = Array.from({ length: 9 }, (_, i) => ({
+    id: "read_" + i, type: "function", function: { name: "list_files", arguments: "{}" },
+  }));
+  const answer = JSON.stringify({ role: "assistant", content: "核对完成" });
+  commands.agentListFiles.mockResolvedValue([path]);
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("delegate_research", JSON.stringify({ goal: "核对全部章节" })))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: null, tool_calls: batch }))
+    .mockResolvedValueOnce(answer)
+    .mockResolvedValueOnce(answer);
+  expect(await runHarness(scenario("full"))).toBe("核对完成");
+  expect(commands.agentListFiles).toHaveBeenCalledTimes(9);
+  const request = JSON.parse(String(commands.agentComplete.mock.calls[2]?.[0])) as {
+    messages: { role: string; tool_call_id?: string }[];
+  };
+  expect(request.messages.slice(-9).map((m) => m.tool_call_id)).toEqual(batch.map((c) => c.id));
+});
+
 const read = tool("read_file", JSON.stringify({ path }));
 const edit = tool("propose_edit", JSON.stringify({ path, base_hash: hash, content: "改稿" }));
 const proposal = { id: "1", kind: "edit", path, before: "原文", after: "改稿" };
@@ -2594,4 +2622,39 @@ it("自动写入过程出错时保留待核对状态，不重复执行", async (
   expect(commands.agentApplyChange).toHaveBeenCalledTimes(1);
   expect(uncertain).toHaveBeenCalledWith("intent", creation);
   expect(abandoned).not.toHaveBeenCalled();
+});
+
+it("立即追加中断流式等待，不重做已完成的工具，后续请求采用最新权限和推理强度", async () => {
+  let interrupt = new AbortController();
+  let strict = false;
+  commands.agentListFiles.mockResolvedValue([path]);
+  commands.agentComplete.mockResolvedValueOnce(tool("list_files", "{}"))
+    .mockImplementationOnce(() => new Promise<string>(() => {}))
+    .mockResolvedValueOnce(tool("list_files", "{}").replace("call_list_files", "new_call"))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "新要求已收到" }));
+  const onApproval = vi.fn().mockResolvedValue(true);
+  const result = runHarness({
+    workId: "work", area: "manuscript", activePath: null, permission: "full", preferences,
+    getPermission: () => strict ? "strict" : "full",
+    getEffort: () => strict ? "high" : "default",
+    history: [{ role: "user", content: "先查目录" }],
+    steering: {
+      signal: () => interrupt.signal,
+      take: () => {
+        interrupt = new AbortController();
+        return Promise.resolve([{ role: "user", content: "再查一次" }]);
+      },
+    },
+    isCurrent: () => true, onApproval, onApply: vi.fn(), onProposal: vi.fn(),
+    onText: vi.fn(), onNotice: vi.fn(),
+  });
+  await vi.waitFor(() => expect(commands.agentComplete).toHaveBeenCalledTimes(2));
+  strict = true;
+  interrupt.abort();
+  expect(await result).toBe("新要求已收到");
+  expect(commands.agentComplete.mock.calls[2]?.[0]).toContain("再查一次");
+  expect(commands.agentComplete.mock.calls[2]?.[0]).toContain(path);
+  expect(commands.agentComplete.mock.calls[2]?.[1]).toMatchObject({ effort: "high" });
+  expect(commands.agentListFiles).toHaveBeenCalledTimes(2);
+  expect(onApproval).toHaveBeenCalledTimes(1);
 });

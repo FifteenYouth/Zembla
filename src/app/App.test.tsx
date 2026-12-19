@@ -553,7 +553,7 @@ async function enterName(value: string) {
   });
 }
 
-async function sendAgentMessage(message: string) {
+async function sendAgentMessage(message: string, action = "发送") {
   const input = container.querySelector<HTMLTextAreaElement>("aside#writing-assistant textarea");
   if (!input) throw new Error("找不到助手输入框");
   await actAndFlush(() => {
@@ -563,7 +563,7 @@ async function sendAgentMessage(message: string) {
     );
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await click("发送");
+  await click(action);
 }
 
 function mockAgentConversation() {
@@ -575,10 +575,17 @@ function mockAgentConversation() {
   mocks.agentCreateSession.mockResolvedValue(session);
   mocks.agentLoadSession.mockImplementation(() => Promise.resolve(session));
   mocks.agentUpdateSession.mockImplementation(
-    (_workId, _area, _id, update: { action: string; messages?: client.AgentMessage[]; records?: client.AgentRecoveryRecord[] }) => {
-      session = update.action === "recovery"
-        ? { ...session, recovery: update.records ?? [] }
-        : { ...session, messages: [...session.messages, ...(update.messages ?? [])] };
+    (_workId, _area, _id, update: Parameters<typeof client.agentUpdateSession>[3]) => {
+      if (update.action === "options") {
+        session = { ...session, preferences: {
+          ...session.preferences, model: update.model, effort: update.effort, native_effort: true,
+          ...(update.provider ? { provider_id: update.provider.id, endpoint: update.provider.endpoint } : {}),
+        } };
+      } else if (update.action === "recovery") {
+        session = { ...session, recovery: update.records };
+      } else if ("messages" in update) {
+        session = { ...session, messages: [...session.messages, ...update.messages] };
+      }
       return Promise.resolve(session);
     },
   );
@@ -807,22 +814,24 @@ describe("一级目录导航", () => {
       );
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const enter = (ctrlKey: boolean, isComposing: boolean) =>
+    const enter = (shiftKey: boolean, isComposing: boolean, repeat = false) =>
       input.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "Enter",
           bubbles: true,
           cancelable: true,
-          ctrlKey,
+          shiftKey,
+          repeat,
           isComposing,
         }),
       );
     await actAndFlush(() => {
-      enter(true, true);
-      enter(false, false);
+      expect(enter(false, true)).toBe(true);
+      expect(enter(true, false)).toBe(true);
+      expect(enter(false, false, true)).toBe(false);
     });
     expect(mocks.agentCreateSession).not.toHaveBeenCalled();
-    await actAndFlush(() => enter(true, false));
+    await actAndFlush(() => enter(false, false));
     expect(mocks.agentCreateSession).toHaveBeenCalledOnce();
     expect(mocks.agentComplete).not.toHaveBeenCalled();
     expect(input.value).toBe("检查开头");
@@ -1264,6 +1273,27 @@ describe("一级目录导航", () => {
     expect(session.preferences.effort).toBe(effort);
   });
 
+  it("生成期间可以排队、切换权限和立即追加，已排队内容在追加完成后继续", async () => {
+    mockAgentConversation();
+    mocks.agentComplete.mockImplementationOnce(() => new Promise<string>(() => {}))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "补充完成" }))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "排队完成" }));
+    await click("Quill");
+    await click("新对话");
+    await sendAgentMessage("写序章");
+    await sendAgentMessage("再写后记", "加入队列");
+    expect(mocks.agentComplete).toHaveBeenCalledTimes(1);
+    await click("权限模式 · 严格模式");
+    await click("自动模式");
+    expect(container.querySelector('[aria-label="权限模式 · 自动模式"]')).toBeTruthy();
+    await sendAgentMessage("用第一人称", "立即追加");
+    expect(mocks.agentComplete).toHaveBeenCalledTimes(3);
+    expect(mocks.agentComplete.mock.calls[1]?.[0]).toContain("用第一人称");
+    expect(mocks.agentComplete.mock.calls[1]?.[0]).not.toContain("再写后记");
+    expect(mocks.agentComplete.mock.calls[2]?.[0]).toContain("再写后记");
+    expect(mocks.agentComplete.mock.calls[2]?.[0]).toContain("补充完成");
+  });
+
   it("会话历史可重命名、置顶、归档恢复和确认删除", async () => {
     const summaries = [
       { id: "first", title: "另一条会话", updated_at: "2026-12-17", pinned: false, archived: false },
@@ -1326,6 +1356,29 @@ describe("一级目录导航", () => {
     expect(popup()).not.toBeNull();
     await actAndFlush(() => container.querySelector("aside#writing-assistant textarea")?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
     expect(popup()).toBeNull();
+  });
+
+  it("已有会话切换服务商后保留历史并使用新地址发送", async () => {
+    const gateway = {
+      ...deepSeek,
+      settings: { ...deepSeek.settings, id: "gateway", name: "写作网关", provider: "compatible",
+        base_url: "https://gateway.example/v1", model: "gateway-model" },
+      endpoint: "https://gateway.example/v1/chat/completions",
+    } satisfies client.AgentSettingsStatus;
+    mocks.getAgentSettings.mockResolvedValue([deepSeek, gateway]);
+    mockAgentConversation();
+    mocks.agentComplete.mockResolvedValue(JSON.stringify({ role: "assistant", content: "完成" }));
+    await click("Quill");
+    await click("新对话");
+    await sendAgentMessage("旧问题");
+    await click("选择模型");
+    await click("gateway-model");
+    await sendAgentMessage("新问题");
+    expect(mocks.agentCreateSession).toHaveBeenCalledTimes(1);
+    expect(mocks.agentComplete.mock.calls[1]?.[1]).toMatchObject({
+      provider_id: "gateway", endpoint: gateway.endpoint, model: "gateway-model", effort: "default",
+    });
+    expect(JSON.stringify(mocks.agentComplete.mock.calls[1]?.[0])).toContain("旧问题");
   });
 
   it("新对话从不同服务商选择模型并应用 Effort 滑杆", async () => {
@@ -1392,6 +1445,28 @@ describe("一级目录导航", () => {
     });
   });
 
+  it("本地兼容网关随模型自动切换档位，不需要预先保存", async () => {
+    mocks.getAgentSettings.mockResolvedValue([{
+      ...deepSeek,
+      settings: { ...deepSeek.settings, provider: "compatible", name: "relay",
+        model: "gemini-helium", extra_models: ["workbuddy/minimax-m4"] },
+      endpoint: "http://127.0.0.1:2048/v1/chat/completions",
+    }]);
+    await click("Quill");
+    await click("新对话");
+    await click("推理强度（Effort）");
+    const menu = () => container.querySelector('[role="group"][aria-label="推理强度（Effort）"]');
+    expect(menu()?.textContent).toContain("Google Gemini");
+    expect(menu()?.querySelector('[title="high"]')).not.toBeNull();
+    expect(menu()?.querySelector('[title="max"]')).toBeNull();
+    await click("选择模型");
+    await click("workbuddy/minimax-m4");
+    await click("推理强度（Effort）");
+    expect(menu()?.textContent).toContain("MiniMax");
+    expect(menu()?.querySelector('[title="max"]')).not.toBeNull();
+    expect(mocks.saveEffortOverride).not.toHaveBeenCalled();
+  });
+
   it("档位由 API 厂商确定，网关自定义只影响当前模型", async () => {
     const gateway = {
       ...deepSeek,
@@ -1401,7 +1476,7 @@ describe("一级目录导航", () => {
         name: "模型网关",
         provider: "compatible",
         model: "custom-alias",
-        extra_models: ["gpt-5.4-mini"],
+        extra_models: ["custom-other"],
       },
       endpoint: "https://example.com/v1/chat/completions",
     } satisfies client.AgentSettingsStatus;
@@ -1446,7 +1521,7 @@ describe("一级目录导航", () => {
     await click("应用");
 
     await click("选择模型");
-    await click("gpt-5.4-mini");
+    await click("custom-other");
     await click("推理强度（Effort）");
     expect(menu()?.querySelector('[title="high"]')).toBeNull();
     expect(menu()?.querySelector('[title="xhigh"]')).toBeNull();
@@ -2692,6 +2767,7 @@ describe("一级目录导航", () => {
     const assistant = container.querySelector('aside[aria-label="Quill"]');
     const activity = assistant?.querySelector("details");
     expect(activity).not.toBeNull();
+    expect(activity?.open).toBe(true);
     // 1. Shell 框显示 bash 标签、命令与输出，不含冗余审批词
     expect(activity?.textContent).toContain("bash");
     expect(activity?.textContent).toContain("ls 正文");
@@ -2784,6 +2860,10 @@ describe("一级目录导航", () => {
       await click("标记已解决");
       expect(mocks.agentResolveAnnotation).toHaveBeenCalledWith("1", "manuscript", "ann-ui-1", true);
       expect(annotationsPanel?.textContent).toContain("1 条已解决");
+
+      mocks.agentComplete.mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "新话题。" }));
+      await sendAgentMessage("聊聊另一篇故事");
+      expect(container.querySelector('details[aria-label="修订雨夜开篇"]')).toBeNull();
     } finally {
       useEditorStore.setState({ revealLine: origRevealLine });
     }
@@ -3099,6 +3179,10 @@ describe("一级目录导航", () => {
     expect(savedCall?.[1].book_meta.length).toBe("long");
     expect(container.textContent).toContain("新雨城");
 
+    const agents = container.querySelector('nav[aria-label="助手分工"]');
+    expect(agents?.querySelectorAll("button")).toHaveLength(6);
+    expect(agents?.textContent).not.toMatch(/指南|总纲|服装描写/);
+    await click("Tutorial");
     await click("服装描写");
     expect(container.querySelector("main h1")?.textContent).toBe("服装描写");
     expect(container.textContent).toContain("仅在「After · 正文指南」的 Quill 中生效");
@@ -3166,10 +3250,6 @@ describe("一级目录导航", () => {
     ).toBe(true);
     expect(container.querySelector('main input[type="checkbox"]')).toBeNull();
 
-    const agents = container.querySelector('nav[aria-label="助手分工"]');
-    expect(agents?.querySelectorAll("button")).toHaveLength(6);
-    expect(agents?.textContent).not.toMatch(/指南|总纲|服装描写/);
-    await click("Tutorial");
     await click("服装描写");
     await click("新建下级技能");
 

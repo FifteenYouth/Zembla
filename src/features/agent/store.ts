@@ -59,6 +59,8 @@ export const providerModels = {
   compatible: [],
 } as const;
 type Preferences = AgentSession["preferences"];
+type ProviderRoute = { id: string; endpoint: string };
+type ModelSelection = { provider: ProviderRoute; model: string; effort: AgentEffort };
 
 type QuestionDraft = { selected: string[]; customText: string };
 export interface PendingUserQuestion {
@@ -68,7 +70,28 @@ export interface PendingUserQuestion {
   respond: (answer: UserQuestionAnswer) => void;
 }
 
+interface FollowUp {
+  text: string;
+  activePath: string | null;
+  context: ReturnType<typeof getEditorContextSnapshot>;
+  preferences: Preferences;
+  permission: AgentPermission;
+  apply: ApplyChange;
+  onNavigate: ((path: string, line?: number) => Promise<NavigateResult>) | undefined;
+  attachments: MessageAttachment[];
+  mode: "steer" | "queue";
+}
+
 interface AgentState {
+  queue: FollowUp[];
+  queuePaused: boolean;
+  processing: FollowUp[];
+  livePermission: AgentPermission | undefined;
+  pendingEffort: AgentEffort | undefined;
+  pendingModel: ModelSelection | undefined;
+  setPermission: (permission: AgentPermission) => void;
+  resumeQueue: () => void;
+  removeQueued: (item: FollowUp) => void;
   summary: AgentSessionSummary | null;
   session: AgentSession | null;
   draft: string;
@@ -112,7 +135,7 @@ interface AgentState {
   setModelChoice: (providerId: string, model: string) => void;
   setEffortChoice: (effort: AgentEffort) => void;
   stop: () => void;
-  options: (model: string, effort: AgentEffort) => Promise<void>;
+  options: (model: string, effort: AgentEffort, provider?: ProviderRoute) => Promise<void>;
   compact: (preferences: Preferences) => Promise<boolean>;
   send: (
     text: string,
@@ -122,6 +145,8 @@ interface AgentState {
     apply: ApplyChange,
     onNavigate?: (path: string, line?: number) => Promise<NavigateResult>,
     attachments?: MessageAttachment[],
+    mode?: FollowUp["mode"] | "resume",
+    queued?: FollowUp,
   ) => Promise<boolean>;
   decide: (changeId?: string, apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   decideAll: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
@@ -205,10 +230,17 @@ function createAgentSessionStore(
 ) {
   let generation = 0;
   let activeController: AbortController | null = null;
+  let interrupt = new AbortController();
   let recoveryRecords: AgentRecoveryRecord[] = [];
   const recoveryIds = new Map<string, string>();
   const initial = {
     summary,
+    queue: [],
+    processing: [],
+    queuePaused: false,
+    livePermission: undefined,
+    pendingEffort: undefined,
+    pendingModel: undefined,
     session: null,
     draft: "",
     attachments: [],
@@ -240,18 +272,33 @@ function createAgentSessionStore(
   return createStore<AgentState>((set, get) => {
     const setSession = (session: AgentSession, moveToFront = false) => {
       const merged = mergeUpdatedSession(get().session, session);
-      const storedPlan = merged.latest_plan;
-      const persistedPlan = storedPlan ? {
-        ...(storedPlan.title ? { title: storedPlan.title } : {}),
-        steps: storedPlan.steps,
-      } : extractLatestPlan(merged.messages);
       set({
         session: merged,
         summary: merged.summary,
-        ...(persistedPlan ? { plan: persistedPlan } : {}),
       });
       if (moveToFront) onActivity();
     };
+    async function saveOptions(id: string, model: string, effort: AgentEffort,
+      provider: ProviderRoute | undefined, isCurrent: () => boolean) {
+      const updated = await agentUpdateSession(workId, area, id, {
+        action: "options", model, effort, ...(provider ? { provider } : {}),
+      });
+      if (!isCurrent()) return;
+      setSession(updated);
+      set({ queue: get().queue.map((item) => ({
+        ...item, preferences: { ...updated.preferences, effort },
+      })) });
+    }
+
+    function drain() {
+      const state = get();
+      if (state.busy || state.queuePaused || state.proposals.length || state.userQuestion || !state.queue.length) return;
+      const next = state.queue.find((item) => item.mode === "steer") ?? state.queue[0]!;
+      set({ queue: state.queue.filter((item) => item !== next) });
+      void get().send(next.text, next.activePath, next.preferences, next.permission, next.apply,
+        next.onNavigate, next.attachments, undefined, next);
+    }
+
     async function perform(task: (isCurrent: () => boolean) => Promise<void>, fallback: string) {
       if (get().busy) return;
       const current = ++generation;
@@ -272,17 +319,22 @@ function createAgentSessionStore(
       } finally {
         if (isCurrent()) {
           set({ busy: false, activeTool: null, activeToolTarget: null, reviewing: false });
+          if (get().queue.length) {
+            if (get().error) set({ queuePaused: true });
+            else drain();
+          }
         }
       }
     }
-    const append = async (id: string, messages: AgentMessage[]): Promise<AgentSession> => {
+    const append = async (id: string, messages: AgentMessage[], continuing = false): Promise<AgentSession> => {
+      const action = continuing ? "continue_turn" : "append";
       if (messages.length <= APPEND_BATCH_SIZE) {
-        return agentUpdateSession(workId, area, id, { action: "append", messages });
+        return agentUpdateSession(workId, area, id, { action, messages });
       }
       let latest: AgentSession | undefined;
       for (let offset = 0; offset < messages.length; offset += APPEND_BATCH_SIZE) {
         const batch = messages.slice(offset, offset + APPEND_BATCH_SIZE);
-        latest = await agentUpdateSession(workId, area, id, { action: "append", messages: batch });
+        latest = await agentUpdateSession(workId, area, id, { action, messages: batch });
       }
       if (!latest) throw new Error(t.historyFailed);
       return latest;
@@ -381,11 +433,12 @@ function createAgentSessionStore(
             if (isCurrent()) {
               setSession(get().session ?? session);
               const lastPlan = session.latest_plan ?? extractLatestPlan(session.messages);
+              const plan = lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")
+                ? { ...(lastPlan.title ? { title: lastPlan.title } : {}), steps: lastPlan.steps }
+                : null;
               const unanswered = session.has_unanswered_user ??
                 (session.messages.findLast((message) => message.role !== "notice")?.role === "user");
-              if (unanswered || lastPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress")) {
-                set({ canContinue: true });
-              }
+              set({ plan, canContinue: !!unanswered || !!plan });
             }
           }
         }, t.historyFailed);
@@ -469,27 +522,33 @@ function createAgentSessionStore(
       setDraft: (draft) => set({ draft }),
       setModelChoice: (providerId, model) => set({ modelChoice: { providerId, model } }),
       setEffortChoice: (effortChoice) => set({ effortChoice }),
+      setPermission: (livePermission) => {
+        set({ livePermission, queue: get().queue.map((item) => get().processing.includes(item) ? item : ({ ...item, permission: livePermission })) });
+      },
+      resumeQueue: () => { set({ queuePaused: false }); drain(); },
+      removeQueued: (item) => {
+        if (!get().processing.includes(item)) set({ queue: get().queue.filter((next) => next !== item) });
+      },
       stop: () => {
+        set({ queuePaused: true });
         activeController?.abort();
         get().approvalRequest?.decide(false);
         get().userQuestion?.respond({ answered: false, skipped: true });
       },
-      options: async (model, effort) => {
-        const session = get().session;
-        if (
-          !session ||
-          (session.preferences.native_effort &&
-            session.preferences.model === model && session.preferences.effort === effort)
-        )
+      options: async (model, effort, provider) => {
+        const { session, running, pendingModel } = get();
+        const route = provider ?? pendingModel?.provider;
+        if (running) {
+          if (route) set({ pendingModel: { model, effort, provider: route } });
+          else set({ pendingEffort: effort });
           return;
-        await perform(async (isCurrent) => {
-          const updated = await agentUpdateSession(workId, area, session.summary.id, {
-            action: "options",
-            model,
-            effort,
-          });
-          if (isCurrent()) setSession(updated);
-        }, t.historyFailed);
+        }
+        if (!session) return;
+        const current = session.preferences;
+        if (current.native_effort && current.model === model && current.effort === effort &&
+          (!provider || (provider.id === (current.provider_id ?? "legacy") && provider.endpoint === current.endpoint))) return;
+        await perform((isCurrent) =>
+          saveOptions(session.summary.id, model, effort, provider, isCurrent), t.historyFailed);
       },
       confirmOrganization: async (count, apply) => {
         const { session, organization, busy } = get();
@@ -565,7 +624,24 @@ function createAgentSessionStore(
         apply,
         onNavigate,
         requestedAttachments = [],
+        mode,
+        queued,
       ) => {
+        if (mode && mode !== "resume" && get().running && !get().compacting && text.trim()) {
+          const item: FollowUp = {
+            mode, text, activePath, preferences, permission, apply, onNavigate,
+            context: getEditorContextSnapshot(), attachments: requestedAttachments,
+          };
+          set({ queue: [...get().queue, item], draft: "",
+            attachments: get().attachments.filter((attachment) => !requestedAttachments.includes(attachment)) });
+          if (mode === "steer") {
+            interrupt.abort();
+            // An unanswered prompt is never treated as authorisation.
+            get().approvalRequest?.decide(false);
+            get().userQuestion?.respond({ answered: false, skipped: true });
+          }
+          return true;
+        }
         if (get().busy || get().userQuestion || get().proposals.length) return false;
         const command = parseSlashCommand(text, [], area);
         if (command?.kind === "builtin" && command.command === "compact") {
@@ -573,7 +649,7 @@ function createAgentSessionStore(
           if (compacted && get().draft === text) set({ draft: "" });
           return compacted;
         }
-        const { session: previous, summary, canContinue } = get();
+        const { session: previous, summary, canContinue, plan: priorPlan } = get();
         if (!text.trim() || (summary && !previous)) return false;
         if (
           previous &&
@@ -581,10 +657,12 @@ function createAgentSessionStore(
             (previous.preferences.provider_id ?? "legacy") !==
               (preferences.provider_id ?? "legacy"))
         ) {
-          set({ error: t.endpointChanged });
+          set({ error: t.endpointChanged,
+            ...(queued ? { queue: [queued, ...get().queue], queuePaused: true } : {}),
+          });
           return false;
         }
-        const context = getEditorContextSnapshot();
+        const context = queued?.context ?? getEditorContextSnapshot();
         const editorContext =
           activePath && context.active_path === activePath
             ? context
@@ -604,12 +682,19 @@ function createAgentSessionStore(
           const startDraft = get().draft;
           set({
             running: true,
+            plan: mode === "resume" ? priorPlan : null,
+            queuePaused: get().queuePaused && get().queue.length > 0,
+            livePermission: permission,
             canContinue: false,
             pendingTitle: text.trim().slice(0, 60),
-            draft: "",
+            ...(queued ? {} : {
+              draft: "",
+              attachments: get().attachments.filter((item) => !requestedAttachments.includes(item)),
+            }),
           });
+          interrupt = new AbortController();
           onActivity();
-          let id: string | undefined;
+          let id = previous?.summary.id;
           try {
             const allSettings =
               typeof getAgentSettings === "function"
@@ -635,17 +720,17 @@ function createAgentSessionStore(
             if (!isCurrent() || controller.signal.aborted) return;
             const session = previous ?? (await agentCreateSession(workId, area, preferences));
             if (!isCurrent()) return;
+            id = session.summary.id;
             setSession(session, true);
             if (controller.signal.aborted) return;
             const prior = organize ? [] : await loadModelHistory(workId, area, session, controller.signal);
             if (!isCurrent() || controller.signal.aborted) return;
-            id = session.summary.id;
             const request: AgentMessage = {
               role: "user",
               content: text.trim(),
               ...(enrichedAttachments.length ? { attachments: enrichedAttachments } : {}),
             };
-            const saved = await append(id, [request]);
+            const saved = await append(id, [request], mode === "resume");
             if (!isCurrent()) return;
             messageSaved = true;
             setSession(saved, true);
@@ -678,6 +763,7 @@ function createAgentSessionStore(
             const history = await resolveChatImages(
               workId,
               buildCompactedHistoryPayload([...prior, request]),
+              activeAdvanced?.supports_vision === false ? { maxImageTurns: 0 } : undefined,
             );
             if (!isCurrent() || controller.signal.aborted) return;
             const skillTree =
@@ -693,6 +779,32 @@ function createAgentSessionStore(
               workId,
               area,
               permission,
+              getPermission: () => get().livePermission ?? permission,
+              getEffort: () => get().pendingEffort ?? requestPreferences.effort,
+              steering: {
+                signal: () => interrupt.signal,
+                take: async () => {
+                  interrupt = new AbortController();
+                  const pending = get().queue.filter((item) => item.mode === "steer");
+                  if (!pending.length) return [];
+                  set({ processing: pending, streaming: "", streamingReasoning: "" });
+                  const updates: AgentMessage[] = [];
+                  for (const item of pending) {
+                    if (item.attachments.some((a) => a.kind === "image") && !activeAdvanced?.supports_vision) {
+                      throw new Error(t.visionRequired);
+                    }
+                    const enriched = await enrichAttachmentExcerpts(workId, item.attachments);
+                    updates.push({ role: "user", content: item.text.trim(), ...(enriched.length ? { attachments: enriched } : {}) });
+                  }
+                  const payload = await resolveChatImages(workId, buildCompactedHistoryPayload(updates));
+                  if (!isCurrent() || controller.signal.aborted) return [];
+                  const updated = await append(id!, [...get().progress, ...updates], true);
+                  if (!isCurrent()) return [];
+                  setSession(updated, true);
+                  set({ progress: [], processing: [], queue: get().queue.filter((item) => !pending.includes(item)) });
+                  return payload;
+                },
+              },
               preferences: requestPreferences,
               history,
               activePath,
@@ -756,7 +868,7 @@ function createAgentSessionStore(
               },
               onApproval: (tool, target, fallback) =>
                 new Promise<boolean>((resolve) => {
-                  if (!isCurrent() || controller.signal.aborted) {
+                  if (!isCurrent() || controller.signal.aborted || interrupt.signal.aborted) {
                     resolve(false);
                     return;
                   }
@@ -773,7 +885,7 @@ function createAgentSessionStore(
                 }),
               onAskUser: (request) =>
                 new Promise<UserQuestionAnswer>((resolve) => {
-                  if (!isCurrent() || controller.signal.aborted) {
+                  if (!isCurrent() || controller.signal.aborted || interrupt.signal.aborted) {
                     resolve({ answered: false, skipped: true });
                     return;
                   }
@@ -898,6 +1010,7 @@ function createAgentSessionStore(
                   });
                 })(),
             });
+            if (reply === null && isCurrent() && !interrupt.signal.aborted) set({ queuePaused: true });
             if (reply !== null && isCurrent() && !controller.signal.aborted) {
               set({
                 progress: [
@@ -923,6 +1036,14 @@ function createAgentSessionStore(
                   set({ progress: [] });
                 }
               }
+              while (isCurrent() && id && (get().pendingModel || get().pendingEffort !== undefined)) {
+                const { pendingModel, pendingEffort } = get();
+                await saveOptions(id, pendingModel?.model ?? preferences.model,
+                  pendingModel?.effort ?? pendingEffort ?? preferences.effort, pendingModel?.provider, isCurrent);
+                if (isCurrent() && pendingModel === get().pendingModel && pendingEffort === get().pendingEffort) {
+                  set({ pendingModel: undefined, pendingEffort: undefined });
+                }
+              }
             } finally {
               if (activeController === controller) activeController = null;
               if (isCurrent()) {
@@ -936,8 +1057,14 @@ function createAgentSessionStore(
                   });
                   set({ proposals: [...get().proposals, ...blocked] });
                 }
-                if (!messageSaved) set({ canContinue, draft: get().draft || startDraft || text });
-                set({ running: false, streaming: "", streamingReasoning: "" });
+                if (!messageSaved) {
+                  set({ plan: priorPlan });
+                  if (queued) set({ canContinue, queue: [queued, ...get().queue], queuePaused: true });
+                  else set({ canContinue, draft: get().draft || startDraft || text,
+                    attachments: [...requestedAttachments, ...get().attachments] });
+                }
+                set({ processing: [] });
+                set({ running: false, pendingModel: undefined, pendingEffort: undefined, streaming: "", streamingReasoning: "" });
                 onSettled();
               }
             }
@@ -1105,9 +1232,9 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
         void active.store.getState().load();
       },
       manage: async (conversation, action) => {
-        const { summary, busy, proposals, loadingOlder, importingAttachments } = conversation.store.getState();
+        const { summary, busy, proposals, loadingOlder, importingAttachments, queue } = conversation.store.getState();
         if (!get().history.includes(conversation) || busy || loadingOlder || importingAttachments ||
-            proposals.length || (!summary && action.action !== "delete")) return false;
+            queue.length || proposals.length || (!summary && action.action !== "delete")) return false;
         const current = lifetime;
         conversation.store.setState({ busy: true, managing: true });
         set({ error: "" });

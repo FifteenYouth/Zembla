@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseAssistantReply, toolCallsSchema } from "./tool-calls";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   agentCheckLinks,
@@ -109,16 +110,11 @@ export function toFrontmatterEntries(
   });
 }
 
-const toolCallSchema = z.object({
-  id: z.string().min(1).max(128),
-  type: z.literal("function"),
-  function: z.object({ name: z.string(), arguments: z.string() }),
-});
 
 const assistantSchema = z.object({
   role: z.literal("assistant"),
   content: z.string().nullish(),
-  tool_calls: z.array(toolCallSchema).max(6).optional(),
+  tool_calls: toolCallsSchema.optional(),
   reasoning_content: z.string().nullish(),
 });
 
@@ -407,7 +403,7 @@ export async function runResearchSubagent({
     if (signal?.aborted) {
       throw new Error(zhCN.agent.stopped);
     }
-    const parsed = assistantSchema.parse(JSON.parse(raw));
+    const parsed = parseAssistantReply(raw, assistantSchema);
     if (!parsed.tool_calls?.length) {
       const content = parsed.content?.trim() || zhCN.agent.emptyReply;
       const findings = content.length > 8192 ? `${content.slice(0, 8192)}\n…` : content;
@@ -631,7 +627,7 @@ export async function runGuideSubagent({
     if (signal?.aborted || !isCurrent()) {
       throw new Error(zhCN.agent.stopped);
     }
-    const parsed = assistantSchema.parse(JSON.parse(raw));
+    const parsed = parseAssistantReply(raw, assistantSchema);
     if (!parsed.tool_calls?.length) {
       const content = parsed.content?.trim() || zhCN.agent.emptyReply;
       return {

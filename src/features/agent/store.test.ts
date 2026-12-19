@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type {
+  agentUpdateSession,
   AgentChange,
   AgentMessage,
   AgentRecoveryRecord,
@@ -134,14 +135,21 @@ beforeEach(() => {
     Promise.resolve(sessions.get(id)?.session),
   );
   ipc.agentUpdateSession.mockImplementation(
-    (_workId, area: WorkspaceArea, id: string, update: { action: string; messages?: AgentMessage[]; records?: AgentRecoveryRecord[] }) => {
+    (_workId, area: WorkspaceArea, id: string, update: Parameters<typeof agentUpdateSession>[3]) => {
       const entry = sessions.get(id);
       if (!entry || entry.area !== area) throw new Error("会话已切区");
       if (update.action === "recovery") {
         entry.session = { ...entry.session, recovery: update.records ?? [] };
         return Promise.resolve(entry.session);
       }
-      const messages = [...entry.session.messages, ...(update.messages ?? [])];
+      if (update.action === "options") {
+        entry.session = { ...entry.session, preferences: {
+          ...entry.session.preferences, model: update.model, effort: update.effort, native_effort: true,
+          ...(update.provider ? { provider_id: update.provider.id, endpoint: update.provider.endpoint } : {}),
+        } };
+        return Promise.resolve(entry.session);
+      }
+      const messages = [...entry.session.messages, ...("messages" in update ? update.messages : [])];
       entry.session = {
         ...entry.session,
         messages,
@@ -529,7 +537,7 @@ it("单轮过程记录超过 48 条时分批 append 落盘且不丢失消息（Q
   expect(savedMessages.at(-1)?.content).toBe("长任务完成");
 });
 
-it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8）", async () => {
+it("仅显式继续时恢复未完成计划，普通新一轮保留历史但清空活动计划", async () => {
   const workspace = createAgentWorkspace("work");
   const conversation = workspace.area("manuscript").getState().active;
   const plan = {
@@ -559,9 +567,19 @@ it("持久化 update_plan 并在重载会话后恢复与回注到下一轮（Q8�
     .session?.messages.find((m) => m.tool_event?.tool === "update_plan");
   expect(persistedNotice?.plan).toEqual(plan);
 
-  // 模拟下一次发送，核对 currentPlan 透传给 runHarness
-  await conversation.store.getState().send("继续执行", firstPath, preferences, "strict", apply);
+  await conversation.store.getState().send("继续执行", firstPath, preferences, "strict", apply, undefined, [], "resume");
   expect(runFor("继续执行").currentPlan).toEqual(plan);
+  harness.mockResolvedValueOnce("新问题的回复");
+  await conversation.store.getState().send("换个话题", firstPath, preferences, "strict", apply);
+  expect(runFor("换个话题").currentPlan).toBeNull();
+  expect(conversation.store.getState().plan).toBeNull();
+  expect(conversation.store.getState().session?.messages.some((m) => m.plan?.title === plan.title)).toBe(true);
+  const area = createAgentWorkspace("work").area("manuscript");
+  await area.getState().refresh();
+  const reopened = area.getState().history[0]!.store;
+  await reopened.getState().load();
+  expect(reopened.getState().plan).toBeNull();
+  expect(reopened.getState().canContinue).toBe(false);
 });
 
 it("支持向前分页加载更早消息并在增量 append 时保留已加载前缀，且记录步数上限续跑状态（Q10）", async () => {
@@ -817,7 +835,7 @@ it("任务尚未结束时已保存每步进度与计划", async () => {
 
 it("最新计划位于分页窗口之外时仍能恢复并继续", async () => {
   const session = saveSession("manuscript");
-  session.messages = [{ role: "user", content: "最近对话" }];
+  session.messages = [{ role: "notice", content: "正在整理本轮资料" }];
   session.oldest_seq = 80;
   session.has_more = true;
   session.latest_plan = { title: "旧页中的计划", steps: [{ title: "后续工作", status: "pending" }] };
@@ -1027,4 +1045,76 @@ it("已有最终回复且没有未完成计划时，不误提示继续", async (
   if (!reopened) throw new Error("缺少历史会话");
   await reopened.store.getState().load();
   expect(reopened.store.getState().canContinue).toBe(false);
+});
+
+it("切换会话后按顺序发送队列，保留尚未提交的草稿和本轮调整", async () => {
+  const directory = createAgentWorkspace("work").area("manuscript");
+  const { store } = directory.getState().active;
+  const first = deferred<string>();
+  harness.mockReturnValueOnce(first.promise).mockResolvedValueOnce("第二轮完成").mockResolvedValueOnce("第三轮完成");
+  const run = store.getState().send("第一轮", firstPath, preferences, "full", apply);
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(1));
+  const queue = (text: string) => store.getState().send(text, firstPath, preferences, "full", apply, undefined, [], "queue");
+  await queue("第二轮");
+  await queue("不再需要");
+  await queue("第三轮");
+  store.getState().removeQueued(store.getState().queue[1]!);
+  store.getState().setPermission("strict");
+  await store.getState().options("demo", "high");
+  expect(runFor("第一轮").getPermission?.()).toBe("strict");
+  expect(runFor("第一轮").getEffort?.()).toBe("high");
+  store.getState().setDraft("尚未输入完");
+  directory.getState().start();
+  expect(harness).toHaveBeenCalledTimes(1);
+  first.resolve("第一轮完成");
+  await run;
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(3));
+  expect(harness.mock.calls.map(([input]) => input.history.at(-1)?.content)).toEqual(["第一轮", "第二轮", "第三轮"]);
+  expect(runFor("第二轮").permission).toBe("strict");
+  expect(runFor("第三轮").preferences.effort).toBe("high");
+  expect(store.getState().draft).toBe("尚未输入完");
+  expect(store.getState().queue).toHaveLength(0);
+});
+
+it("运行中跨服务商切换同名模型，下一条排队消息用新服务商且不沿用未完成计划", async () => {
+  const { store } = createAgentWorkspace("work").area("manuscript").getState().active;
+  const first = deferred<string>();
+  harness.mockImplementationOnce(async (input) => {
+    await input.onPlan?.({ title: "初稿", steps: [{ title: "写结尾", status: "pending" }] });
+    return first.promise;
+  }).mockResolvedValueOnce("第二轮完成");
+  const run = store.getState().send("原服务商", firstPath, preferences, "full", apply);
+  await vi.waitFor(() => expect(store.getState().plan?.title).toBe("初稿"));
+  await store.getState().send("新服务商", firstPath, preferences, "full", apply, undefined, [], "queue");
+  const route = { id: "gateway", endpoint: "https://gateway.example/v1/chat/completions" };
+  await store.getState().options("demo", "default", route);
+  await store.getState().options("demo", "high");
+  expect(runFor("原服务商").preferences.endpoint).toBe(preferences.endpoint);
+  expect(runFor("原服务商").getEffort?.()).toBe("default");
+  first.resolve("尚未完成");
+  await run;
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(2));
+  expect(runFor("新服务商").preferences).toMatchObject({
+    provider_id: route.id, endpoint: route.endpoint, model: "demo", effort: "high",
+  });
+  expect(runFor("新服务商").currentPlan).toBeNull();
+  expect(store.getState().plan).toBeNull();
+  expect(ipc.agentCreateSession).toHaveBeenCalledTimes(1);
+});
+
+it("停止不会自动发出排队消息，继续后仍留在原会话", async () => {
+  const { store } = createAgentWorkspace("work").area("entry").getState().active;
+  const pending = deferred<null>();
+  harness.mockReturnValueOnce(pending.promise).mockResolvedValueOnce("继续完成");
+  const run = store.getState().send("先分析", null, preferences, "strict", apply);
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(1));
+  await store.getState().send("继续", null, preferences, "strict", apply, undefined, [], "queue");
+  store.getState().stop();
+  pending.resolve(null);
+  await run;
+  expect(store.getState().queuePaused).toBe(true);
+  expect(harness).toHaveBeenCalledTimes(1);
+  store.getState().resumeQueue();
+  await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(2));
+  expect(ipc.agentCreateSession).toHaveBeenCalledTimes(1);
 });

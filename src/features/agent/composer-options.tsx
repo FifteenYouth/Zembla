@@ -25,11 +25,12 @@ export function ComposerOptions({
   effortChoices,
   profileName,
   profileNote,
+  inferred,
   editableEfforts,
   hasEffortOverride,
   onEffortOverride,
   groups,
-  providerLocked = false,
+  showProviderHint = false,
   disabled: locked,
   onModel,
   onEffort,
@@ -40,11 +41,12 @@ export function ComposerOptions({
   effortChoices: readonly AgentEffort[];
   profileName: string;
   profileNote: string | undefined;
+  inferred: boolean;
   editableEfforts: readonly ExplicitEffort[];
   hasEffortOverride: boolean;
   onEffortOverride: (levels: readonly ExplicitEffort[] | null) => Promise<void>;
   groups: ComposerModelGroup[];
-  providerLocked?: boolean;
+  showProviderHint?: boolean;
   disabled: boolean;
   onModel: (providerId: string, model: string) => void;
   onEffort: (effort: AgentEffort) => void;
@@ -56,6 +58,7 @@ export function ComposerOptions({
   const [saving, setSaving] = useState(false);
   const disabled = locked || saving;
   const previewEffort = effortChoices.includes(preview) ? preview : effort;
+  const presetLabel = inferred ? t.effortGatewayPreset : t.effortProviderPreset;
   const controls = useRef<HTMLDivElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
   const effortButton = useRef<HTMLButtonElement>(null);
@@ -154,12 +157,12 @@ export function ComposerOptions({
           id={`${id}-models`}
           role="group"
           aria-label={t.chooseModel}
-          aria-describedby={providerLocked ? `${id}-provider-lock` : undefined}
+          aria-describedby={showProviderHint ? `${id}-provider-hint` : undefined}
           tabIndex={0}
           className={`${popup} right-auto max-h-[min(35vh,228px)] w-60 max-w-full touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-1.5 [scrollbar-gutter:stable]`}
         >
-          {providerLocked && <p id={`${id}-provider-lock`} className="border-b border-line px-2 py-1 text-[11px] text-ink-soft">
-            {t.sessionProviderLocked}
+          {showProviderHint && <p id={`${id}-provider-hint`} className="border-b border-line px-2 py-1 text-[11px] text-ink-soft">
+            {t.sessionProviderHint}
           </p>}
           {groups.map((group) => (
             <div key={group.id} role="group" aria-label={group.name} className="py-0.5">
@@ -218,7 +221,7 @@ export function ComposerOptions({
             <span className="font-mark text-[12px] italic text-ink-soft">{t.effortLabel}</span>
           </label>
           <p className="mt-2 text-[12px] text-ink-soft">
-            {profileName} · {t.effortProviderPreset}
+            {profileName} · {hasEffortOverride ? t.effortCustomized : presetLabel}
           </p>
           {profileNote && <p className="mt-1 text-[12px] text-ink-soft">{profileNote}</p>}
           <div className="mt-2 mb-3">

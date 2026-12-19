@@ -727,8 +727,8 @@ export const agentUpdateSession = async (
   area: string,
   id: string,
   update:
-    | { action: "append"; messages: AgentMessage[] }
-    | { action: "options"; model: string; effort: AgentEffort }
+    | { action: "append" | "continue_turn"; messages: AgentMessage[] }
+    | { action: "options"; model: string; effort: AgentEffort; provider?: { id: string; endpoint: string } }
     | { action: "recovery"; records: AgentRecoveryRecord[] }
     | { action: "save_decision"; id: string | null; content: string }
     | { action: "remove_decision"; id: string },

@@ -2,12 +2,24 @@ import { describe, expect, it } from "vitest";
 import {
   baseEfforts,
   editableProviderEfforts,
+  gatewayEffortProfile,
   reasoningProvider,
   reasoningProviders,
   resolveEffort,
 } from "./reasoning-effort";
 
 describe("provider reasoning effort", () => {
+  it("identifies gateway model families without using arbitrary substrings", () => {
+    for (const model of ["gemini-helium", "gemini-web/gemini-4-hydrogen", "gemini-4-neon"]) {
+      expect(gatewayEffortProfile(model, "relay")?.id).toBe("google");
+    }
+    expect(gatewayEffortProfile("alias", "AI Studio")?.id).toBe("google");
+    expect(gatewayEffortProfile("goodapi/grok-4.7", "multi")?.id).toBe("xai");
+    expect(gatewayEffortProfile("workbuddy/minimax-m4", "multi")?.id).toBe("minimax");
+    expect(gatewayEffortProfile("gpt-5.4-mini", "multi")?.id).toBe("openai");
+    expect(gatewayEffortProfile("test-not-gemini", "multi")).toBeUndefined();
+  });
+
   it("chooses by configured API host, never by a model ID or URL text", () => {
     expect(reasoningProvider("open_ai", "")?.id).toBe("openai");
     expect(reasoningProvider("deep_seek", "")?.id).toBe("deepseek");

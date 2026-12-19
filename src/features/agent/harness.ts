@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseAssistantReply, toolCallsSchema } from "./tool-calls";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   agentAddAnnotation,
@@ -91,7 +92,6 @@ export { toolRegistry, type ToolName, type ToolRisk };
 
 const t = zhCN.agent;
 const MAX_STEPS = 20;
-const MAX_TOOL_CALLS_PER_STEP = 8;
 const MAX_PENDING_CHANGES_IN_TURN = 12;
 const MAX_AUTO_COMPACTIONS_PER_RUN = 3;
 const SUMMARY_MESSAGE_PREFIX = "[早期对话摘要]\n";
@@ -131,11 +131,6 @@ export type NavigateResult = {
   error?: string | undefined;
 };
 
-const toolCallSchema = z.object({
-  id: z.string().min(1).max(128),
-  type: z.literal("function"),
-  function: z.object({ name: z.string(), arguments: z.string() }),
-});
 const stepMetricsSchema = z
   .object({
     prompt_tokens: z.number().nullable().optional(),
@@ -149,7 +144,7 @@ const stepMetricsSchema = z
 const assistantSchema = z.object({
   role: z.literal("assistant"),
   content: z.string().nullish(),
-  tool_calls: z.array(toolCallSchema).max(MAX_TOOL_CALLS_PER_STEP).optional(),
+  tool_calls: toolCallsSchema.optional(),
   reasoning_content: z.string().nullish(),
   _metrics: stepMetricsSchema,
   _finish_reason: z.string().optional(),
@@ -989,8 +984,11 @@ export function formatWorkDecisions(decisions: { content: string }[], budgetByte
 export async function runHarness({
   workId,
   area,
-  permission,
-  preferences,
+  permission: initialPermission,
+  getPermission = () => initialPermission,
+  getEffort,
+  steering,
+  preferences: initialPreferences,
   history,
   activePath,
   editorContext,
@@ -1031,6 +1029,9 @@ export async function runHarness({
   workId: string;
   area: WorkspaceArea;
   permission: AgentPermission;
+  getPermission?: () => AgentPermission;
+  getEffort?: () => AgentSession["preferences"]["effort"];
+  steering?: { signal: () => AbortSignal; take: () => Promise<ChatMessage[]> };
   preferences: AgentSession["preferences"];
   history: ChatMessage[];
   activePath: string | null;
@@ -1070,7 +1071,8 @@ export async function runHarness({
   onStepLimitReached?: () => void;
 }): Promise<string | null> {
   const active = () => isCurrent() && !signal?.aborted;
-  const thinking =
+  let preferences = initialPreferences;
+  const thinkingEnabled = () =>
     preferences.endpoint === "https://api.deepseek.com/chat/completions" &&
     preferences.effort !== "default" &&
     preferences.effort !== "none";
@@ -1110,9 +1112,9 @@ export async function runHarness({
   const shellLine = formatShellInstruction(shellInfo);
   const activePlanBlock = formatActivePlanPrompt(currentPlan);
   const windowTokens = inferContextWindow(preferences.model, contextWindowTokens);
-  const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinking, windowTokens);
+  const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinkingEnabled(), windowTokens);
   if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
-  const systemMessageContent = [
+  const systemMessageContent = () => [
     role,
     systemInstructions,
     "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",
@@ -1122,19 +1124,19 @@ export async function runHarness({
     activePlanBlock,
     formatWorkDecisions(workDecisions ?? [], Math.min(24_000, Math.floor(windowTokens * 0.2))),
     shellLine,
-    t.permissionOptions[permission].detail,
+    t.permissionOptions[getPermission()].detail,
   ]
     .filter(Boolean)
     .join("\n");
   const messages: Message[] = [
     {
       role: "system",
-      content: systemMessageContent,
+      content: systemMessageContent(),
     },
     ...initialHistory,
   ];
   let turnStart = messages.length;
-  const last = messages.at(-1);
+  let last = messages.at(-1);
   if (activePath && last?.role === "user") {
     const updatedLast: Message = {
       role: "user",
@@ -1232,6 +1234,7 @@ export async function runHarness({
     before?: string,
     reviewArea: WorkspaceArea = area,
   ) {
+    const permission = getPermission();
     let allowed = false;
     if (permission === "strict") {
       allowed = await onApproval(tool, target);
@@ -1309,6 +1312,8 @@ export async function runHarness({
     }
     if (signal?.aborted) throw new OperationStopped(t.stopped);
     if (!isCurrent()) throw new OperationStopped();
+    if (permission !== "strict" && getPermission() !== permission) throw new OperationStopped(t.permissionChanged);
+    if (steering?.signal().aborted) throw new OperationStopped(t.stopped);
     if (!allowed) throw new OperationStopped(`${t.tools[tool]} · ${target}\n${t.denied}`);
     onTool?.(tool, false, target);
   }
@@ -1322,6 +1327,7 @@ export async function runHarness({
   ) {
     const { target, keys, beforePath } = requestTargetAndKeys(targetArea, request);
     meta.target = target;
+    const permission = getPermission();
     if (permission === "strict") {
       if (pendingProposalsCount >= MAX_PENDING_CHANGES_IN_TURN) {
         return {
@@ -1357,7 +1363,7 @@ export async function runHarness({
       if (intentId) await onProposalAbandoned?.(intentId).catch(() => undefined);
       return;
     }
-    if (permission === "strict") {
+    if (permission === "strict" || getPermission() !== permission || steering?.signal().aborted) {
       pendingProposalsCount += 1;
       for (const key of keys) pendingTargets.add(key);
       pendingTargets.add(proposal.path.toLowerCase());
@@ -1419,6 +1425,7 @@ export async function runHarness({
         applyStarted = true;
         if (!active()) return;
       }
+      if (getPermission() !== permission) throw new OperationStopped(t.permissionChanged);
       await onApply(
         proposal,
         proposal.kind === "trash"
@@ -2071,6 +2078,22 @@ export async function runHarness({
       return null;
     }
     if (!isCurrent()) return null;
+    if (steering?.signal().aborted) {
+      const updates = await steering.take();
+      if (!active()) return null;
+      for (const update of updates) {
+        const next: Message = {
+          role: "user",
+          content: buildUserModelContent(update.content, update.attachments, update.images),
+        };
+        messages.push(next);
+        persistedChatCounts.set(next, 1);
+        last = next;
+        turnStart = messages.length;
+      }
+    }
+    messages[0] = { role: "system", content: systemMessageContent() };
+    if (getEffort) preferences = { ...preferences, effort: getEffort() };
 
     if (
       onCompacted &&
@@ -2115,17 +2138,24 @@ export async function runHarness({
     const handleReasoning = (reasoning: string) => {
       if (receiving && active()) onReasoning?.(reasoning);
     };
+    // Steering cancels only the in-flight completion. Keep tool results and the
+    // conversation lifetime intact, including any outstanding approval checks.
+    const interrupt = steering?.signal();
+    const requestSignal = interrupt && signal ? AbortSignal.any([signal, interrupt]) : interrupt ?? signal;
+    if (interrupt?.aborted) { step--; continue; }
     const completePromise = onReasoning
-      ? signal
-        ? agentComplete(payloadJson, preferences, handleText, handleReasoning, signal)
+      ? requestSignal
+        ? agentComplete(payloadJson, preferences, handleText, handleReasoning, requestSignal)
         : agentComplete(payloadJson, preferences, handleText, handleReasoning)
-      : signal
-        ? agentComplete(payloadJson, preferences, handleText, undefined, signal)
+      : requestSignal
+        ? agentComplete(payloadJson, preferences, handleText, undefined, requestSignal)
         : agentComplete(payloadJson, preferences, handleText);
     let raw: string;
     try {
-      raw = await waitForModel(completePromise, signal);
+      raw = await waitForModel(completePromise, requestSignal);
+      if (interrupt?.aborted && active()) { step--; continue; }
     } catch (err) {
+      if (interrupt?.aborted && active()) { step--; continue; }
       if (signal?.aborted) {
         if (isCurrent()) onNotice(t.stopped);
         return null;
@@ -2160,9 +2190,7 @@ export async function runHarness({
       return null;
     }
     if (!isCurrent()) return null;
-    const parsed = assistantSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) throw new Error(t.invalidReply);
-    const { _metrics, _finish_reason: finishReason, ...reply } = parsed.data;
+    const { _metrics, _finish_reason: finishReason, ...reply } = parseAssistantReply(raw, assistantSchema);
     if (_metrics) {
       onMetrics?.(_metrics, reply.content ?? "");
       if (typeof _metrics.prompt_tokens === "number" && _metrics.prompt_tokens > 0) {
@@ -2177,7 +2205,7 @@ export async function runHarness({
       }
     }
     if (!reply.tool_calls?.length) {
-      if (thinking && onContext) {
+      if (thinkingEnabled() && onContext) {
         const context = [
           ...messages.slice(turnStart),
           { ...reply, reasoning_content: reply.reasoning_content ?? "" },
@@ -2195,8 +2223,6 @@ export async function runHarness({
       }
       return reply.content?.trim() || changeResult || t.emptyReply;
     }
-    if (new Set(reply.tool_calls.map((call) => call.id)).size !== reply.tool_calls.length)
-      throw new Error(t.invalidReply);
     if (reply.reasoning_content?.trim()) {
       onStepThinking?.(reply.reasoning_content.trim());
     }
@@ -2204,13 +2230,17 @@ export async function runHarness({
     messages.push({
       ...reply,
       content: reply.content ?? null,
-      reasoning_content: thinking ? (reply.reasoning_content ?? "") : reply.reasoning_content,
+      reasoning_content: thinkingEnabled() ? (reply.reasoning_content ?? "") : reply.reasoning_content,
     });
     for (const call of reply.tool_calls) {
       if (signal?.aborted) {
         onTool?.(null);
         if (isCurrent()) onNotice(t.stopped);
         return null;
+      }
+      if (steering?.signal().aborted) {
+        messages.push({ role: "tool", tool_call_id: call.id, content: "Skipped due to new user instructions." });
+        continue;
       }
       const name = availableTools.find((tool) => tool.function.name === call.function.name)
         ?.function.name;
@@ -2229,6 +2259,10 @@ export async function runHarness({
         if (!isCurrent()) return null;
         if (err instanceof OperationStopped) {
           onTool?.(null);
+          if (steering?.signal().aborted) {
+            messages.push({ role: "tool", tool_call_id: call.id, content: err.message });
+            continue;
+          }
           onNotice(err.message);
           return null;
         }

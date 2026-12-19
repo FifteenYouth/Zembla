@@ -225,6 +225,7 @@ function formatCompactToolNote(event: AgentToolEvent): string {
 
 export function extractLatestPlan(messages: AgentSession["messages"]): AgentPlan | null {
   for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") break;
     const plan = messages[i]?.plan;
     if (plan && plan.steps.length > 0) {
       return {
