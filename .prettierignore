@@ -5,6 +5,7 @@ dist
 .pnpm-store
 .acl-recovery
 .tmp
+Build
 target
 src-tauri/target
 src-tauri/gen

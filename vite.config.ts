@@ -22,11 +22,12 @@ export default defineConfig({
       : undefined,
     watch: {
       // Rust 侧与构建缓存不由 Vite 监听，节省文件句柄与内存。
-      ignored: ["**/src-tauri/**", "**/target/**", "**/.tmp/**", "**/.toolchain/**"],
+      ignored: ["**/src-tauri/**", "**/Build/**", "**/target/**", "**/.tmp/**", "**/.toolchain/**"],
     },
   },
   build: {
     // WebView2 在现代 Windows 上是常青的，可以放心用较新的语法。
+    outDir: "Build/web",
     target: "chrome110",
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     // Vite 8 起默认用 oxc 压缩；旧值 "esbuild" 需要单独装 esbuild，已不适用。

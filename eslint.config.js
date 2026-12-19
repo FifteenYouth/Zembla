@@ -8,6 +8,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist",
+      "Build",
       "target",
       "src-tauri",
       "node_modules",

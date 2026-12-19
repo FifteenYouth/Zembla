@@ -1,4 +1,5 @@
 # Rust / Cargo / Tauri
+/Build/
 /target/
 /src-tauri/target/
 **/*.rs.bk

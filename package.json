@@ -8,9 +8,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "tauri dev",
+    "dev": "node scripts/check-build-cache.mjs && tauri dev",
     "vite:dev": "vite",
-    "build": "tauri build",
+    "build": "node scripts/check-build-cache.mjs && tauri build",
     "build:web": "vite build",
     "preview": "vite preview",
     "lint": "eslint .",
