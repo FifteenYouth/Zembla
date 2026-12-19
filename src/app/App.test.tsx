@@ -479,12 +479,12 @@ beforeEach(async () => {
   mocks.listWorkFolders.mockResolvedValue([
     { id: "outline", directory: "大纲", files: ["大纲/_大纲.md"], directories: [] },
     manuscript(),
-    { id: "entry", directory: "设定", files: ["设定/林晚.md"], directories: [] },
+    { id: "entry", directory: "设定", files: ["设定/林晚.md"], directories: ["设定/卷一/人物/主角", "设定/卷二/人物"] },
     {
       id: "material",
       directory: "资料",
-      files: ["资料/取材/雨城旧报.md", "资料/笔记.md"],
-      directories: [],
+      files: ["资料/取材/雨城旧报.md", "资料/取材/其他篇/题记.md", "资料/笔记.md"],
+      directories: ["资料/历史", "资料/取材/其他篇/空目录"],
     },
     { id: "guide", directory: "指南", files: [], directories: [] },
     { id: "board", directory: "工作台", files: [], directories: [] },
@@ -2250,6 +2250,32 @@ describe("一级目录导航", () => {
     expect(container.querySelector('main [aria-label^="切换编辑与源码模式"]')).not.toBeNull();
   });
 
+  it("设定分类同时展开多个分支，按完整路径区分同名文件夹", async () => {
+    await click("Before");
+    await click("展开或收起「设定/卷一」");
+    await click("展开或收起「设定/卷二」");
+    await click("设定/卷一/人物");
+    expect(mocks.listEntryCards).toHaveBeenLastCalledWith("设定/卷一/人物");
+    expect(container.querySelector('aside button[aria-label="设定/卷一/人物/主角"]')).toBeTruthy();
+    await click("设定/卷二/人物");
+    expect(mocks.listEntryCards).toHaveBeenLastCalledWith("设定/卷二/人物");
+    expect(container.querySelector('aside button[aria-label="设定/卷一/人物/主角"]')).toBeTruthy();
+  });
+
+  it("资料目录可逐层打开和返回，父层不平铺子目录里的卡片", async () => {
+    await click("Before");
+    await click("取材");
+    expect(container.querySelector('main button[title="资料/取材/其他篇/题记.md"]')).toBeNull();
+    await click("取材/其他篇");
+    expect(container.querySelector('main button[title="资料/取材/其他篇/题记.md"]')).toBeTruthy();
+    expect(container.querySelector('main button[title="资料/取材/雨城旧报.md"]')).toBeNull();
+    expect(container.querySelector('aside button[aria-label="取材/其他篇/空目录"]')).toBeTruthy();
+    await click("返回上级文件夹");
+    expect(container.querySelector("main h1")?.textContent).toBe("取材");
+    await click("展开或收起「取材」");
+    expect(container.querySelector('aside button[aria-label="取材/其他篇"]')).toBeNull();
+  });
+
   it("Before 可收起设定分类，资料档案切换卷宗范围", async () => {
     await click("Before");
     const toggle = [...container.querySelectorAll("aside button")].find(
@@ -2896,6 +2922,8 @@ describe("一级目录导航", () => {
       await click("Before");
       await click("全部资料");
       expect(mocks.agentListMaterials).toHaveBeenCalledWith("1", null);
+      await click("历史");
+      expect(mocks.agentListMaterials).toHaveBeenCalledWith("1", "历史");
       const pdfCard = container.querySelector<HTMLButtonElement>('button[aria-label="旧档.pdf"]');
       expect(pdfCard).not.toBeNull();
       expect(pdfCard?.textContent).toContain("PDF");

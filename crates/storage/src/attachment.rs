@@ -1,6 +1,6 @@
 //! 作品附件导入与图片读取。
 //!
-//! 附件统一保存在 `<manifest.groups.materials>/附件/`，导入经 [`WorkRoot`]
+//! 附件统一保存在 `.zembla/attachments/`，导入经 [`WorkRoot`]
 //! 校验并由存储层原子创建，不引用作品外的原路径。
 
 use crate::{Error, Result, agent::materials::validate_material_path, work_fs::WorkRoot};
@@ -18,7 +18,7 @@ const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 1600;
 // 1.5 MB：为 base64 与 data URL 前缀留出空间，保证单张 data URL 不超过 2 MiB。
 const MAX_IMAGE_ENCODED_BYTES: usize = 1_500_000;
-const ATTACHMENT_FOLDER: &str = "附件";
+const PREFIX: &str = ".zembla/attachments/";
 const SUPPORTED_LIST: &str = "md / txt / pdf / epub / docx / html / htm / rtf / csv / json / xml / png / jpg / jpeg / webp / gif";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub enum AttachmentKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentInfo {
-    pub path: WorkPath,
+    pub path: String,
     pub name: String,
     pub kind: AttachmentKind,
     pub extension: String,
@@ -57,44 +57,59 @@ pub struct ImageData {
     pub height: u32,
 }
 
-pub fn import_attachments(
-    root: &WorkRoot,
-    manifest: &Manifest,
-    sources: &[PathBuf],
-) -> ImportOutcome {
+pub fn import_attachments(root: &WorkRoot, sources: &[PathBuf]) -> ImportOutcome {
     let mut outcome = ImportOutcome::default();
-    let dir = match attachment_dir(manifest) {
-        Ok(dir) => dir,
-        Err(error) => {
-            for source in sources {
-                outcome.rejected.push(RejectedImport {
-                    name: display_name(source),
-                    message: error.to_string(),
-                });
-            }
-            return outcome;
-        }
-    };
-    if let Err(error) = root.create_dir_all(&dir) {
-        for source in sources {
-            outcome.rejected.push(RejectedImport {
-                name: display_name(source),
-                message: error.to_string(),
-            });
-        }
-        return outcome;
-    }
     for source in sources {
-        let display_name = display_name(source);
-        match import_one(root, &dir, source) {
+        match import_one(root, source) {
             Ok(info) => outcome.imported.push(info),
             Err(error) => outcome.rejected.push(RejectedImport {
-                name: display_name,
+                name: display_name(source),
                 message: error.to_string(),
             }),
         }
     }
     outcome
+}
+
+/// An old upload may share its folder with author material. Hide only exact
+/// user-message references whose file contents still match the recorded hash.
+pub fn legacy_uploads(
+    root: &WorkRoot,
+    db: &crate::db::WorkDb,
+    materials: &str,
+) -> Result<std::collections::HashSet<WorkPath>> {
+    let mut hidden = std::collections::HashSet::new();
+    let dir = format!("{}/附件", materials.replace('\\', "/").trim_matches('/'));
+    let Ok(folder) = WorkPath::new(&dir) else {
+        return Ok(hidden);
+    };
+    if !root.inspect_entry(&folder).is_ok_and(|entry| entry.is_dir) {
+        return Ok(hidden);
+    }
+    let candidates = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT json_extract(a.value, '$.path'), json_extract(a.value, '$.hash')
+          FROM conversation_messages m, json_each(m.payload, '$.attachments') a
+          WHERE m.role = 'user' AND json_extract(a.value, '$.kind') IN ('document','image')",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    for (path, hash) in candidates {
+        if path.rsplit_once('/').map(|(parent, _)| parent) != Some(dir.as_str()) {
+            continue;
+        }
+        if let Ok(target) = WorkPath::new(path)
+            && let Ok(bytes) = root.read_head(&target, MAX_ATTACHMENT_BYTES as usize + 1)
+            && bytes.len() <= MAX_ATTACHMENT_BYTES as usize
+            && blake3::hash(&bytes).to_hex().as_str() == hash
+        {
+            hidden.insert(target);
+        }
+    }
+    Ok(hidden)
 }
 
 fn display_name(source: &Path) -> String {
@@ -104,29 +119,42 @@ fn display_name(source: &Path) -> String {
         .unwrap_or_else(|| source.to_string_lossy().into_owned())
 }
 
-pub fn import_attachments_into_work(
-    root: &WorkRoot,
-    db: &crate::db::WorkDb,
-    manifest: &Manifest,
-    sources: &[PathBuf],
-) -> Result<ImportOutcome> {
-    let outcome = import_attachments(root, manifest, sources);
-    if !outcome.imported.is_empty() {
-        crate::index::scan_work(root, db, manifest)?;
+/// Ordinary WorkPath must continue to reject the entire private directory.
+/// Only flat, supported attachment names pass this narrower boundary.
+pub(crate) fn private_name(path: &str) -> Option<WorkPath> {
+    let name = path.strip_prefix(PREFIX)?;
+    if name.contains('/') || attachment_type(name).is_err() {
+        return None;
     }
-    Ok(outcome)
+    WorkPath::new(name).ok()
 }
 
-pub fn read_image_data(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) -> Result<ImageData> {
-    validate_material_path(manifest, path)?;
-    let extension = extension_of(path.as_str());
+pub(crate) fn read_reference(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    path: &str,
+) -> Result<(WorkPath, Vec<u8>)> {
+    if let Some(name) = private_name(path) {
+        let bytes = root.with_attachments(false, |dir| {
+            dir.read_head(&name, MAX_ATTACHMENT_BYTES as usize + 1)
+        })?;
+        return Ok((name, bytes));
+    }
+    let target = WorkPath::new(path)?;
+    validate_material_path(manifest, &target)?;
+    let bytes = root.read_head(&target, MAX_ATTACHMENT_BYTES as usize + 1)?;
+    Ok((target, bytes))
+}
+
+pub fn read_image_data(root: &WorkRoot, manifest: &Manifest, path: &str) -> Result<ImageData> {
+    let extension = extension_of(path);
     if kind_for_extension(&extension) != Some(AttachmentKind::Image) {
         return Err(Error::Attachment(format!(
             "「{}」不是支持的图片文件。",
-            path.as_str()
+            path
         )));
     }
-    let bytes = root.read(path)?;
+    let (_, bytes) = read_reference(root, manifest, path)?;
     if bytes.is_empty() {
         return Err(Error::Attachment("图片文件内容为空。".into()));
     }
@@ -134,15 +162,15 @@ pub fn read_image_data(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) ->
         return Err(Error::Attachment("图片文件超过 20 MB 上限。".into()));
     }
     let format = image::guess_format(&bytes)
-        .map_err(|_| Error::Attachment(format!("「{}」的内容不是有效图片。", path.as_str())))?;
+        .map_err(|_| Error::Attachment(format!("「{}」的内容不是有效图片。", path)))?;
     if !extension_matches_format(&extension, format) {
         return Err(Error::Attachment(format!(
             "「{}」的内容与扩展名不一致。",
-            path.as_str()
+            path
         )));
     }
     let decoded = decode_image(&bytes, format)
-        .map_err(|_| Error::Attachment(format!("无法解码图片「{}」。", path.as_str())))?;
+        .map_err(|_| Error::Attachment(format!("无法解码图片「{}」。", path)))?;
     let (width, height) = decoded.dimensions();
     if matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
         && bytes.len() <= MAX_IMAGE_ENCODED_BYTES
@@ -166,23 +194,6 @@ pub fn read_image_data(root: &WorkRoot, manifest: &Manifest, path: &WorkPath) ->
     })
 }
 
-fn attachment_dir(manifest: &Manifest) -> Result<WorkPath> {
-    let materials = manifest
-        .groups
-        .materials
-        .split(['/', '\\'])
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("/");
-    if materials.is_empty() {
-        return Err(Error::Attachment(
-            "作品缺少资料目录配置，无法导入附件。".into(),
-        ));
-    }
-    WorkPath::new(format!("{materials}/{ATTACHMENT_FOLDER}"))
-        .map_err(|error| Error::Attachment(format!("资料目录配置无效：{error}")))
-}
-
 fn extension_of(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.') {
@@ -200,7 +211,7 @@ fn kind_for_extension(extension: &str) -> Option<AttachmentKind> {
     }
 }
 
-fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<AttachmentInfo> {
+fn import_one(root: &WorkRoot, source: &Path) -> Result<AttachmentInfo> {
     let file_name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -231,16 +242,10 @@ fn import_one(root: &WorkRoot, dir: &WorkPath, source: &Path) -> Result<Attachme
             "「{file_name}」超过 20 MB 上限，无法导入。"
         )));
     }
-    save_attachment(root, dir, &file_name, &bytes)
+    save_attachment(root, &file_name, &bytes)
 }
 
-pub fn paste_attachment(
-    root: &WorkRoot,
-    db: &crate::db::WorkDb,
-    manifest: &Manifest,
-    name: &str,
-    encoded: &str,
-) -> Result<AttachmentInfo> {
+pub fn paste_attachment(root: &WorkRoot, name: &str, encoded: &str) -> Result<AttachmentInfo> {
     if name.len() > 1024 || name.contains(['/', '\\', '\0']) {
         return Err(Error::Attachment("剪贴板文件名无效。".into()));
     }
@@ -254,11 +259,7 @@ pub fn paste_attachment(
     if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
         return Err(Error::Attachment("附件超过 20 MiB 上限。".into()));
     }
-    let dir = attachment_dir(manifest)?;
-    root.create_dir_all(&dir)?;
-    let info = save_attachment(root, &dir, name, &bytes)?;
-    crate::index::scan_work(root, db, manifest)?;
-    Ok(info)
+    save_attachment(root, name, &bytes)
 }
 
 fn attachment_type(file_name: &str) -> Result<(&str, String, AttachmentKind)> {
@@ -279,12 +280,7 @@ fn attachment_type(file_name: &str) -> Result<(&str, String, AttachmentKind)> {
     Ok((raw_stem, extension, kind))
 }
 
-fn save_attachment(
-    root: &WorkRoot,
-    dir: &WorkPath,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<AttachmentInfo> {
+fn save_attachment(root: &WorkRoot, file_name: &str, bytes: &[u8]) -> Result<AttachmentInfo> {
     let (raw_stem, extension, kind) = attachment_type(file_name)?;
     validate_content(&extension, bytes, file_name)?;
     let sanitized_raw = to_file_stem(raw_stem);
@@ -301,12 +297,12 @@ fn save_attachment(
         } else {
             format!("{sanitized} ({index}).{extension}")
         };
-        let target = WorkPath::new(format!("{}/{name}", dir.as_str()))
+        let target = WorkPath::new(name.as_str())
             .map_err(|error| Error::Attachment(format!("附件路径无效：{error}")))?;
-        match root.create_file(&target, bytes) {
+        match root.with_attachments(true, |dir| dir.create_file(&target, bytes)) {
             Ok(path) => {
                 return Ok(AttachmentInfo {
-                    path,
+                    path: format!("{PREFIX}{path}"),
                     name,
                     kind,
                     extension,
@@ -643,14 +639,17 @@ mod tests {
         fs::write(&webp_path, &webp_bytes).unwrap();
         paths.push(webp_path);
 
-        let outcome = import_attachments(&root, &manifest, &paths);
+        let outcome = import_attachments(&root, &paths);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
         assert_eq!(outcome.imported.len(), 16);
         for (info, (name, bytes)) in outcome.imported.iter().zip(files.iter()) {
             assert_eq!(info.name, *name);
             assert_eq!(info.kind, AttachmentKind::Document);
-            assert_eq!(info.path.as_str(), format!("资料/附件/{}", info.name));
-            assert_eq!(root.read(&info.path).unwrap(), *bytes);
+            assert_eq!(info.path.as_str(), format!("{PREFIX}{}", info.name));
+            assert_eq!(
+                read_reference(&root, &manifest, &info.path).unwrap().1,
+                *bytes
+            );
             assert_eq!(info.size_bytes as usize, bytes.len());
             assert_eq!(info.hash, blake3::hash(bytes).to_hex().to_string());
         }
@@ -674,7 +673,7 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_oversized_and_disguised_files_without_writing() {
-        let (_work_tmp, root, manifest) = setup_work();
+        let (_work_tmp, root, _manifest) = setup_work();
         let src = tempfile::tempdir().unwrap();
         let zip = src.path().join("归档.zip");
         fs::write(&zip, b"PK\x03\x04").unwrap();
@@ -699,7 +698,6 @@ mod tests {
 
         let outcome = import_attachments(
             &root,
-            &manifest,
             &[
                 zip, fake_pdf, fake_png, fake_docx, fake_epub, broken_png, big, empty, good,
             ],
@@ -726,14 +724,9 @@ mod tests {
             ]
         );
         assert!(outcome.rejected.iter().all(|item| !item.message.is_empty()));
-        let dir = WorkPath::new("资料/附件").unwrap();
-        let files = root.list_directory_entries(&dir, false).unwrap();
-        assert_eq!(files.len(), 1);
-        assert!(
-            files
-                .iter()
-                .any(|entry| entry.path.as_str() == "资料/附件/正常.md")
-        );
+        assert_eq!(outcome.imported.len(), 1);
+        assert_eq!(outcome.imported[0].path, ".zembla/attachments/正常.md");
+        assert!(!root.path().join("资料/附件").exists());
     }
 
     #[test]
@@ -748,29 +741,39 @@ mod tests {
         let reserved = a.path().join("CON.txt");
         fs::write(&reserved, b"reserved").unwrap();
 
-        let outcome = import_attachments(&root, &manifest, &[first, second, reserved]);
+        let outcome = import_attachments(&root, &[first, second, reserved]);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
         assert_eq!(outcome.imported[0].name, "同名.txt");
         assert_eq!(outcome.imported[1].name, "同名 (2).txt");
         assert_eq!(outcome.imported[2].name, "CON_.txt");
-        assert_eq!(root.read(&outcome.imported[0].path).unwrap(), b"first");
-        assert_eq!(root.read(&outcome.imported[1].path).unwrap(), b"second");
+        assert_eq!(
+            read_reference(&root, &manifest, &outcome.imported[0].path)
+                .unwrap()
+                .1,
+            b"first"
+        );
+        assert_eq!(
+            read_reference(&root, &manifest, &outcome.imported[1].path)
+                .unwrap()
+                .1,
+            b"second"
+        );
     }
 
     #[test]
-    fn uses_custom_materials_group_for_attachment_folder() {
+    fn independent_of_custom_materials_group() {
         let (_work_tmp, root, mut manifest) = setup_work();
         manifest.groups.materials = "Refs".into();
         let src = tempfile::tempdir().unwrap();
         let p = src.path().join("草稿.md");
         fs::write(&p, b"# draft").unwrap();
-        let outcome = import_attachments(&root, &manifest, &[p]);
+        let outcome = import_attachments(&root, &[p]);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
-        assert_eq!(outcome.imported[0].path.as_str(), "Refs/附件/草稿.md");
-        assert!(
-            root.read(&WorkPath::new("Refs/附件/草稿.md").unwrap())
-                .is_ok()
+        assert_eq!(
+            outcome.imported[0].path.as_str(),
+            ".zembla/attachments/草稿.md"
         );
+        assert!(read_reference(&root, &manifest, &outcome.imported[0].path).is_ok());
     }
 
     #[test]
@@ -789,7 +792,7 @@ mod tests {
         image::RgbaImage::from_pixel(1700, 1700, image::Rgba([200, 120, 40, 128]))
             .save(&alpha)
             .unwrap();
-        let outcome = import_attachments(&root, &manifest, &[small, wide, alpha]);
+        let outcome = import_attachments(&root, &[small, wide, alpha]);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
         let by_name = |name: &str| {
             outcome
@@ -854,7 +857,7 @@ mod tests {
         noise.save(&big_flat_path).unwrap();
         assert!(fs::metadata(&big_flat_path).unwrap().len() as usize > MAX_IMAGE_ENCODED_BYTES);
 
-        let outcome = import_attachments(&root, &manifest, &[gif_path, webp_path, big_flat_path]);
+        let outcome = import_attachments(&root, &[gif_path, webp_path, big_flat_path]);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
         let by_name = |name: &str| {
             outcome
@@ -879,19 +882,23 @@ mod tests {
     }
 
     #[test]
-    fn pasted_files_are_validated_indexed_and_never_overwrite() {
+    fn pasted_files_are_private_validated_and_never_overwrite() {
         let (_tmp, root, manifest) = setup_work();
         let db = crate::db::WorkDb::open_in_memory().unwrap();
-        let paste = |name: &str, data: &str| paste_attachment(&root, &db, &manifest, name, data);
+        let paste = |name: &str, data: &str| paste_attachment(&root, name, data);
         let original = paste("摘录.md", &STANDARD.encode("原文")).unwrap();
         let next = paste("摘录.md", &STANDARD.encode("第二份")).unwrap();
-        assert_eq!(next.path.as_str(), "资料/附件/摘录 (2).md");
-        assert_eq!(root.read(&original.path).unwrap(), "原文".as_bytes());
+        assert_eq!(next.path.as_str(), ".zembla/attachments/摘录 (2).md");
+        assert_eq!(
+            read_reference(&root, &manifest, &original.path).unwrap().1,
+            "原文".as_bytes()
+        );
+        crate::index::scan_work(&root, &db, &manifest).unwrap();
         assert!(
             crate::index::list_active_files(&db)
                 .unwrap()
                 .iter()
-                .any(|file| file.path == next.path)
+                .all(|file| !file.path.as_str().contains("摘录"))
         );
         let mut image = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(2, 2)
@@ -914,20 +921,81 @@ mod tests {
     }
 
     #[test]
-    fn import_into_work_refreshes_index_after_writing() {
+    fn legacy_uploads_only_hide_unmodified_recorded_copies() {
+        let (_tmp, root, manifest) = setup_work();
+        let db = crate::db::WorkDb::open_in_memory().unwrap();
+        let target = WorkPath::new("资料/附件/图.txt").unwrap();
+        root.create_dir_all(&WorkPath::new("资料/附件").unwrap())
+            .unwrap();
+        root.write(&target, b"copy").unwrap();
+        let payload = serde_json::json!({"attachments":[{"path":target.as_str(), "kind":"document",
+            "hash":blake3::hash(b"copy").to_hex().to_string()}]});
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO conversations(id, title, mode, messages, created_at, updated_at) VALUES ('one','test','harness_entry','[]','2026','2026')", [])?;
+            conn.execute("INSERT INTO conversation_messages(conversation_id,seq,role,has_compaction,payload,created_at) VALUES ('one',0,'user',0,?1,'2026')", [payload.to_string()])?;
+            Ok(())
+        }).unwrap();
+        crate::index::scan_work(&root, &db, &manifest).unwrap();
+        let visible = || {
+            crate::work_folders::list_folders(&root, &db, &manifest.groups)
+                .unwrap()
+                .into_iter()
+                .find(|f| f.directory == "资料")
+                .unwrap()
+        };
+        assert!(
+            visible()
+                .directories
+                .iter()
+                .all(|item| item.as_str() != "资料/附件")
+        );
+        let own = WorkPath::new("资料/附件/自己的文档.md").unwrap();
+        root.write(&own, b"mine").unwrap();
+        crate::index::scan_work(&root, &db, &manifest).unwrap();
+        let mixed = visible();
+        assert!(mixed.files.contains(&own));
+        assert!(!mixed.files.contains(&target));
+        assert!(
+            mixed
+                .directories
+                .iter()
+                .any(|item| item.as_str() == "资料/附件")
+        );
+        root.write(&target, b"edited").unwrap();
+        assert!(visible().files.contains(&target));
+    }
+
+    #[test]
+    fn imports_are_excluded_from_work_index() {
         let (_work_tmp, root, manifest) = setup_work();
         let src = tempfile::tempdir().unwrap();
         let p = src.path().join("引用.md");
         fs::write(&p, b"# quote").unwrap();
         let db = crate::db::WorkDb::open_in_memory().unwrap();
-        let outcome = import_attachments_into_work(&root, &db, &manifest, &[p]).unwrap();
+        let outcome = import_attachments(&root, &[p]);
         assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
-        let files = crate::index::list_active_files(&db).unwrap();
+        crate::index::scan_work(&root, &db, &manifest).unwrap();
         assert!(
-            files
+            crate::index::list_active_files(&db)
+                .unwrap()
                 .iter()
-                .any(|file| file.path.as_str() == "资料/附件/引用.md")
+                .all(|file| !file.path.as_str().contains("引用.md"))
         );
+        let path = &outcome.imported[0].path;
+        assert!(WorkPath::new(path).is_err());
+        assert_eq!(
+            crate::agent::materials::extract_reference(&root, &manifest, path, None, None)
+                .unwrap()
+                .text,
+            "# quote"
+        );
+        for invalid in [
+            ".zembla/attachments/../project.db",
+            ".zembla/project.db",
+            ".zembla/attachments/sub/a.txt",
+        ] {
+            assert!(read_reference(&root, &manifest, invalid).is_err());
+        }
     }
 
     #[test]
@@ -937,16 +1005,10 @@ mod tests {
             .unwrap();
         root.write(&WorkPath::new("资料/附件/说明.txt").unwrap(), b"plain text")
             .unwrap();
-        let err = read_image_data(
-            &root,
-            &manifest,
-            &WorkPath::new("资料/附件/说明.txt").unwrap(),
-        )
-        .unwrap_err();
+        let err = read_image_data(&root, &manifest, "资料/附件/说明.txt").unwrap_err();
         assert!(err.to_string().contains("图片"));
 
-        let err = read_image_data(&root, &manifest, &WorkPath::new("正文/第一章.md").unwrap())
-            .unwrap_err();
+        let err = read_image_data(&root, &manifest, "正文/第一章.png").unwrap_err();
         assert!(err.to_string().contains("资料"));
     }
 }

@@ -6,7 +6,6 @@ use serde::Serialize;
 use specta::Type;
 use std::path::PathBuf;
 use tauri::State;
-use zembla_core::path::WorkPath;
 use zembla_storage::attachment;
 
 #[derive(Debug, Serialize, Type)]
@@ -42,7 +41,7 @@ pub struct AgentAttachmentImageData {
 impl From<attachment::AttachmentInfo> for AgentAttachmentInfo {
     fn from(item: attachment::AttachmentInfo) -> Self {
         Self {
-            path: item.path.to_string(),
+            path: item.path,
             name: item.name,
             kind: match item.kind {
                 attachment::AttachmentKind::Image => "image".to_owned(),
@@ -68,10 +67,7 @@ pub async fn attachment_paste(
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
-        Ok(
-            attachment::paste_attachment(&root, work.db(), work.manifest(), &name, &encoded)?
-                .into(),
-        )
+        Ok(attachment::paste_attachment(&root, &name, &encoded)?.into())
     })
     .await
 }
@@ -89,8 +85,7 @@ pub async fn attachment_import(
         let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
         let sources: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        let outcome =
-            attachment::import_attachments_into_work(&root, work.db(), work.manifest(), &sources)?;
+        let outcome = attachment::import_attachments(&root, &sources);
         Ok(AgentAttachmentImportResult {
             imported: outcome.imported.into_iter().map(Into::into).collect(),
             rejected: outcome
@@ -114,12 +109,10 @@ pub async fn attachment_image_data(
     path: String,
 ) -> Result<AgentAttachmentImageData, AppError> {
     let manager = services.manager.clone();
-    let target =
-        WorkPath::new(path).map_err(|err| AppError::from(zembla_storage::Error::from(err)))?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
-        let image = attachment::read_image_data(&root, work.manifest(), &target)?;
+        let image = attachment::read_image_data(&root, work.manifest(), &path)?;
         Ok(AgentAttachmentImageData {
             data_url: image.data_url,
             mime: image.mime,

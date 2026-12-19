@@ -43,3 +43,9 @@ export function groupFileTreeEntries(folder: WorkFolder) {
   }
   return children;
 }
+
+export function childFolders(folder: WorkFolder | undefined, parent: string | null) {
+  if (!folder) return [];
+  return groupFileTreeEntries(folder).get(directoryKey(parent ?? folder.directory))
+    ?.filter((item) => item.is_dir).map((item) => item.path) ?? [];
+}

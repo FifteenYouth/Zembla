@@ -64,6 +64,8 @@ export const zhCN = {
     categoryHelp: "由设定所在的文件夹决定。",
     categories: "设定分类",
     materialShelf: "资料档案",
+    toggleFolder: (name: string) => `展开或收起「${name}」`,
+    parentFolder: "返回上级文件夹",
     people: "人物",
     places: "地点",
     fileMark: "档案",

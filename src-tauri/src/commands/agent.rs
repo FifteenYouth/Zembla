@@ -2847,8 +2847,14 @@ pub async fn agent_list_materials(
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
         let items = agent::materials::list_materials(&root, work.manifest(), shelf.as_deref())?;
+        let hidden = zembla_storage::attachment::legacy_uploads(
+            &root,
+            work.db(),
+            &work.manifest().groups.materials,
+        )?;
         Ok(items
             .into_iter()
+            .filter(|item| !hidden.contains(&item.path))
             .map(|item| AgentMaterialItem {
                 path: item.path.to_string(),
                 shelf: item.shelf,
@@ -2873,19 +2879,18 @@ pub async fn agent_extract_material(
     end_line: Option<u32>,
 ) -> Result<AgentExtractedMaterial, AppError> {
     let manager = services.manager.clone();
-    let target = self::path(path)?;
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
         let (work, root) = active(&manager, &work_id)?;
-        let extracted = agent::materials::extract_material(
+        let extracted = agent::materials::extract_reference(
             &root,
             work.manifest(),
-            &target,
+            &path,
             start_line,
             end_line,
         )?;
         Ok(AgentExtractedMaterial {
-            path: extracted.path.to_string(),
+            path,
             format: extracted.format,
             size_bytes: u32::try_from(extracted.size_bytes).unwrap_or(u32::MAX),
             total_lines: extracted.total_lines,

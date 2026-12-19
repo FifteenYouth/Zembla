@@ -42,9 +42,11 @@ fn normalize_directory(directory: &str) -> String {
 
 /// 返回作品原路径，包括旧作品子目录中的文件。
 pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec<FolderFiles>> {
+    let hidden = crate::attachment::legacy_uploads(root, db, &groups.materials)?;
     let files = list_active_files(db)?;
     let files: Vec<_> = files
         .into_iter()
+        .filter(|file| !hidden.contains(&file.path))
         .map(|file| (comparison_key(file.path.as_str()), file.path))
         .collect();
 
@@ -60,11 +62,24 @@ pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec
                 .collect();
             let directories = if let Ok(path) = WorkPath::new(directory.as_str()) {
                 match root.list_directory_entries(&path, false) {
-                    Ok(entries) => entries
-                        .into_iter()
-                        .filter(|entry| entry.is_dir)
-                        .map(|entry| entry.path)
-                        .collect(),
+                    Ok(entries) => {
+                        let legacy_dir = format!("{directory}/附件");
+                        let only_uploads = !hidden.is_empty()
+                            && !entries.iter().any(|item| {
+                                item.path
+                                    .as_str()
+                                    .rsplit_once('/')
+                                    .is_some_and(|(parent, _)| parent == legacy_dir)
+                                    && !hidden.contains(&item.path)
+                            });
+                        entries
+                            .into_iter()
+                            .filter(|entry| {
+                                entry.is_dir && !(only_uploads && entry.path.as_str() == legacy_dir)
+                            })
+                            .map(|entry| entry.path)
+                            .collect()
+                    }
                     Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                         Vec::new()
                     }

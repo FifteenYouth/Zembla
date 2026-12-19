@@ -361,6 +361,18 @@ impl WorkRoot {
         Ok((files, summary))
     }
 
+    /// Hold the root and both directory guards for the entire private operation.
+    pub(crate) fn with_attachments<T>(
+        &self,
+        create: bool,
+        run: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let chain = self.walk(&[PRIVATE_DIR, "attachments"], create)?;
+        run(&Self {
+            root: chain.path.clone(),
+        })
+    }
+
     fn walk(&self, segments: &[&str], create: bool) -> Result<DirChain> {
         let mut guards = vec![DirGuard::open(&self.root)?];
         let mut current = self.root.clone();

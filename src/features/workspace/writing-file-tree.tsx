@@ -251,7 +251,8 @@ export function WritingFileTree({
         {categories.map(({ path }) => {
           const name = entryName(path);
           const selected = entryView?.active && path === entryView.directory;
-          const branch = path === entryView?.directory || entryView?.directory?.startsWith(`${path}/`);
+          const nested = childrenByParent.get(directoryKey(path))?.some((child) => child.is_dir);
+          const branch = expanded[path] ?? (path === entryView?.directory || entryView?.directory?.startsWith(path + "/") || false);
           const count = childrenByParent.get(directoryKey(path))?.filter((entry) => !entry.is_dir).length ?? 0;
           const target: MenuTarget = { kind: "folder", path };
           return (
@@ -263,11 +264,18 @@ export function WritingFileTree({
                   if (trigger) openPointerMenu(event, target, trigger);
                 }}
               >
+                {nested ? (
+                  <button type="button" aria-label={zhCN.before.toggleFolder(path)} aria-expanded={branch}
+                    onClick={() => setExpanded({ ...expanded, [path]: !branch })}
+                    className="grid size-6 shrink-0 place-items-center rounded hover:bg-bg-muted">
+                    {branch ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                ) : <span className="w-6 shrink-0" />}
                 <button type="button" title={path} aria-label={path} aria-current={selected ? "true" : undefined}
                   aria-keyshortcuts={readOnly ? undefined : "Shift+F10"}
                   onKeyDown={(event) => openKeyboardMenu(event, target)}
-                  onClick={() => entryView?.onSelect(path)}
-                  className="flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left">
+                  onClick={() => { setExpanded({ ...expanded, [path]: true }); entryView?.onSelect(path); }}
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2.5 text-left">
                   <CategoryIcon category={name} />
                   <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
                   <span className="text-[12px] text-ink-soft tabular-nums group-hover/category:pr-6 group-focus-within/category:pr-6" title={zhCN.before.entryCount(count)}>{count}</span>

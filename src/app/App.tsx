@@ -893,6 +893,8 @@ export function App({
                 <EntryLibrary
                   key={entryDirectory ?? ""}
                   directory={entryDirectory}
+                  folder={entryFolder}
+                  onSelectFolder={(path) => void showEntryDirectory(path)}
                   revision={folderRevision}
                   readOnly={work.read_only || closing}
                   onOpen={(path) => setEntryTarget({ kind: "existing", path })}
@@ -904,6 +906,7 @@ export function App({
                   workId={work.id}
                   folder={folderState.folders?.find((folder) => folder.id === "material")}
                   shelf={materialShelf}
+                  onSelectFolder={(path) => void showMaterialShelf(path)}
                   revision={folderRevision}
                   onOpen={(path) => void onOpenFile(path)}
                   onAskAssistant={askMaterialAssistant}

@@ -1,3 +1,5 @@
+import { childFolders } from "./file-tree-paths";
+import { LibraryFolders } from "./library-folders";
 import { workFileDrag } from "./file-drag";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Ellipsis, Plus, Trash2 } from "lucide-react";
@@ -7,6 +9,7 @@ import {
   previewWorkTrash,
   type EntryCard,
   type WorkFileEntry,
+  type WorkFolder,
 } from "../../ipc/client";
 import { entryFileName } from "./entry-format";
 import { FileAreaContextMenu } from "./file-area-context-menu";
@@ -16,6 +19,8 @@ const t = zhCN.before;
 
 export function EntryLibrary({
   directory,
+  folder,
+  onSelectFolder,
   revision,
   readOnly,
   onOpen,
@@ -23,6 +28,8 @@ export function EntryLibrary({
   onTrash,
 }: {
   directory: string | null;
+  folder: WorkFolder | undefined;
+  onSelectFolder: (path: string) => void;
   revision: number;
   readOnly: boolean;
   onOpen: (path: string) => void;
@@ -85,6 +92,7 @@ export function EntryLibrary({
     }
   }
 
+  const subfolders = childFolders(folder, directory);
   return (
     <div className="min-h-0 flex-1 overflow-auto px-[clamp(1rem,5cqw,4rem)] py-[clamp(1.25rem,5cqw,3.5rem)]">
       <section className="mx-auto max-w-[1080px]" aria-labelledby="entry-library-title">
@@ -112,6 +120,9 @@ export function EntryLibrary({
             </button>
           )}
         </header>
+        <LibraryFolders childrenPaths={subfolders} onSelect={onSelectFolder}
+          parent={directory && directory.slice(0, directory.lastIndexOf("/")) !== folder?.directory
+            ? directory.slice(0, directory.lastIndexOf("/")) : null} />
         {trashError && (
           <p role="alert" className="mb-4 text-danger">
             {trashError}
@@ -134,7 +145,7 @@ export function EntryLibrary({
               {zhCN.workFolders.retry}
             </button>
           </div>
-        ) : result.cards.length === 0 ? (
+        ) : result.cards.length === 0 ? subfolders.length ? null : (
           <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed border-line text-ink-soft">
             <BookOpen size={24} strokeWidth={1.3} className="text-accent" />
             <p className="px-3 text-center">{directory ? t.empty : t.emptyRoot}</p>

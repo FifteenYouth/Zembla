@@ -146,7 +146,14 @@ fn shelf_for_path(path: &str, roots: &[String]) -> Option<String> {
             && rel_key.contains('/')
         {
             let root_depth = root.split('/').count();
-            return path.split('/').nth(root_depth).map(str::to_owned);
+            let relative = path
+                .split('/')
+                .skip(root_depth)
+                .collect::<Vec<_>>()
+                .join("/");
+            return relative
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_owned());
         }
     }
     None
@@ -228,8 +235,17 @@ pub fn extract_material(
     start_line: Option<u32>,
     end_line: Option<u32>,
 ) -> Result<ExtractedMaterial> {
-    validate_material_path(manifest, path)?;
-    let bytes = root.read(path)?;
+    extract_reference(root, manifest, path.as_str(), start_line, end_line)
+}
+
+pub fn extract_reference(
+    root: &WorkRoot,
+    manifest: &Manifest,
+    reference: &str,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<ExtractedMaterial> {
+    let (path, bytes) = crate::attachment::read_reference(root, manifest, reference)?;
     if bytes.len() > MAX_MATERIAL_BYTES {
         return Err(Error::InvalidPath(format!(
             "资料文件「{}」超过 20 MiB 文本提取上限。",

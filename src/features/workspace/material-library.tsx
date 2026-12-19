@@ -1,3 +1,5 @@
+import { childFolders } from "./file-tree-paths";
+import { LibraryFolders } from "./library-folders";
 import { workFileDrag } from "./file-drag";
 import { Check, Copy, FileText, Folders, LoaderCircle, MessageSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +27,7 @@ export function MaterialLibrary({
   workId,
   folder,
   shelf,
+  onSelectFolder,
   revision = 0,
   onOpen,
   onAskAssistant,
@@ -32,6 +35,7 @@ export function MaterialLibrary({
   workId?: string;
   folder: WorkFolder | undefined;
   shelf: string | null;
+  onSelectFolder: (path: string | null) => void;
   revision?: number;
   onOpen: (path: string) => void;
   onAskAssistant?: (path: string) => void;
@@ -56,13 +60,15 @@ export function MaterialLibrary({
     };
   }, [workId, shelf, revision]);
 
+  const directory = folder && shelf ? folder.directory + "/" + shelf : null;
+  const subfolders = childFolders(folder, directory);
   const markdownFiles =
     folder?.files.filter(
-      (path) => /\.md$/i.test(path) && (shelf === null || materialShelfName(path, folder.directory) === shelf),
+      (path) => /\.md$/i.test(path) && materialShelfName(path, folder.directory) === shelf,
     ) ?? [];
   const markdownSet = new Set(markdownFiles.map((path) => path.toLowerCase()));
   const extraMaterials = nonMarkdownItems.filter(
-    (item) => !markdownSet.has(item.path.toLowerCase()),
+    (item) => (item.shelf ?? null) === shelf && !markdownSet.has(item.path.toLowerCase()),
   );
   const totalCount = markdownFiles.length + extraMaterials.length;
 
@@ -78,7 +84,10 @@ export function MaterialLibrary({
           </h1>
           <p className="text-[12px] text-ink-soft">{t.materialCount(totalCount)}</p>
         </header>
-        {totalCount === 0 ? (
+        <LibraryFolders childrenPaths={subfolders}
+          parent={directory?.slice(0, directory.lastIndexOf("/")) ?? null}
+          onSelect={(path) => onSelectFolder(path.slice((folder?.directory.length ?? 0) + 1) || null)} />
+        {totalCount === 0 ? subfolders.length ? null : (
           <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-line text-ink-soft">
             <Folders size={24} strokeWidth={1.3} className="text-accent" />
             <p>{t.noMaterials}</p>
