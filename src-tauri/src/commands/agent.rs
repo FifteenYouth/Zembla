@@ -470,12 +470,14 @@ impl Drop for RequestGuard {
 struct LogPermit(Arc<AtomicUsize>);
 impl LogPermit {
     fn try_acquire(slots: &Arc<AtomicUsize>) -> Option<Self> {
-        slots
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < 4).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| Self(Arc::clone(slots)))
+        let mut n = slots.load(Ordering::Relaxed);
+        while n < 4 {
+            match slots.compare_exchange_weak(n, n + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Some(Self(Arc::clone(slots))),
+                Err(current) => n = current,
+            }
+        }
+        None
     }
 }
 impl Drop for LogPermit {
