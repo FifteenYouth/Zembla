@@ -19,6 +19,7 @@ import { zhCN } from "../i18n/zh-CN";
 import {
   agentApplyChange,
   agentOrganizeApply,
+  agentProjectMemory,
   agentListMaterials,
   closeWork,
   createWorkDraft,
@@ -207,6 +208,18 @@ export function App({
   const selectSkillNode = useSkillTreeStore((s) => s.select);
   const resetSkillTree = useSkillTreeStore((s) => s.reset);
   const workId = work?.id ?? null;
+  const savedHash = useEditorStore((s) => s.baseHash);
+  const readOnly = work?.read_only ?? true;
+  useEffect(() => {
+    if (!workId || readOnly) return;
+    // Saved revisions only. Never use the dirty editor buffer or a pending proposal.
+    const timer = window.setTimeout(() => {
+      void agentProjectMemory(workId, 800).catch((err: unknown) =>
+        console.warn("作品记忆刷新失败；下次读取会重试。", err),
+      );
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [workId, readOnly, savedHash, folderRevision, updatedTitle]);
 
   useEffect(() => {
     if (!workId) {

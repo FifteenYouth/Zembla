@@ -835,6 +835,13 @@ export const agentApplyChange = async (
   z.string().parse(await call(() => commands.agentApplyChange(workId, area, changeId, approval)));
 export const agentDiscardChange = (changeId: string) =>
   call(() => commands.agentDiscardChange(changeId));
+export const agentSearchWorkDecisions = async (workId: string, query: string) =>
+  z.array(z.string()).max(4).parse(await call(() => commands.agentSearchWorkDecisions(workId, query)));
+
+export const agentProjectMemory = async (workId: string, maxChars: number, passage?: {
+  path: string; base_hash: string; start_line: number; end_line: number; quote: string; summary: string;
+}) => z.string().max(8000).parse(await call(() => commands.agentProjectMemory(workId, passage ? JSON.stringify(passage) : null, maxChars)));
+
 export const agentGetWorkOverview = async (workId: string, area: string) =>
   agentWorkOverviewSchema.parse(await call(() => commands.agentGetWorkOverview(workId, area)));
 export const agentSearchEntries = async (

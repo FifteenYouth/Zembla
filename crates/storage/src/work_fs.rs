@@ -22,7 +22,7 @@
 use crate::{Error, Result};
 use std::{
     fs, io,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -95,6 +95,31 @@ impl WorkRoot {
         let file = open_file_nofollow(&chain.path.join(name))?;
         let mut bytes = Vec::with_capacity(max_bytes.min(4096));
         file.take(max_bytes as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Read at most one bounded window from the end, without following links.
+    /// Drop a leading partial line if complete lines follow. For a single long
+    /// UTF-8 paragraph keep the suffix starting at a code point boundary.
+    pub(crate) fn read_tail_lines(&self, path: &WorkPath, max_bytes: usize) -> Result<Vec<u8>> {
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let mut file = open_file_nofollow(&chain.path.join(name))?;
+        let offset = file.metadata()?.len().saturating_sub(max_bytes as u64);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64).read_to_end(&mut bytes)?;
+        if offset > 0 {
+            let start = bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .filter(|i| i + 1 < bytes.len())
+                .map_or_else(
+                    || bytes.iter().take_while(|b| (**b & 0xc0) == 0x80).count(),
+                    |i| i + 1,
+                );
+            bytes.drain(..start);
+        }
         Ok(bytes)
     }
 
@@ -359,6 +384,17 @@ impl WorkRoot {
         walk_dir(&self.root, "", root_guard, &mut files, &mut summary)?;
         files.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
         Ok((files, summary))
+    }
+
+    // The caller chooses the fixed filename; never route generic agent file tools here.
+    pub(crate) fn with_private_metadata<T>(
+        &self,
+        run: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let chain = self.walk(&[PRIVATE_DIR], false)?;
+        run(&Self {
+            root: chain.path.clone(),
+        })
     }
 
     /// Hold the root and both directory guards for the entire private operation.

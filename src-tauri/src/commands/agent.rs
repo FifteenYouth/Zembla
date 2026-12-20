@@ -1171,9 +1171,28 @@ pub async fn agent_update_session(
             check_endpoint(&config, &route.endpoint)?;
         }
         let manager = manager.lock().map_err(|_| busy())?;
-        let (work, _) = active(&manager, &work_id)?;
+        let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
-        session_json(conversations::update(work.db(), area, &id, update)?)
+        let decision_changed = matches!(
+            &update,
+            conversations::Update::SaveDecision { .. }
+                | conversations::Update::RemoveDecision { .. }
+        );
+        let result = conversations::update(work.db(), area, &id, update)?;
+        if decision_changed
+            && let Err(e) = agent::project_memory::reconcile(
+                &root,
+                work.db(),
+                work.manifest(),
+                false,
+                None,
+                800,
+            )
+        {
+            // Decision is already committed; preserve it and retry memory before next request.
+            tracing::warn!(error = %e, "作品决定已保存，作品记忆稍后重建");
+        }
+        session_json(result)
     })
     .await
 }
@@ -1947,6 +1966,59 @@ pub async fn agent_apply_change(
         };
         pending.remove(&change_id);
         Ok(saved.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_search_work_decisions(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    query: String,
+) -> Result<Vec<String>, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        Ok(agent::project_memory::search_decisions(work.db(), &query)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_project_memory(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    passage: Option<String>,
+    max_chars: u32,
+) -> Result<String, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let update = match passage {
+            None => None,
+            Some(s) => {
+                super::file::ensure_writable(work.read_only())?;
+                if s.len() > 4096 {
+                    return Err(AppError::new(ErrorCode::Parse, "作品摘记过长。"));
+                }
+                Some(
+                    serde_json::from_str(&s)
+                        .map_err(|_| AppError::new(ErrorCode::Parse, "作品摘记格式错误。"))?,
+                )
+            }
+        };
+        Ok(agent::project_memory::reconcile(
+            &root,
+            work.db(),
+            work.manifest(),
+            work.read_only(),
+            update,
+            max_chars,
+        )?)
     })
     .await
 }

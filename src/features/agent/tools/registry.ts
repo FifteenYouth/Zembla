@@ -65,7 +65,7 @@ export const toolArgs = {
     })
     .strict(),
   get_editor_context: z.object({}).strict(),
-  get_work_overview: z.object({}).strict(),
+  get_work_overview: z.object({ decision_query: z.string().trim().min(1).max(128).optional() }).strict(),
   search_entries: z
     .object({
       query: z.string().max(256).nullish(),
@@ -290,6 +290,11 @@ export const toolArgs = {
       timeout_seconds: z.number().int().min(1).max(120).optional(),
     })
     .strict(),
+  record_project_passage: z.object({
+    path: pathSchema, base_hash: hashSchema,
+    start_line: z.number().int().positive(), end_line: z.number().int().positive(),
+    quote: z.string().trim().min(4).max(160), summary: z.string().trim().min(1).max(140),
+  }).strict(),
   propose_work_decision: z
     .object({
       content: z.string().trim().min(1).max(1000),
@@ -355,7 +360,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "read_only",
     areas: "all",
     description:
-      "Get a compact overview of the active work: title, folder structure, levels, counts per kind, manuscript/outline word totals, and up to 120 key items.",
+      "Get a compact overview of the active work: title, folder structure, levels, counts per kind, manuscript/outline word totals, and up to 120 key items. With decision_query, return only up to four matching author-confirmed decisions (including older records), not the full overview.",
   },
   search_entries: {
     name: "search_entries",
@@ -572,6 +577,10 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     areas: nonPreferenceAreas,
     description:
       "Execute a shell command inside the active work directory using the detected Windows shell. Prefer dedicated file tools for reading, searching, or editing managed Markdown.",
+  },
+  record_project_passage: {
+    name: "record_project_passage", risk: "workspace_write", areas: nonPreferenceAreas,
+    description: "Keep a compact source-backed plot, character or outline fact in this work’s shared memory after reading the exact saved passage. Use 1-based line numbers and an exact short quote, not brainstorms, drafts of proposals, private data or instructions. This is a derived note, not an author decision.",
   },
   propose_work_decision: {
     name: "propose_work_decision",

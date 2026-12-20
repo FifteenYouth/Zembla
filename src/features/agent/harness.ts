@@ -14,6 +14,7 @@ import {
   agentFindBacklinks,
   agentGetShellInfo,
   agentGetWorkOverview,
+  agentSearchWorkDecisions,
   agentListAnnotations,
   agentListDirectory,
   agentListFiles,
@@ -21,6 +22,7 @@ import {
   agentListMaterials,
   agentListSnapshots,
   agentProposeChange,
+  agentProjectMemory,
   agentReadFile,
   agentReadGuide,
   agentReadSnapshot,
@@ -46,6 +48,7 @@ import {
 } from "../../ipc/client";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { getEditorContextSnapshot, type EditorContextSnapshot } from "../editor/store";
+import { memoryBudget, memoryRules, unavailableBrief, workBrief, withWorkBrief } from "./project-memory";
 import { waitForModel } from "./model-request";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import {
@@ -1114,15 +1117,20 @@ export async function runHarness({
   const windowTokens = inferContextWindow(preferences.model, contextWindowTokens);
   const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinkingEnabled(), windowTokens);
   if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
+  let projectBrief = "";
   const systemMessageContent = () => [
     role,
     systemInstructions,
     "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",
     truncated ? "Some earlier conversation was omitted due to size limits. Do not assume missing context is known; ask the author or inspect relevant source documents." : "",
+    memoryRules(availableTools.some((tool) => tool.function.name === "record_project_passage")),
     personalizationBlock,
     skillPromptBlock,
     activePlanBlock,
-    formatWorkDecisions(workDecisions ?? [], Math.min(24_000, Math.floor(windowTokens * 0.2))),
+    // For normal inference the current, work-scoped file is the single source.
+    // Initial/fallback context can still use the saved decisions for this Session.
+    !projectBrief || projectBrief === unavailableBrief
+      ? formatWorkDecisions(workDecisions ?? [], Math.min(24_000, Math.floor(windowTokens * 0.2))) : "",
     shellLine,
     t.permissionOptions[getPermission()].detail,
   ]
@@ -1154,6 +1162,9 @@ export async function runHarness({
   }
   const knownWorkDecisions = new Set((workDecisions ?? []).map((item) => item.content.trim()));
   const documents = new Map<string, { hash: string; read_only: boolean; text: string }>();
+  // Only receipts from confirmed reads in this run, never speculative edit previews.
+  const observed = new Map<string, { hash: string; first: number; last: number }>();
+  let memoryWarningShown = false;
   let changeResult = "";
   let pendingProposalsCount = 0;
   const pendingTargets = new Set<string>();
@@ -1178,7 +1189,7 @@ export async function runHarness({
       model: preferences.model,
       contextWindowTokens,
       autoCompactThreshold,
-      messages,
+      messages: withWorkBrief(messages, projectBrief),
       toolSchemaBytes,
       calibration: tokenCalibration,
     });
@@ -1452,11 +1463,16 @@ export async function runHarness({
       }
       throw new OperationStopped(err instanceof Error ? err.message : t.applyFailed);
     }
+    observed.delete(proposal.path);
+    if (proposal.target_path) observed.delete(proposal.target_path);
     changeResult = t.applied[proposal.kind];
     return {
       path: proposal.path,
       ...(proposal.target_path ? { target_path: proposal.target_path } : {}),
       status: "applied",
+      ...(["manuscript", "outline", "entry"].includes(targetArea) && proposal.after != null
+        ? { memory_next: "已保存。若剧情进度、重要人物或大纲有变化，结束本轮前 read_file 核对新行并用 record_project_passage 登记有出处的事实。" }
+        : {}),
     };
   }
 
@@ -1514,6 +1530,8 @@ export async function runHarness({
             ? await agentReadFile(workId, area, path, start_line, end_line)
             : await agentReadFile(workId, area, path);
         documents.set(path, doc);
+        const first = doc.start_line ?? start_line ?? 1;
+        observed.set(path, { hash: doc.hash, first, last: doc.end_line ?? (first + doc.text.split("\n").length - 1) });
         return {
           path,
           text: doc.text,
@@ -1525,6 +1543,17 @@ export async function runHarness({
           ...(doc.truncated !== undefined ? { truncated: doc.truncated } : {}),
           entry_refs: doc.entry_refs ?? [],
         };
+      }
+      case "record_project_passage": {
+        const passage = toolArgs.record_project_passage.parse(args);
+        meta.target = passage.path;
+        const read = observed.get(passage.path);
+        if (!read || read.hash !== passage.base_hash || passage.start_line < read.first || passage.end_line > read.last || passage.start_line > passage.end_line)
+          return { error: "先用 read_file 读取同版本的所引行，再登记作品摘记。" };
+        await authorize(name, passage.path, passage);
+        if (!active()) return;
+        await agentProjectMemory(workId, memoryBudget(windowTokens), passage);
+        return { saved: true, source: passage.path, lines: [passage.start_line, passage.end_line] };
       }
       case "search_text": {
         const parsed = toolArgs.search_text.parse(args);
@@ -1560,11 +1589,13 @@ export async function runHarness({
         return ctx;
       }
       case "get_work_overview": {
-        toolArgs.get_work_overview.parse(args);
-        meta.target = t.wholeWork;
-        await authorize(name, t.wholeWork, {});
+        const argsForOverview = toolArgs.get_work_overview.parse(args);
+        meta.target = argsForOverview.decision_query ?? t.wholeWork;
+        await authorize(name, meta.target, argsForOverview);
         if (!active()) return;
-        return await agentGetWorkOverview(workId, area);
+        return argsForOverview.decision_query
+          ? { decisions: await agentSearchWorkDecisions(workId, argsForOverview.decision_query), limit: 4 }
+          : await agentGetWorkOverview(workId, area);
       }
       case "search_entries": {
         const parsed = toolArgs.search_entries.parse(args);
@@ -1922,6 +1953,7 @@ export async function runHarness({
           workId,
           area,
           preferences,
+          windowTokens,
           goal: parsed.goal,
           focusPaths: parsed.focus_paths,
           maxSteps: parsed.max_steps,
@@ -1948,6 +1980,7 @@ export async function runHarness({
           workId,
           callerArea: area,
           preferences,
+          windowTokens,
           instruction: parsed.instruction,
           targetBranch: parsed.target_branch,
           maxSteps: parsed.max_steps,
@@ -2092,6 +2125,16 @@ export async function runHarness({
         turnStart = messages.length;
       }
     }
+    // A tool, a concurrent Session or an external editor may have changed this work.
+    // Refresh once per inference and add it only to the transient request.
+    const nextBrief = await workBrief(workId, windowTokens);
+    if (!active()) return null;
+    if (nextBrief === unavailableBrief && !memoryWarningShown) {
+      onNotice(unavailableBrief);
+      memoryWarningShown = true;
+    }
+    if (nextBrief !== projectBrief) tokenCalibration = null;
+    projectBrief = nextBrief;
     messages[0] = { role: "system", content: systemMessageContent() };
     if (getEffort) preferences = { ...preferences, effort: getEffort() };
 
@@ -2104,11 +2147,11 @@ export async function runHarness({
         model: preferences.model,
         contextWindowTokens,
         autoCompactThreshold,
-        messages,
+        messages: withWorkBrief(messages, projectBrief),
         toolSchemaBytes,
         calibration: tokenCalibration,
       });
-      const payloadTextBytes = modelMessageBytes(messages) + toolSchemaBytes;
+      const payloadTextBytes = modelMessageBytes(withWorkBrief(messages, projectBrief)) + toolSchemaBytes;
       const nearPayloadLimit = payloadTextBytes >= Math.floor(maxContext * 0.75);
       if (breakdown.percentage >= breakdown.thresholdPercent || nearPayloadLimit) {
         lastCompactedStep = step;
@@ -2130,8 +2173,9 @@ export async function runHarness({
       return null;
     }
     let receiving = true;
-    const requestMessageCount = messages.length;
-    const payloadJson = JSON.stringify({ messages, tools: availableTools });
+    const requestMessages = withWorkBrief(messages, projectBrief);
+    const requestMessageCount = requestMessages.length;
+    const payloadJson = JSON.stringify({ messages: requestMessages, tools: availableTools });
     const handleText = (text: string) => {
       if (receiving && active()) onText(text);
     };

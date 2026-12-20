@@ -251,6 +251,8 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::agent::agent_propose_change,
             commands::agent::agent_apply_change,
             commands::agent::agent_discard_change,
+            commands::agent::agent_search_work_decisions,
+            commands::agent::agent_project_memory,
             commands::agent::agent_get_work_overview,
             commands::agent::agent_search_entries,
             commands::agent::agent_find_backlinks,
