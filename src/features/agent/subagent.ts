@@ -3,7 +3,6 @@ import { parseAssistantReply, toolCallsSchema } from "./tool-calls";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   agentCheckLinks,
-  agentComplete,
   agentCountWords,
   agentDiffSnapshots,
   agentExtractMaterial,
@@ -29,7 +28,8 @@ import {
 } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { getEffectiveAgentName, useAgentProfiles } from "../settings/store";
-import { waitForModel } from "./model-request";
+import { requestWithInference, type InferenceListener } from "./live-inference";
+import { stepMetricsSchema, type StepMetrics } from "./context";
 import { toolArgs, toolRegistry, type ToolName } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 
@@ -116,6 +116,7 @@ const assistantSchema = z.object({
   content: z.string().nullish(),
   tool_calls: toolCallsSchema.optional(),
   reasoning_content: z.string().nullish(),
+  _metrics: stepMetricsSchema.optional(),
 });
 
 type SubagentMessage =
@@ -223,6 +224,8 @@ export async function runResearchSubagent({
   maxSteps = 6,
   signal,
   onProgress,
+  onInference,
+  onMetrics,
 }: {
   workId: string;
   area: WorkspaceArea;
@@ -231,6 +234,8 @@ export async function runResearchSubagent({
   focusPaths?: string[] | undefined;
   maxSteps?: number | undefined;
   signal?: AbortSignal | undefined;
+  onInference?: InferenceListener | undefined;
+  onMetrics?: ((metrics: StepMetrics, visibleText: string) => void) | undefined;
   onProgress?: (step: number, maxSteps: number, toolName: ToolName, target: string) => void;
 }): Promise<ResearchSubagentResult> {
   const stepsCap = Math.min(Math.max(1, maxSteps), 10);
@@ -394,16 +399,12 @@ export async function runResearchSubagent({
     }
     stepsUsed = step + 1;
     const stepPayload = JSON.stringify({ messages, tools });
-    const raw = await waitForModel(
-      signal
-        ? agentComplete(stepPayload, preferences, () => {}, undefined, signal)
-        : agentComplete(stepPayload, preferences, () => {}),
-      signal,
-    );
+    const raw = await requestWithInference({ input: stepPayload, preferences, signal, onInference });
     if (signal?.aborted) {
       throw new Error(zhCN.agent.stopped);
     }
     const parsed = parseAssistantReply(raw, assistantSchema);
+    if (parsed._metrics) onMetrics?.(parsed._metrics, [parsed.content, parsed.reasoning_content].filter(Boolean).join("\n"));
     if (!parsed.tool_calls?.length) {
       const content = parsed.content?.trim() || zhCN.agent.emptyReply;
       const findings = content.length > 8192 ? `${content.slice(0, 8192)}\n…` : content;
@@ -467,6 +468,8 @@ export async function runGuideSubagent({
   isCurrent,
   proposeGuideChange,
   onProgress,
+  onInference,
+  onMetrics,
 }: {
   workId: string;
   callerArea: WorkspaceArea;
@@ -481,6 +484,8 @@ export async function runGuideSubagent({
     request: AgentChangeRequest,
     documents: GuideDocumentMap,
   ) => Promise<Record<string, unknown> | undefined>;
+  onInference?: InferenceListener | undefined;
+  onMetrics?: ((metrics: StepMetrics, visibleText: string) => void) | undefined;
   onProgress?: (step: number, maxSteps: number, toolName: ToolName, target: string) => void;
 }): Promise<GuideSubagentResult> {
   const stepsCap = Math.min(Math.max(1, maxSteps), 10);
@@ -618,16 +623,12 @@ export async function runGuideSubagent({
     }
     stepsUsed = step + 1;
     const stepPayload = JSON.stringify({ messages, tools });
-    const raw = await waitForModel(
-      signal
-        ? agentComplete(stepPayload, preferences, () => {}, undefined, signal)
-        : agentComplete(stepPayload, preferences, () => {}),
-      signal,
-    );
+    const raw = await requestWithInference({ input: stepPayload, preferences, signal, onInference });
     if (signal?.aborted || !isCurrent()) {
       throw new Error(zhCN.agent.stopped);
     }
     const parsed = parseAssistantReply(raw, assistantSchema);
+    if (parsed._metrics) onMetrics?.(parsed._metrics, [parsed.content, parsed.reasoning_content].filter(Boolean).join("\n"));
     if (!parsed.tool_calls?.length) {
       const content = parsed.content?.trim() || zhCN.agent.emptyReply;
       return {

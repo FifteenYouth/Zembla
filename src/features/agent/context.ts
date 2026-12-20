@@ -1,21 +1,31 @@
+import { z } from "zod";
+import type { InferenceEvent } from "./live-inference";
 import type { AgentSession, AgentToolEvent } from "../../ipc/client";
 import type { AgentPlan, ChatMessage } from "./harness";
 import { IMAGE_BYTE_ESTIMATE, modelContentText, type ModelContentPart } from "./attachments";
 
-export interface StepMetrics {
-  prompt_tokens?: number | null | undefined;
-  completion_tokens?: number | null | undefined;
-  total_tokens?: number | null | undefined;
-  cached_tokens?: number | null | undefined;
-  ttft_ms?: number | null | undefined;
-  duration_ms?: number | null | undefined;
-}
+export const stepMetricsSchema = z.object({
+  prompt_tokens: z.number().nullish(),
+  completion_tokens: z.number().nullish(),
+  total_tokens: z.number().nullish(),
+  cached_tokens: z.number().nullish(),
+  ttft_ms: z.number().nullish(),
+  duration_ms: z.number().nullish(),
+  decode_ms: z.number().nullish(),
+});
+export type StepMetrics = z.infer<typeof stepMetricsSchema>;
 
 export interface SessionTelemetry {
   lastTokPerSec: number | null;
+  speedSource: "reported" | "estimate" | null;
+  speedWindow: "generation" | "request" | null;
+  inferenceActive: boolean;
+  liveTokPerSec: number | null;
   lastTtftSec: number | null;
   lastCacheRatio: number | null;
   avgCacheRatio: number | null;
+  cachePromptTokens: number;
+  cacheHitTokens: number;
   cacheSampleCount: number;
   lastPromptTokens: number | null;
   lastCompletionTokens: number | null;
@@ -35,9 +45,15 @@ export interface ContextBreakdown {
 export function emptyTelemetry(): SessionTelemetry {
   return {
     lastTokPerSec: null,
+    speedSource: null,
+    speedWindow: null,
+    inferenceActive: false,
+    liveTokPerSec: null,
     lastTtftSec: null,
     lastCacheRatio: null,
     avgCacheRatio: null,
+    cachePromptTokens: 0,
+    cacheHitTokens: 0,
     cacheSampleCount: 0,
     lastPromptTokens: null,
     lastCompletionTokens: null,
@@ -62,7 +78,11 @@ export function inferContextWindow(model: string, overrideTokens?: number | null
 }
 
 export function estimateTextTokens(text: string): number {
-  if (!text) return 0;
+  return text ? Math.max(1, Math.ceil(estimateTextTokenWeight(text))) : 0;
+}
+
+// Fractional weights can be summed across arbitrarily small stream chunks.
+export function estimateTextTokenWeight(text: string): number {
   let cjk = 0;
   let other = 0;
   for (let i = 0; i < text.length; i++) {
@@ -78,7 +98,7 @@ export function estimateTextTokens(text: string): number {
       other += 1;
     }
   }
-  return Math.max(1, Math.ceil(cjk * 1.1 + other / 3.6));
+  return cjk * 1.1 + other / 3.6;
 }
 
 export function formatCompactTokens(tokens: number): string {
@@ -92,56 +112,69 @@ export function formatCompactTokens(tokens: number): string {
   return `${value}`;
 }
 
+export function updateInference(prev: SessionTelemetry, event: InferenceEvent): SessionTelemetry {
+  switch (event.kind) {
+    case "started":
+      return {
+        ...prev, inferenceActive: true, liveTokPerSec: null, lastTokPerSec: null,
+        lastTtftSec: null, speedSource: null, speedWindow: null, lastCacheRatio: null,
+        lastPromptTokens: null, lastCompletionTokens: null,
+      };
+    case "sample":
+      return prev.inferenceActive ? { ...prev, liveTokPerSec: event.tokensPerSecond } : prev;
+    case "ended":
+      return { ...prev, inferenceActive: false, liveTokPerSec: null };
+  }
+}
+
+const count = (value: number | null | undefined) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const percent = (part: number, total: number) => Number(((100 * part) / total).toFixed(1));
+
 export function recordStepMetrics(
   prev: SessionTelemetry,
   metrics: StepMetrics,
   fallbackOutputText: string,
 ): SessionTelemetry {
-  const completionTokens =
-    typeof metrics.completion_tokens === "number" && metrics.completion_tokens > 0
-      ? metrics.completion_tokens
-      : estimateTextTokens(fallbackOutputText);
-  const promptTokens =
-    typeof metrics.prompt_tokens === "number" && metrics.prompt_tokens > 0
-      ? metrics.prompt_tokens
-      : prev.lastPromptTokens;
-  const ttftMs = typeof metrics.ttft_ms === "number" && metrics.ttft_ms >= 0 ? metrics.ttft_ms : null;
-  const durationMs =
-    typeof metrics.duration_ms === "number" && metrics.duration_ms > 0 ? metrics.duration_ms : null;
+  const reported = count(metrics.completion_tokens);
+  const output = reported ?? (fallbackOutputText ? estimateTextTokens(fallbackOutputText) : null);
+  const prompt = count(metrics.prompt_tokens);
+  const cached = count(metrics.cached_tokens);
+  const ttftMs = count(metrics.ttft_ms);
+  const elapsed = count(metrics.duration_ms);
+  // Older replies did not distinguish the last output from the end-of-stream
+  // usage frame. Keep their former whole-decode estimate, but never fabricate a
+  // stream interval from an explicit null (e.g. a non-streaming response).
+  const decode = count(metrics.decode_ms) ?? (
+    metrics.decode_ms === undefined && elapsed !== null && ttftMs !== null && elapsed > ttftMs + 50
+      ? elapsed - ttftMs : null
+  );
+  const duration = decode && elapsed !== null && decode <= elapsed ? decode : elapsed;
+  const lastTokPerSec = duration && output !== null
+    ? Number(((output * 1000) / duration).toFixed(1)) : null;
 
-  let lastTokPerSec = prev.lastTokPerSec;
-  if (durationMs !== null && completionTokens > 0) {
-    const decodeMs =
-      ttftMs !== null && durationMs > ttftMs + 50 ? durationMs - ttftMs : durationMs;
-    lastTokPerSec = Number(((completionTokens * 1000) / Math.max(decodeMs, 50)).toFixed(1));
+  let { cachePromptTokens, cacheHitTokens, cacheSampleCount } = prev;
+  let lastCacheRatio = null;
+  if (prompt && cached !== null && cached <= prompt) {
+    lastCacheRatio = percent(cached, prompt);
+    cachePromptTokens += prompt;
+    cacheHitTokens += cached;
+    cacheSampleCount++;
   }
-
-  const lastTtftSec = ttftMs !== null ? Number((ttftMs / 1000).toFixed(2)) : prev.lastTtftSec;
-
-  let lastCacheRatio = prev.lastCacheRatio;
-  let avgCacheRatio = prev.avgCacheRatio;
-  let cacheSampleCount = prev.cacheSampleCount;
-  if (
-    typeof metrics.prompt_tokens === "number" &&
-    metrics.prompt_tokens > 0 &&
-    typeof metrics.cached_tokens === "number" &&
-    metrics.cached_tokens >= 0
-  ) {
-    const ratio = Math.min(100, (metrics.cached_tokens / metrics.prompt_tokens) * 100);
-    lastCacheRatio = Number(ratio.toFixed(1));
-    const prevSum = (avgCacheRatio ?? 0) * cacheSampleCount;
-    cacheSampleCount += 1;
-    avgCacheRatio = Number(((prevSum + ratio) / cacheSampleCount).toFixed(1));
-  }
-
   return {
+    ...prev,
+    inferenceActive: false, liveTokPerSec: null,
     lastTokPerSec,
-    lastTtftSec,
+    speedSource: lastTokPerSec === null ? null : reported === null ? "estimate" : "reported",
+    speedWindow: lastTokPerSec === null ? null : duration === decode ? "generation" : "request",
+    lastTtftSec: ttftMs === null ? null : Number((ttftMs / 1000).toFixed(2)),
     lastCacheRatio,
-    avgCacheRatio,
+    avgCacheRatio: cachePromptTokens ? percent(cacheHitTokens, cachePromptTokens) : null,
+    cachePromptTokens,
+    cacheHitTokens,
     cacheSampleCount,
-    lastPromptTokens: promptTokens,
-    lastCompletionTokens: completionTokens > 0 ? completionTokens : prev.lastCompletionTokens,
+    lastPromptTokens: prompt,
+    lastCompletionTokens: output,
   };
 }
 

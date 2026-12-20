@@ -6,14 +6,16 @@
 
 mod compatible;
 mod credentials;
+mod diagnostics;
 pub mod error;
 pub mod web;
 
 pub use compatible::{
     CancelToken, Config, MAX_RESPONSE_BYTES, Provider, RequestOptions, StreamDelta, complete,
-    complete_cancellable, list_models,
+    complete_cancellable, complete_recorded, list_models,
 };
 pub use credentials::{clear_key, clear_search_key, has_key, save_key};
+pub use diagnostics::{CompletionTrace, completion_error_kind};
 pub use error::{Error, Result};
 pub use web::{
     WebFetchOutput, WebSearchConfig, WebSearchItem, WebSearchOutput, WebSearchProvider,

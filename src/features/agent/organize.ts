@@ -1,14 +1,13 @@
 import { z } from "zod";
 import { zhCN } from "../../i18n/zh-CN";
 import {
-  agentComplete,
   agentOrganizeInventory,
   agentOrganizeRead,
   type AgentSession,
   type OrganizeFile,
 } from "../../ipc/client";
-import { estimateTextTokens, inferContextWindow } from "./context";
-import { waitForModel } from "./model-request";
+import { estimateTextTokens, inferContextWindow, stepMetricsSchema, type StepMetrics } from "./context";
+import { requestWithInference, type InferenceListener } from "./live-inference";
 
 const t = zhCN.agent.organize;
 export const organizerTargets = ["manuscript", "outline", "entry", "material"] as const;
@@ -47,6 +46,8 @@ const replySchema = z.object({
   role: z.literal("assistant"),
   content: z.string(),
   _finish_reason: z.string().nullish(),
+  _metrics: stepMetricsSchema.optional(),
+  reasoning_content: z.string().nullish(),
   tool_calls: z.array(z.unknown()).max(0).nullish(),
 });
 
@@ -113,6 +114,8 @@ export async function suggestOrganization(
     contextWindow?: number | null | undefined;
     maxOutput?: number | null | undefined;
     onProgress?: (text: string) => void;
+    onInference?: InferenceListener | undefined;
+    onMetrics?: ((metrics: StepMetrics, visibleText: string) => void) | undefined;
   } = {},
 ): Promise<{ plan: Organization | null; text: string }> {
   const files = await agentOrganizeInventory(workId);
@@ -138,13 +141,11 @@ export async function suggestOrganization(
       ],
       tools: [],
     });
-    const raw = await waitForModel(
-      agentComplete(payload, preferences, () => {}, undefined, signal),
-      signal,
-    );
+    const raw = await requestWithInference({ input: payload, preferences, signal, onInference: options.onInference });
     signal.throwIfAborted();
     try {
       const reply = replySchema.parse(JSON.parse(raw));
+      if (reply._metrics) options.onMetrics?.(reply._metrics, [reply.content, reply.reasoning_content].filter(Boolean).join("\n"));
       if (reply._finish_reason === "length") throw new Error();
       const body = reply.content
         .trim()

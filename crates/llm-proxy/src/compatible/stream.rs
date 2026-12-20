@@ -3,7 +3,7 @@ use super::{
     attach_metrics, parse_completion, parse_usage, response_parse_error, saturating_ms,
     split_reply_chunks, upstream_error,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, diagnostics::CompletionTrace};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -63,7 +63,10 @@ struct Reply<'a> {
     stored_bytes: usize,
     finish_reason: Option<String>,
     usage: Option<UsageInfo>,
+    raw_usage: Option<Value>,
+    record: bool,
     first_token_ms: Option<u32>,
+    last_token_ms: Option<u32>,
 }
 
 impl Reply<'_> {
@@ -81,7 +84,12 @@ impl Reply<'_> {
             return Err(upstream_error(error, self.secret));
         }
         if let Some(parsed_usage) = event.usage.as_ref().and_then(parse_usage) {
-            self.usage = Some(parsed_usage);
+            self.usage
+                .get_or_insert_with(UsageInfo::default)
+                .merge(parsed_usage);
+            if self.record {
+                self.raw_usage = event.usage;
+            }
         }
         let Some(choice) = event.choices.into_iter().flatten().next() else {
             return Ok(());
@@ -136,8 +144,10 @@ impl Reply<'_> {
         let has_token = !content.is_empty()
             || !reasoning.is_empty()
             || tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
-        if has_token && self.first_token_ms.is_none() {
-            self.first_token_ms = Some(saturating_ms(started.elapsed()));
+        if has_token {
+            let now = saturating_ms(started.elapsed());
+            self.first_token_ms.get_or_insert(now);
+            self.last_token_ms = Some(now);
         }
         if !content.is_empty() {
             self.content.push_str(&content);
@@ -170,15 +180,25 @@ impl Reply<'_> {
         Ok(())
     }
 
-    fn finish_with_duration(self, duration_ms: u32) -> Result<String> {
+    fn finish_with_duration(&self, duration_ms: u32) -> Result<String> {
         let first_token_ms = self.first_token_ms;
-        let usage = self.usage.clone();
+        let decode_ms = self
+            .last_token_ms
+            .zip(first_token_ms)
+            .and_then(|(last, first)| last.checked_sub(first))
+            .filter(|ms| *ms >= 50);
         let message = self.finish()?;
-        attach_metrics(&message, usage.as_ref(), first_token_ms, duration_ms)
+        attach_metrics(
+            &message,
+            self.usage.as_ref(),
+            first_token_ms,
+            duration_ms,
+            decode_ms,
+        )
     }
 
-    fn finish(self) -> Result<String> {
-        let finish_reason = self.finish_reason.ok_or_else(|| {
+    fn finish(&self) -> Result<String> {
+        let finish_reason = self.finish_reason.as_deref().ok_or_else(|| {
             Error::Parse(
                 "流式连接已结束，但没有收到 finish_reason，未执行未完成的工具调用。".into(),
             )
@@ -186,7 +206,7 @@ impl Reply<'_> {
         let has_partial_tools = self.tools.iter().any(Option::is_some);
         let mut calls = Vec::new();
         if finish_reason == "tool_calls" {
-            for tool in self.tools.into_iter().flatten() {
+            for tool in self.tools.iter().flatten() {
                 if tool.id.is_empty() || tool.name.is_empty() {
                     return Err(Error::Parse(
                         "流式工具调用缺少 id 或 function.name。".into(),
@@ -212,17 +232,53 @@ impl Reply<'_> {
 }
 
 pub(super) async fn read(
+    response: reqwest::Response,
+    started: Instant,
+    idle_timeout: Duration,
+    cancel: Option<&CancelToken>,
+    output: &mut (dyn FnMut(StreamDelta) + Send),
+    (secret, trace): (Option<&str>, Option<&mut CompletionTrace>),
+) -> Result<String> {
+    let mut reply = Reply {
+        secret,
+        record: trace.is_some(),
+        ..Reply::default()
+    };
+    let result = read_events(response, started, idle_timeout, cancel, output, &mut reply)
+        .await
+        .and_then(|()| reply.finish_with_duration(saturating_ms(started.elapsed())));
+    if let Some(trace) = trace {
+        let partial = result.is_err().then(||json!({
+            "role":"assistant",
+            "content":reply.content,
+            "reasoning_content":reply.reasoning,
+            "tool_calls":reply.tools.iter().flatten().map(|tool|json!({
+                "id":tool.id,"type":"function","function":{"name":tool.name,"arguments":tool.arguments}
+            })).collect::<Vec<_>>(),
+            "_metrics":{"ttft_ms":reply.first_token_ms,"last_token_ms":reply.last_token_ms,
+                        "duration_ms":saturating_ms(started.elapsed()), "reported_usage":reply.usage},
+        }));
+        trace.in_progress(
+            partial.as_ref(),
+            reply.raw_usage.as_ref(),
+            reply.finish_reason.as_deref(),
+            secret,
+        );
+        if let Ok(complete) = &result {
+            trace.replace_response(complete, false, secret);
+        }
+    }
+    result
+}
+
+async fn read_events(
     mut response: reqwest::Response,
     started: Instant,
     idle_timeout: Duration,
     cancel: Option<&CancelToken>,
     output: &mut (dyn FnMut(StreamDelta) + Send),
-    secret: Option<&str>,
-) -> Result<String> {
-    let mut reply = Reply {
-        secret,
-        ..Reply::default()
-    };
+    reply: &mut Reply<'_>,
+) -> Result<()> {
     let mut pending = Vec::new();
     let mut payload = Vec::new();
     loop {
@@ -255,7 +311,7 @@ pub(super) async fn read(
             let line = pending.strip_suffix(b"\r").unwrap_or(&pending);
             if line.is_empty() && !payload.is_empty() {
                 if payload == b"[DONE]" {
-                    return reply.finish_with_duration(saturating_ms(started.elapsed()));
+                    return Ok(());
                 }
                 reply.event(&payload, started, output)?;
                 payload.clear();
@@ -276,7 +332,7 @@ pub(super) async fn read(
             break;
         }
     }
-    reply.finish_with_duration(saturating_ms(started.elapsed()))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -344,11 +400,18 @@ mod tests {
                 &mut output,
             )
             .unwrap();
+        reply
+            .event(
+                br#"{"choices":[],"usage":{"completion_tokens":345}}"#,
+                started,
+                &mut output,
+            )
+            .unwrap();
         let message: serde_json::Value =
             serde_json::from_str(&reply.finish_with_duration(42).unwrap()).unwrap();
         assert_eq!(message["tool_calls"].as_array().unwrap().len(), 8);
         assert_eq!(message["_metrics"]["prompt_tokens"], 1200);
-        assert_eq!(message["_metrics"]["completion_tokens"], 340);
+        assert_eq!(message["_metrics"]["completion_tokens"], 345);
         assert_eq!(message["_metrics"]["cached_tokens"], 900);
         assert_eq!(message["_metrics"]["duration_ms"], 42);
         assert!(message["_metrics"]["ttft_ms"].is_number());

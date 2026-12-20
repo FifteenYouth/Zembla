@@ -24,6 +24,7 @@ import {
 } from "../../ipc/client";
 import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
+import type { InferenceEvent } from "./live-inference";
 import { compactConversation } from "./compaction";
 import { suggestOrganization, type Organization } from "./organize";
 import { parseSlashCommand } from "./skills-context";
@@ -32,6 +33,8 @@ import {
   emptyTelemetry,
   extractLatestPlan,
   recordStepMetrics,
+  updateInference,
+  type StepMetrics,
   type SessionTelemetry,
 } from "./context";
 import {
@@ -694,6 +697,13 @@ function createAgentSessionStore(
           });
           interrupt = new AbortController();
           onActivity();
+          const onInference = (event: InferenceEvent) => {
+            if (isCurrent()) set({ telemetry: updateInference(get().telemetry, event) });
+          };
+          const onMetrics = (metrics: StepMetrics, visibleText: string) => {
+            if (isCurrent() && !controller.signal.aborted)
+              set({ telemetry: recordStepMetrics(get().telemetry, metrics, visibleText) });
+          };
           let id = previous?.summary.id;
           try {
             const allSettings =
@@ -743,6 +753,8 @@ function createAgentSessionStore(
                 const result = await suggestOrganization(workId, organize.remainder, requestPreferences, controller.signal, {
                   contextWindow: activeAdvanced?.context_window_tokens,
                   maxOutput: activeAdvanced?.max_output_tokens,
+                  onInference,
+                  onMetrics,
                   onProgress: (streaming) => {
                     if (isCurrent() && !controller.signal.aborted) set({ streaming });
                   },
@@ -848,9 +860,8 @@ function createAgentSessionStore(
                 }
               },
               ...(onNavigate ? { onNavigate } : {}),
-              onMetrics: (metrics, visibleText) => {
-                set({ telemetry: recordStepMetrics(get().telemetry, metrics, visibleText) });
-              },
+              onInference,
+              onMetrics,
               onCompacted: (notice) => {
                 set({
                   progress: [...get().progress, notice],

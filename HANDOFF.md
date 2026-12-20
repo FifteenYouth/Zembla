@@ -7,6 +7,9 @@
 
 ## 本轮交接要点
 
+- **规划栏与模型诊断**。实时速度来自一秒内实际收到的正文/可见思考文本，500ms 采样。流结束优先使用 `completion_tokens` 和第一/最后有效输出之间的时间，无可靠间隔则用总用时。缓存兼容 `prompt_tokens_details.cached_tokens` 和 DeepSeek 的命中/未命中字段，不对缺失值补 0；汇总只统计缓存与 prompt 用量都有效的请求。依据：[OpenAI 流式用量](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)、[DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)、[OpenRouter 缓存用量](https://openrouter.ai/docs/guides/best-practices/prompt-caching#inspecting-cache-usage)。
+- **诊断隔离与复验**。在设置「隐私与权限」明确启用才捕获，模型代理构造真实请求体后过滤凭据，再交原生宿主用背景线程写入本机数据目录 `agent-request-logs/`。每个逻辑请求一份 JSON，含 HTTP 尝试状态/耗时及结束、失败或取消时可用的数据；不是网络抓包。`pnpm test` 的 Quill 入口验证两条并行会话切换仍各自显示；`cargo test -p zembla-llm-proxy` 覆盖回环重试/取消；`cargo test -p zembla-storage request_log` 检查默认关闭和保留边界。Windows 实机选真实服务商发送、停止流式回复、打开日志目录核对；不要用真实凭据或私密文稿作为 CI 测试资料。
+
 - **会话与模型**。在同一条历史会话内可以选择任意已启用服务商的模型。选中时恢复默认推理档位，允许再次调节。当前模型请求保持原路由，生成中切换模型会从下一轮起生效，包括已有队列。此时 Enter 加入队列，避免把给新模型的消息追加给原模型。后续请求会携带会话上下文，密钥由后端按新服务商读取。
 - **计划与恢复**。[会话状态](src/features/agent/store.ts) 在新请求开始时清空活动计划。请求未保存时恢复原计划。[会话存储](crates/storage/src/agent/conversations.rs) 区分 `append` 和 `continue_turn`，重开旧版会话时核对最近一次用户请求与计划的先后顺序。清空计划不影响历史消息或待确认的变更。
 - **升级方式**。本轮沿用现有会话表，未新增数据库迁移。旧附件仍从原位置读取。更新代码后重启桌面应用，使前端与 Rust 一起生效。
@@ -127,7 +130,7 @@ Cargo 使用项目内 `Build/rust/`。请勿再将 `CARGO_TARGET_DIR` 指向 `ta
 
 1. **数据库与事件预留**：`0001_init.sql` 中的 `proposals` 表（`work_snapshots` 与 `annotations` 已在 P2 接入）及 `events.rs` 中的 `work:validated`、`index:progress` 尚未接入界面流程；主界面暂无独立全库历史快照时间线页面。
 2. **兼容旧模块**：`src/features/tree/`（除复用的 `ActivityRailView`）、`src/features/preference/PreferencePanel.tsx` 与 `tree_*`/`hierarchy_*` 13 个命令保留以维持旧层级测试与兼容，当前主应用 `Preference` 已采用 [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)。
-3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**115 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
+3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10，共 **39 项工具**、**116 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
 
 ---
 

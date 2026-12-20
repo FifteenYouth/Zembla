@@ -6370,6 +6370,7 @@ name = "zembla-llm-proxy"
 version = "0.1.0"
 dependencies = [
  "keyring",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

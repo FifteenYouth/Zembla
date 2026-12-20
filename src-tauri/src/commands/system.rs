@@ -4,7 +4,8 @@ use crate::{
     error::{AppError, ErrorCode},
     state::WorkServices,
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
 #[specta::specta]
@@ -77,6 +78,7 @@ pub struct DesktopPreferences {
     pub backup_dir: String,
     pub backup_minutes: u32,
     pub shell: bool,
+    pub agent_request_logs: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -99,6 +101,7 @@ impl Default for DesktopPreferences {
             backup_dir: String::new(),
             backup_minutes: 0,
             shell: false,
+            agent_request_logs: false,
         }
     }
 }
@@ -125,6 +128,23 @@ impl DesktopPreferences {
         }
         Ok(())
     }
+}
+
+pub(super) fn agent_request_log_base(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
+    app.path()
+        .local_data_dir()
+        .map_err(|_| AppError::new(ErrorCode::Io, "无法找到本机模型请求日志目录。"))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_open_agent_request_logs(app: AppHandle) -> Result<(), AppError> {
+    let base = agent_request_log_base(&app)?;
+    let dir = super::agent::blocking(move || Ok(zembla_storage::request_log::open_folder(&base)?))
+        .await?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|_| AppError::new(ErrorCode::Io, "无法打开模型请求日志目录。"))
 }
 
 #[tauri::command]
