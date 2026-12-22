@@ -116,9 +116,14 @@ export function updateInference(prev: SessionTelemetry, event: InferenceEvent): 
   switch (event.kind) {
     case "started":
       return {
-        ...prev, inferenceActive: true, liveTokPerSec: null, lastTokPerSec: null,
-        lastTtftSec: null, speedSource: null, speedWindow: null, lastCacheRatio: null,
-        lastPromptTokens: null, lastCompletionTokens: null,
+        ...prev,
+        inferenceActive: true,
+        liveTokPerSec: null,
+        lastTokPerSec: null,
+        lastTtftSec: null,
+        speedSource: null,
+        speedWindow: null,
+        lastCacheRatio: null,
       };
     case "sample":
       return prev.inferenceActive ? { ...prev, liveTokPerSec: event.tokensPerSecond } : prev;
@@ -173,8 +178,8 @@ export function recordStepMetrics(
     cachePromptTokens,
     cacheHitTokens,
     cacheSampleCount,
-    lastPromptTokens: prompt,
-    lastCompletionTokens: output,
+    lastPromptTokens: prompt ?? prev.lastPromptTokens,
+    lastCompletionTokens: output ?? prev.lastCompletionTokens,
   };
 }
 

@@ -2886,7 +2886,7 @@ describe("一级目录导航", () => {
     }
   });
 
-  it("规划栏在无计划时也实时显示流速，并隔离两个同时生成的会话及其命中率", async () => {
+  it("上下文窗口弹窗在无计划时实时显示流速，且不渲染空的规划卡片，并隔离双会话命中率", async () => {
     const sessions = new Map<string, client.AgentSession>(["甲会话", "乙会话"].map((title, i) => {
       const id = `metric-${i}`;
       const value:client.AgentSession = {
@@ -2908,7 +2908,16 @@ describe("一级目录导航", () => {
     const requests:Sink[]=[];
     mocks.agentComplete.mockImplementation((_input,_prefs,push:Sink["push"])=>
       new Promise<string>((resolve)=>requests.push({push,resolve})));
-    const stat = (label:string) => container.querySelector(`details dd[aria-label="${label}"]`)?.textContent;
+    const openContextPopover = async () => {
+      const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="上下文窗口使用率"]');
+      if (!trigger) throw new Error("缺少上下文窗口按钮");
+      if (trigger.getAttribute("aria-expanded") !== "true") {
+        await actAndFlush(() => trigger.click());
+      }
+    };
+    const speedValue = () => container.querySelector('[data-testid="context-speed-value"]')?.textContent;
+    const cacheValue = () => container.querySelector('[data-testid="context-cache-value"]')?.textContent;
+    const liveBadge = () => container.querySelector('[data-testid="live-tok-per-sec"]')?.textContent;
     const choose = async (title:string) => {
       const button = Array.from(container.querySelectorAll<HTMLButtonElement>('#writing-assistant li button'))
         .find(node=>node.querySelector("span[title]")?.getAttribute("title")===title);
@@ -2918,32 +2927,40 @@ describe("一级目录导航", () => {
     await click("Quill");
     await choose("甲会话");
     await sendAgentMessage("续写甲");
-    expect(stat("本次缓存命中率")).toBe("等待服务商用量");
-    expect(stat("输出速度")).toBe("—");
+    expect(container.querySelector('details[aria-label="规划与会话统计"]')).toBeNull();
+    await openContextPopover();
+    expect(container.textContent).toContain("等待服务商用量");
+    expect(speedValue()).toBe("—");
     await act(async () => {
       requests[0]?.push("真实流式片段".repeat(40));
       await new Promise(resolve=>setTimeout(resolve,550));
     });
-    expect(stat("输出速度")).toMatch(/[1-9][0-9.]* tok\/s/);
+    expect(liveBadge()).toMatch(/[1-9][0-9.]* tok\/s/);
+    expect(speedValue()).toMatch(/[1-9][0-9.]*/);
     expect(container.textContent).toContain("实时估算");
 
     await click("返回会话历史");
     await choose("乙会话");
-    expect(stat("输出速度")).toBe("—");
+    expect(liveBadge()).toBeUndefined();
+    await openContextPopover();
+    expect(speedValue()).toBe("—");
     await sendAgentMessage("续写乙");
     expect(requests).toHaveLength(2);
     const done = (cached_tokens:number) => JSON.stringify({role:"assistant",content:"生成完成。",
       _metrics:{prompt_tokens:150,completion_tokens:75,cached_tokens,decode_ms:500,duration_ms:800}});
     await actAndFlush(()=>requests[0]?.resolve(done(120)));
-    expect(stat("本次缓存命中率")).toBe("等待服务商用量");
-    expect(stat("输出速度")).toBe("—");
+    await openContextPopover();
+    expect(speedValue()).toBe("—");
+    expect(cacheValue()).toBe("—");
 
     await actAndFlush(()=>requests[1]?.resolve(done(0)));
-    expect(stat("本次缓存命中率")).toBe("0%");
-    expect(stat("输出速度")).toBe("150.0 tok/s");
+    await openContextPopover();
+    expect(cacheValue()).toBe("0%");
+    expect(speedValue()).toBe("150.0");
     await click("返回会话历史");
     await choose("甲会话");
-    expect(stat("本次缓存命中率")).toBe("80%");
+    await openContextPopover();
+    expect(cacheValue()).toBe("80%");
   });
 
   it("显示上下文窗口环形指示器与详情弹窗，并支持手动立即压缩生成分割摘要卡片", async () => {

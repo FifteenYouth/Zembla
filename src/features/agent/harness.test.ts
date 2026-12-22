@@ -2658,3 +2658,73 @@ it("立即追加中断流式等待，不重做已完成的工具，后续请求�
   expect(commands.agentListFiles).toHaveBeenCalledTimes(2);
   expect(onApproval).toHaveBeenCalledTimes(1);
 });
+
+it("delegate_research 与 delegate_guide 子代理的指标不会污染主会话遥测", async () => {
+  const onMetrics = vi.fn();
+  const onInference = vi.fn();
+  commands.skillTreeGet.mockResolvedValue(null);
+  commands.agentComplete
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "delegate_research", arguments: JSON.stringify({ goal: "查伏笔" }) } },
+        ],
+        _metrics: { prompt_tokens: 12000, cached_tokens: 9600, completion_tokens: 50, duration_ms: 500 },
+      }),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "调研完成",
+        _metrics: { prompt_tokens: 400, cached_tokens: 0, completion_tokens: 20, duration_ms: 200 },
+      }),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        tool_calls: [
+          { id: "c2", type: "function", function: { name: "delegate_guide", arguments: JSON.stringify({ instruction: "查指南" }) } },
+        ],
+        _metrics: { prompt_tokens: 12200, cached_tokens: 9760, completion_tokens: 40, duration_ms: 400 },
+      }),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "指南检查完成",
+        _metrics: { prompt_tokens: 300, cached_tokens: 0, completion_tokens: 15, duration_ms: 150 },
+      }),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify({
+        role: "assistant",
+        content: "已全部完成",
+        _metrics: { prompt_tokens: 12500, cached_tokens: 10000, completion_tokens: 30, duration_ms: 300 },
+      }),
+    );
+
+  await runHarness({
+    workId: "work",
+    area: "manuscript",
+    activePath: null,
+    permission: "full",
+    preferences,
+    history: [{ role: "user", content: "核对伏笔与指南" }],
+    isCurrent: () => true,
+    onApproval: vi.fn().mockResolvedValue(true),
+    onApply: vi.fn(),
+    onProposal: vi.fn(),
+    onText: vi.fn(),
+    onNotice: vi.fn(),
+    onMetrics,
+    onInference,
+  });
+
+  expect(onMetrics).toHaveBeenCalledTimes(3);
+  expect(onMetrics.mock.calls.map((call) => (call[0] as { prompt_tokens?: number }).prompt_tokens)).toEqual([
+    12000,
+    12200,
+    12500,
+  ]);
+});

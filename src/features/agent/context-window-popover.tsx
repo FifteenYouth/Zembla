@@ -55,6 +55,15 @@ export function ContextWindowPopover({
     triggerRef.current?.focus();
   }
 
+  const rate = telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec;
+  const rateHint = telemetry.inferenceActive
+    ? rate === null ? tc.speedWait : tc.speedLive
+    : telemetry.speedSource !== null
+      ? `${telemetry.speedSource === "reported" ? tc.speedReported : tc.speedEstimated} · ${telemetry.speedWindow === "generation" ? tc.speedGeneration : tc.speedRequest}`
+      : null;
+  const ttft = !telemetry.inferenceActive ? telemetry.lastTtftSec : null;
+  const cacheRound = !telemetry.inferenceActive ? telemetry.lastCacheRatio : null;
+
   return (
     <div
       className="flex shrink-0 items-center"
@@ -115,6 +124,14 @@ export function ContextWindowPopover({
           />
         </svg>
         <span>{clampedPct}%</span>
+        {telemetry.inferenceActive && telemetry.liveTokPerSec !== null && (
+          <span
+            data-testid="live-tok-per-sec"
+            className="text-[11px] font-normal text-accent"
+          >
+            {`${telemetry.liveTokPerSec.toFixed(1)} tok/s`}
+          </span>
+        )}
       </button>
 
       {open && (
@@ -238,38 +255,50 @@ export function ContextWindowPopover({
           </div>
 
           <div className="mt-3 grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-bg-subtle/45">
-            <div className="px-2.5 py-2">
+            <div className="px-2.5 py-2" title={rateHint ?? undefined}>
               <div className="text-[11px] text-ink-soft">{tc.speed}</div>
               <div className="mt-0.5 flex items-baseline gap-1 font-semibold tabular-nums">
-                <span className="text-[14px]">
-                  {(telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec)?.toFixed(1) ?? tc.dash}
+                <span className="text-[14px]" data-testid="context-speed-value">
+                  {rate !== null ? rate.toFixed(1) : tc.dash}
                 </span>
-                {(telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec) !== null && (
+                {rate !== null && (
                   <span className="text-[10.5px] font-normal text-ink-soft">tok/s</span>
                 )}
               </div>
+              {rateHint && (
+                <div className="mt-0.5 text-[10px] leading-3.5 text-ink-soft">{rateHint}</div>
+              )}
             </div>
             <div className="px-2.5 py-2">
               <div className="text-[11px] text-ink-soft">{tc.ttft}</div>
               <div className="mt-0.5 flex items-baseline gap-1 font-semibold tabular-nums">
                 <span className="text-[14px]">
-                  {telemetry.lastTtftSec !== null ? telemetry.lastTtftSec.toFixed(2) : tc.dash}
+                  {ttft !== null ? ttft.toFixed(2) : tc.dash}
                 </span>
-                {telemetry.lastTtftSec !== null && (
+                {ttft !== null && (
                   <span className="text-[10.5px] font-normal text-ink-soft">s</span>
                 )}
               </div>
             </div>
-            <div className="px-2.5 py-2">
+            <div className="px-2.5 py-2" title={tc.cacheFormula}>
               <div className="text-[11px] text-ink-soft">{tc.cacheRound}</div>
               <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-semibold tabular-nums">
-                <span className="text-[14px]">
-                  {!telemetry.inferenceActive && telemetry.lastCacheRatio !== null ? `${telemetry.lastCacheRatio}%` : tc.dash}
+                <span className="text-[14px]" data-testid="context-cache-value">
+                  {cacheRound !== null ? `${cacheRound}%` : tc.dash}
                 </span>
-                <span className="text-[10px] font-normal text-ink-soft">
+                <span
+                  className="text-[10px] font-normal text-ink-soft"
+                  title={
+                    telemetry.avgCacheRatio !== null
+                      ? tc.cacheSessionHint(String(telemetry.avgCacheRatio), telemetry.cacheSampleCount)
+                      : undefined
+                  }
+                >
                   {telemetry.avgCacheRatio !== null
-                    ? tc.cacheMean(telemetry.avgCacheRatio.toFixed(0))
-                    : telemetry.inferenceActive ? zhCN.agent.planTelemetry.cachePending : tc.noReport}
+                    ? tc.cacheMean(String(telemetry.avgCacheRatio))
+                    : telemetry.inferenceActive
+                      ? tc.cachePending
+                      : tc.noReport}
                 </span>
               </div>
             </div>

@@ -65,13 +65,31 @@ describe("context metrics and breakdown", () => {
       completion_tokens:30,duration_ms:1000,decode_ms:500}, "");
     expect(t1).toMatchObject({lastCacheRatio:80,avgCacheRatio:80,lastTokPerSec:60,speedSource:"reported",speedWindow:"generation"});
     const ongoing = updateInference(t1, {kind:"started"});
-    expect(ongoing).toMatchObject({inferenceActive:true,lastCacheRatio:null,avgCacheRatio:80,lastTokPerSec:null});
+    expect(ongoing).toMatchObject({
+      inferenceActive: true,
+      lastCacheRatio: null,
+      avgCacheRatio: 80,
+      lastTokPerSec: null,
+      lastPromptTokens: 100,
+      lastCompletionTokens: 30,
+    });
+    const duringBreakdown = computeContextBreakdown({
+      model: "deepseek-chat",
+      contextWindowTokens: 1000,
+      messages: [{ role: "user", content: "hi" }],
+      toolSchemaBytes: 0,
+      systemPromptChars: 0,
+      telemetry: ongoing,
+    });
+    expect(duringBreakdown.usedTokens).toBe(130);
     const zero = recordStepMetrics(ongoing,{prompt_tokens:900,cached_tokens:0,duration_ms:600,decode_ms:null},"所见输出");
-    expect(zero).toMatchObject({inferenceActive:false,lastCacheRatio:0,avgCacheRatio:8,cacheSampleCount:2,speedSource:"estimate",speedWindow:"request"});
+    expect(zero).toMatchObject({inferenceActive:false,lastCacheRatio:0,avgCacheRatio:8,cacheSampleCount:2,speedSource:"estimate",speedWindow:"request",lastPromptTokens:900});
     for (const invalid of [{prompt_tokens:1000},{prompt_tokens:1000,cached_tokens:1200}]) {
       const missing=recordStepMetrics(zero,invalid,"");
-      expect(missing).toMatchObject({lastCacheRatio:null,avgCacheRatio:8,cacheSampleCount:2,lastTokPerSec:null});
+      expect(missing).toMatchObject({lastCacheRatio:null,avgCacheRatio:8,cacheSampleCount:2,lastTokPerSec:null,lastPromptTokens:1000});
     }
+    const noPrompt = recordStepMetrics(zero, { duration_ms: 400 }, "继续");
+    expect(noPrompt).toMatchObject({ lastCacheRatio: null, lastPromptTokens: 900, avgCacheRatio: 8 });
   });
 
   it("slices active history after the latest compaction boundary and computes breakdown", () => {
