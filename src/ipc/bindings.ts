@@ -60,6 +60,9 @@ export const commands = {
 	agentProposeChange: (workId: string, area: string, request: AgentChangeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentChangePreview_Serialize>("agent_propose_change", { workId, area, request }, options),
 	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval }, options),
 	agentDiscardChange: (changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_change", { changeId }, options),
+	agentSearchWorkDecisions: (workId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_search_work_decisions", { workId, query }, options),
+	agentProjectMemory: (workId: string, passage: string | null, maxChars: number, includeDecisions: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_project_memory", { workId, passage, maxChars, includeDecisions }, options),
+	agentProjectMemoryNotes: (workId: string, remove: ProjectMemoryNote | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectMemoryNote[]>("agent_project_memory_notes", { workId, remove }, options),
 	agentGetWorkOverview: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentWorkOverview_Serialize>("agent_get_work_overview", { workId, area }, options),
 	agentSearchEntries: (workId: string, area: string, query: string | null, category: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentEntrySearchResult_Serialize>("agent_search_entries", { workId, area, query, category, limit }, options),
 	agentFindBacklinks: (workId: string, area: string, target: string, maxResults: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentBacklinkResult_Serialize>("agent_find_backlinks", { workId, area, target, maxResults }, options),
@@ -1323,6 +1326,14 @@ export type PreservedOutlineSnippetInfo = {
 	outline_path: string,
 	destination_archive_path: string,
 	summary_snippet: string,
+};
+
+export type ProjectMemoryNote = {
+	path: string,
+	start_line: number,
+	end_line: number,
+	quote: string,
+	summary: string,
 };
 
 export type PromotedChapterPlanInfo = PromotedChapterPlanInfo_Serialize | PromotedChapterPlanInfo_Deserialize;

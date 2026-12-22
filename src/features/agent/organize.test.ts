@@ -6,6 +6,7 @@ const ipc = vi.hoisted(() => ({
   agentOrganizeInventory: vi.fn(),
   agentOrganizeRead: vi.fn(),
   agentComplete: vi.fn(),
+  agentProjectMemory: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => ipc);
 
@@ -35,6 +36,7 @@ function parseRequest(payload: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  ipc.agentProjectMemory.mockResolvedValue("");
   ipc.agentOrganizeInventory.mockResolvedValue([file("杂稿/甲.md")]);
 });
 
@@ -146,4 +148,19 @@ it("取消分析后不再继续读取或生成建议", async () => {
   await expect(suggest(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   expect(ipc.agentOrganizeRead).toHaveBeenCalledTimes(1);
   expect(ipc.agentComplete).not.toHaveBeenCalled();
+});
+
+it("Folio 全书整理读取同一作品的引用区资料而非系统指令", async () => {
+  ipc.agentProjectMemory.mockResolvedValue("共用书签：渡口已封");
+  ipc.agentOrganizeRead.mockResolvedValue(document("渡船系在岸边。"));
+  ipc.agentComplete.mockResolvedValueOnce(reply({summary:"一篇正文",suggestions:[{id:0,target:"manuscript",reason:"叙事场景"}]}));
+  // A 4k model still has room for a short document *and* the retrieval guide.
+  await suggestOrganization("1","归类",preferences,new AbortController().signal,{contextWindow:4096});
+  for (const args of ipc.agentComplete.mock.calls) {
+    const payload = z.object({messages:z.array(z.object({role:z.string(),content:z.string()}))}).parse(JSON.parse(String(args[0])));
+    expect(payload.messages[0]?.content).not.toContain("共用书签");
+    const input=z.object({project_memory:z.string()}).parse(JSON.parse(payload.messages[1]!.content));
+    expect(input.project_memory).toBe("共用书签：渡口已封");
+  }
+  expect(ipc.agentProjectMemory).toHaveBeenCalledWith("1",400,undefined,true);
 });

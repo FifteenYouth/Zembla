@@ -13,6 +13,7 @@ import {
   agentFindBacklinks,
   agentGetShellInfo,
   agentGetWorkOverview,
+  agentSearchWorkDecisions,
   agentListAnnotations,
   agentListDirectory,
   agentListFiles,
@@ -20,6 +21,7 @@ import {
   agentListMaterials,
   agentListSnapshots,
   agentProposeChange,
+  agentProjectMemory,
   agentReadFile,
   agentReadGuide,
   agentReadSnapshot,
@@ -46,6 +48,7 @@ import {
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { getEditorContextSnapshot, type EditorContextSnapshot } from "../editor/store";
 import { requestWithInference, type InferenceListener } from "./live-inference";
+import { memoryBudget, memoryRules, unavailableBrief, workBrief, withWorkBrief } from "./project-memory";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import {
   getEffectiveAgentNames,
@@ -1106,11 +1109,13 @@ export async function runHarness({
   const windowTokens = inferContextWindow(preferences.model, contextWindowTokens);
   const { messages: initialHistory, persistedChatCounts, truncated } = makeHistory(history, thinkingEnabled(), windowTokens);
   if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
+  let projectBrief = "";
   const systemMessageContent = () => [
     role,
     systemInstructions,
     "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",
     truncated ? "Some earlier conversation was omitted due to size limits. Do not assume missing context is known; ask the author or inspect relevant source documents." : "",
+    memoryRules(availableTools.some((tool) => tool.function.name === "record_project_passage")),
     personalizationBlock,
     skillPromptBlock,
     activePlanBlock,
@@ -1146,6 +1151,8 @@ export async function runHarness({
   }
   const knownWorkDecisions = new Set((workDecisions ?? []).map((item) => item.content.trim()));
   const documents = new Map<string, { hash: string; read_only: boolean; text: string }>();
+  // Only receipts from confirmed reads in this run, never speculative edit previews.
+  const observed = new Map<string, { hash: string; first: number; last: number }>();
   let changeResult = "";
   let pendingProposalsCount = 0;
   const pendingTargets = new Set<string>();
@@ -1170,7 +1177,7 @@ export async function runHarness({
       model: preferences.model,
       contextWindowTokens,
       autoCompactThreshold,
-      messages,
+      messages: withWorkBrief(messages, projectBrief),
       toolSchemaBytes,
       calibration: tokenCalibration,
     });
@@ -1444,11 +1451,16 @@ export async function runHarness({
       }
       throw new OperationStopped(err instanceof Error ? err.message : t.applyFailed);
     }
+    observed.delete(proposal.path);
+    if (proposal.target_path) observed.delete(proposal.target_path);
     changeResult = t.applied[proposal.kind];
     return {
       path: proposal.path,
       ...(proposal.target_path ? { target_path: proposal.target_path } : {}),
       status: "applied",
+      ...(["manuscript", "outline", "entry"].includes(targetArea) && proposal.after != null
+        ? { memory_next: "已保存。若剧情进度、重要人物或大纲有变化，结束本轮前 read_file 核对新行并用 record_project_passage 登记有出处的事实。" }
+        : {}),
     };
   }
 
@@ -1506,6 +1518,8 @@ export async function runHarness({
             ? await agentReadFile(workId, area, path, start_line, end_line)
             : await agentReadFile(workId, area, path);
         documents.set(path, doc);
+        const first = doc.start_line ?? start_line ?? 1;
+        observed.set(path, { hash: doc.hash, first, last: doc.end_line ?? (first + doc.text.split("\n").length - 1) });
         return {
           path,
           text: doc.text,
@@ -1516,6 +1530,66 @@ export async function runHarness({
           ...(doc.end_line !== undefined ? { end_line: doc.end_line } : {}),
           ...(doc.truncated !== undefined ? { truncated: doc.truncated } : {}),
           entry_refs: doc.entry_refs ?? [],
+        };
+      }
+      case "record_project_passage": {
+        const passage = toolArgs.record_project_passage.parse(args);
+        meta.target = passage.path;
+        const read = observed.get(passage.path);
+        if (!read || read.hash !== passage.base_hash || passage.start_line < read.first || passage.end_line > read.last || passage.start_line > passage.end_line)
+          return { error: "先用 read_file 读取同版本的所引行，再登记作品摘记。" };
+        const preview = [
+          `${t.passageSource}：${passage.path}:L${passage.start_line}-${passage.end_line}`,
+          `${t.passageQuote}：${passage.quote}`,
+          `${t.passageSummary}：${passage.summary}`,
+        ].join("\n");
+        const permission = getPermission();
+        let allowed: boolean;
+        if (permission === "strict") {
+          allowed = await onApproval(name, passage.path, {
+            reason: t.passageApprovalReason,
+            change: { kind: "create", before: null, after: preview, diff: null },
+          });
+        } else if (permission === "auto") {
+          onTool?.(name, true, passage.path);
+          const reason = await reviewOperation(
+            preferences,
+            {
+              goal: last?.role === "user" ? modelContentText(last.content) : "",
+              area,
+              activePath,
+              tool: name,
+              args: passage,
+              before: undefined,
+            },
+            signal,
+          );
+          if (signal?.aborted) throw new OperationStopped(t.stopped);
+          if (!isCurrent()) throw new OperationStopped();
+          if (reason) {
+            onTool?.(null);
+            allowed = await onApproval(name, passage.path, {
+              reason,
+              change: { kind: "create", before: null, after: preview, diff: null },
+            });
+          } else {
+            allowed = true;
+          }
+          onTool?.(name, false, passage.path);
+        } else {
+          allowed = true;
+        }
+        if (signal?.aborted) throw new OperationStopped(t.stopped);
+        if (!isCurrent()) throw new OperationStopped();
+        if (!allowed) return { status: "rejected_by_user" };
+        if (!active()) return;
+        await agentProjectMemory(workId, memoryBudget(windowTokens), passage, false);
+        return {
+          saved: true,
+          source: passage.path,
+          lines: [passage.start_line, passage.end_line],
+          quote: passage.quote,
+          summary: passage.summary,
         };
       }
       case "search_text": {
@@ -1552,11 +1626,13 @@ export async function runHarness({
         return ctx;
       }
       case "get_work_overview": {
-        toolArgs.get_work_overview.parse(args);
-        meta.target = t.wholeWork;
-        await authorize(name, t.wholeWork, {});
+        const argsForOverview = toolArgs.get_work_overview.parse(args);
+        meta.target = argsForOverview.decision_query ?? t.wholeWork;
+        await authorize(name, meta.target, argsForOverview);
         if (!active()) return;
-        return await agentGetWorkOverview(workId, area);
+        return argsForOverview.decision_query
+          ? { decisions: await agentSearchWorkDecisions(workId, argsForOverview.decision_query), limit: 4 }
+          : await agentGetWorkOverview(workId, area);
       }
       case "search_entries": {
         const parsed = toolArgs.search_entries.parse(args);
@@ -1914,6 +1990,7 @@ export async function runHarness({
           workId,
           area,
           preferences,
+          windowTokens,
           goal: parsed.goal,
           focusPaths: parsed.focus_paths,
           maxSteps: parsed.max_steps,
@@ -1940,6 +2017,7 @@ export async function runHarness({
           workId,
           callerArea: area,
           preferences,
+          windowTokens,
           instruction: parsed.instruction,
           targetBranch: parsed.target_branch,
           maxSteps: parsed.max_steps,
@@ -2063,6 +2141,14 @@ export async function runHarness({
 
   const effectiveMaxSteps = Math.max(1, Math.floor(maxSteps ?? MAX_STEPS));
   let wrapUpPrompted = false;
+  // Freeze the work brief once per run so ReAct steps share an identical Prompt Cache
+  // prefix and token calibration stays intact. Newly recorded passages are returned
+  // directly in tool results and picked up by subsequent runs and subagents.
+  projectBrief = await workBrief(workId, windowTokens, false);
+  if (!active()) return null;
+  if (projectBrief === unavailableBrief) {
+    onNotice(unavailableBrief);
+  }
 
   for (let step = 0; step < effectiveMaxSteps; step++) {
     if (signal?.aborted) {
@@ -2096,11 +2182,11 @@ export async function runHarness({
         model: preferences.model,
         contextWindowTokens,
         autoCompactThreshold,
-        messages,
+        messages: withWorkBrief(messages, projectBrief),
         toolSchemaBytes,
         calibration: tokenCalibration,
       });
-      const payloadTextBytes = modelMessageBytes(messages) + toolSchemaBytes;
+      const payloadTextBytes = modelMessageBytes(withWorkBrief(messages, projectBrief)) + toolSchemaBytes;
       const nearPayloadLimit = payloadTextBytes >= Math.floor(maxContext * 0.75);
       if (breakdown.percentage >= breakdown.thresholdPercent || nearPayloadLimit) {
         lastCompactedStep = step;
@@ -2121,8 +2207,9 @@ export async function runHarness({
       if (signal?.aborted && isCurrent()) onNotice(t.stopped);
       return null;
     }
-    const requestMessageCount = messages.length;
-    const payloadJson = JSON.stringify({ messages, tools: availableTools });
+    const requestMessages = withWorkBrief(messages, projectBrief);
+    const requestMessageCount = requestMessages.length;
+    const payloadJson = JSON.stringify({ messages: requestMessages, tools: availableTools });
     // Steering cancels only the in-flight completion. Keep tool results and the
     // conversation lifetime intact, including any outstanding approval checks.
     const interrupt = steering?.signal();

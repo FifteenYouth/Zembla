@@ -1257,9 +1257,29 @@ pub async fn agent_update_session(
             check_endpoint(&config, &route.endpoint)?;
         }
         let manager = manager.lock().map_err(|_| busy())?;
-        let (work, _) = active(&manager, &work_id)?;
+        let (work, root) = active(&manager, &work_id)?;
         super::file::ensure_writable(work.read_only())?;
-        session_json(conversations::update(work.db(), area, &id, update)?)
+        let decision_changed = matches!(
+            &update,
+            conversations::Update::SaveDecision { .. }
+                | conversations::Update::RemoveDecision { .. }
+        );
+        let result = conversations::update(work.db(), area, &id, update)?;
+        if decision_changed
+            && let Err(e) = agent::project_memory::reconcile(
+                &root,
+                work.db(),
+                work.manifest(),
+                false,
+                None,
+                800,
+                true,
+            )
+        {
+            // Decision is already committed; preserve it and retry memory before next request.
+            tracing::warn!(error = %e, "作品决定已保存，作品记忆稍后重建");
+        }
+        session_json(result)
     })
     .await
 }
@@ -2033,6 +2053,111 @@ pub async fn agent_apply_change(
         };
         pending.remove(&change_id);
         Ok(saved.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_search_work_decisions(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    query: String,
+) -> Result<Vec<String>, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        Ok(agent::project_memory::search_decisions(work.db(), &query)?)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ProjectMemoryNote {
+    pub path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub quote: String,
+    pub summary: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_project_memory(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    passage: Option<String>,
+    max_chars: u32,
+    include_decisions: Option<bool>,
+) -> Result<String, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        let update = match passage {
+            None => None,
+            Some(s) => {
+                super::file::ensure_writable(work.read_only())?;
+                if s.len() > 4096 {
+                    return Err(AppError::new(ErrorCode::Parse, "作品摘记过长。"));
+                }
+                Some(
+                    serde_json::from_str(&s)
+                        .map_err(|_| AppError::new(ErrorCode::Parse, "作品摘记格式错误。"))?,
+                )
+            }
+        };
+        Ok(agent::project_memory::reconcile(
+            &root,
+            work.db(),
+            work.manifest(),
+            work.read_only(),
+            update,
+            max_chars,
+            include_decisions.unwrap_or(true),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_project_memory_notes(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    remove: Option<ProjectMemoryNote>,
+) -> Result<Vec<ProjectMemoryNote>, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, root) = active(&manager, &work_id)?;
+        if remove.is_some() {
+            super::file::ensure_writable(work.read_only())?;
+        }
+        let target = remove.map(|n| agent::project_memory::PassageNote {
+            path: n.path,
+            start_line: n.start_line,
+            end_line: n.end_line,
+            quote: n.quote,
+            summary: n.summary,
+        });
+        Ok(agent::project_memory::manage_notes(
+            &root,
+            work.db(),
+            work.manifest(),
+            work.read_only(),
+            target,
+        )?
+        .into_iter()
+        .map(|n| ProjectMemoryNote {
+            path: n.path,
+            start_line: n.start_line,
+            end_line: n.end_line,
+            quote: n.quote,
+            summary: n.summary,
+        })
+        .collect())
     })
     .await
 }

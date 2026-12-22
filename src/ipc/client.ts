@@ -835,6 +835,42 @@ export const agentApplyChange = async (
   z.string().parse(await call(() => commands.agentApplyChange(workId, area, changeId, approval)));
 export const agentDiscardChange = (changeId: string) =>
   call(() => commands.agentDiscardChange(changeId));
+export const agentSearchWorkDecisions = async (workId: string, query: string) =>
+  z.array(z.string()).max(4).parse(await call(() => commands.agentSearchWorkDecisions(workId, query)));
+
+export const projectMemoryNoteSchema = z.object({
+  path: z.string(),
+  start_line: z.number().int().positive(),
+  end_line: z.number().int().positive(),
+  quote: z.string(),
+  summary: z.string(),
+});
+export type ProjectMemoryNote = z.infer<typeof projectMemoryNoteSchema>;
+
+export const agentProjectMemory = async (
+  workId: string,
+  maxChars: number,
+  passage?: {
+    path: string; base_hash: string; start_line: number; end_line: number; quote: string; summary: string;
+  },
+  includeDecisions = true,
+) =>
+  z.string().max(8000).parse(
+    await call(() =>
+      commands.agentProjectMemory(
+        workId,
+        passage ? JSON.stringify(passage) : null,
+        maxChars,
+        includeDecisions,
+      ),
+    ),
+  );
+
+export const agentProjectMemoryNotes = async (workId: string, remove?: ProjectMemoryNote) =>
+  z.array(projectMemoryNoteSchema).parse(
+    await call(() => commands.agentProjectMemoryNotes(workId, remove ?? null)),
+  );
+
 export const agentGetWorkOverview = async (workId: string, area: string) =>
   agentWorkOverviewSchema.parse(await call(() => commands.agentGetWorkOverview(workId, area)));
 export const agentSearchEntries = async (

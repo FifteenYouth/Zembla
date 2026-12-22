@@ -27,6 +27,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
+  agentProjectMemoryNotes,
   getAgentSettings,
   saveEffortOverride,
   attachmentImport,
@@ -37,6 +38,7 @@ import {
   type AgentSettingsStatus,
   type MessageAttachment,
   type OrganizeMove,
+  type ProjectMemoryNote,
   type WorkFolder,
 } from "../../ipc/client";
 import {
@@ -248,6 +250,21 @@ export function AgentSidebar({
   const references = { lookup, onOpen: onOpenReference };
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionDraft, setDecisionDraft] = useState("");
+  const [memoryNotes, setMemoryNotes] = useState<ProjectMemoryNote[]>([]);
+  const [memoryNotesError, setMemoryNotesError] = useState("");
+  const [memoryNotesBusy, setMemoryNotesBusy] = useState(false);
+
+  async function loadMemoryNotes(remove?: ProjectMemoryNote) {
+    setMemoryNotesBusy(true);
+    setMemoryNotesError("");
+    try {
+      setMemoryNotes(await agentProjectMemoryNotes(workId, remove));
+    } catch {
+      setMemoryNotesError(t.passageLoadFailed);
+    } finally {
+      setMemoryNotesBusy(false);
+    }
+  }
   const [editingDecision, setEditingDecision] = useState<string | undefined>();
   const [providers, setProviders] = useState<AgentSettingsStatus[]>([]);
   const [configError, setConfigError] = useState("");
@@ -696,7 +713,13 @@ export function AgentSidebar({
         )}
         {panel === "chat" && (
           <button type="button" className={button} aria-expanded={decisionsOpen}
-            onClick={() => { if (!decisionsOpen) void store.getState().refreshDecisions(); setDecisionsOpen(!decisionsOpen); }}>{t.decisionsTitle}</button>
+            onClick={() => {
+              if (!decisionsOpen) {
+                void store.getState().refreshDecisions();
+                void loadMemoryNotes();
+              }
+              setDecisionsOpen(!decisionsOpen);
+            }}>{t.decisionsTitle}</button>
         )}
         {onToggleExpanded && (
           <button
@@ -747,6 +770,38 @@ export function AgentSidebar({
               {editingDecision && <button type="button" className={button} onClick={() => { setDecisionDraft(""); setEditingDecision(undefined); }}>{t.decisionsCancel}</button>}
             </div>}
           </>}
+          <div className="mt-3 border-t border-line/70 pt-3">
+            <h3 className="font-semibold text-ink">{t.passageSectionTitle}</h3>
+            <p className="mt-1 mb-2 text-ink-soft">{t.passageSectionIntro}</p>
+            {memoryNotesError && <p className="mb-2 text-danger">{memoryNotesError}</p>}
+            {memoryNotes.length === 0 ? (
+              <p className="text-ink-soft">{t.passageEmpty}</p>
+            ) : (
+              <ul className="space-y-2">
+                {memoryNotes.map((note, index) => (
+                  <li key={`${note.path}:${note.start_line}-${note.end_line}:${index}`} className="rounded border border-line p-2">
+                    <p className="font-medium text-ink">{note.summary}</p>
+                    <p className="mt-1 text-ink-soft">“{note.quote}”</p>
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-ink-faint">
+                      <span className="truncate font-mono" title={`${note.path}:L${note.start_line}-${note.end_line}`}>
+                        {`${note.path}:L${note.start_line}-${note.end_line}`}
+                      </span>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          disabled={memoryNotesBusy}
+                          className={button}
+                          onClick={() => void loadMemoryNotes(note)}
+                        >
+                          {t.passageRemove}
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
       )}
 
@@ -848,7 +903,7 @@ export function AgentSidebar({
               >
                 <h3 className="flex items-center gap-2 text-[13px] font-semibold">
                   <ShieldCheck size={15} className="text-accent" aria-hidden="true" />
-                  {(approvalRequest.tool === "update_agent_memory" || approvalRequest.tool === "propose_work_decision")
+                  {(approvalRequest.tool === "update_agent_memory" || approvalRequest.tool === "propose_work_decision" || approvalRequest.tool === "record_project_passage")
                     ? t.tools[approvalRequest.tool]
                     : change
                       ? t.proposal[change.kind]
@@ -871,8 +926,13 @@ export function AgentSidebar({
                   <div className="mt-3 space-y-2">
                     <ChangePreview
                       proposal={change}
-                      creationLabel={approvalRequest.tool === "propose_work_decision"
-                        ? t.decisionContent : t.creationContent}
+                      creationLabel={
+                        approvalRequest.tool === "propose_work_decision"
+                          ? t.decisionContent
+                          : approvalRequest.tool === "record_project_passage"
+                            ? t.passageContent
+                            : t.creationContent
+                      }
                     />
                   </div>
                 )}
@@ -895,11 +955,13 @@ export function AgentSidebar({
                   >
                     {approvalRequest.tool === "propose_work_decision"
                       ? t.decisionsSave
-                      : approvalRequest.tool === "update_agent_memory"
-                      ? t.confirmMemoryWrite
-                      : change
-                        ? proposalConfirmLabel(change.kind)
-                        : t.allowOnce}
+                      : approvalRequest.tool === "record_project_passage"
+                        ? t.passageSave
+                        : approvalRequest.tool === "update_agent_memory"
+                          ? t.confirmMemoryWrite
+                          : change
+                            ? proposalConfirmLabel(change.kind)
+                            : t.allowOnce}
                   </button>
                 </div>
               </section>
