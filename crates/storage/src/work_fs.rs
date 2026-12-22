@@ -361,6 +361,16 @@ impl WorkRoot {
         Ok((files, summary))
     }
 
+    pub(crate) fn with_existing_subdirectory<T>(
+        &self,
+        folder: &WorkPath,
+        run: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let dirs: Vec<_> = folder.as_str().split('/').collect();
+        let chain = self.walk(&dirs, false)?;
+        run(&chain.path)
+    }
+
     /// Hold the root and both directory guards for the entire private operation.
     pub(crate) fn with_attachments<T>(
         &self,

@@ -207,6 +207,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::system::ping,
             commands::system::settings_get_preferences,
             commands::system::settings_save_preferences,
+            commands::system::settings_open_agent_request_logs,
             commands::system::settings_position,
             commands::system::work_backup,
             commands::system::snapshot_usage,

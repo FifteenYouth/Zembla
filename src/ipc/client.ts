@@ -1281,10 +1281,12 @@ const desktopSchema = z.object({
   backup_dir: z.string(),
   backup_minutes: z.int().min(0).max(360),
   shell: z.boolean(),
+  agent_request_logs: z.boolean().default(false),
 });
 export type DesktopPreferences = z.infer<typeof desktopSchema>;
 export const getDesktopPreferences = async () =>
   desktopSchema.parse(await call(() => commands.settingsGetPreferences()));
+export const openAgentRequestLogs = () => call(() => commands.settingsOpenAgentRequestLogs());
 export const saveDesktopPreferences = (value: DesktopPreferences) =>
   call(() => commands.settingsSavePreferences(desktopSchema.parse(value)));
 const positionSchema = z.object({

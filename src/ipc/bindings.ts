@@ -14,6 +14,7 @@ export const commands = {
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
 	settingsGetPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("settings_get_preferences", undefined, options),
 	settingsSavePreferences: (input: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_save_preferences", { input }, options),
+	settingsOpenAgentRequestLogs: (options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_open_agent_request_logs", undefined, options),
 	settingsPosition: (workId: string, root: string, input: ReadingPosition | null, options?: InvokeOptions) => __TAURI_INVOKE<ReadingPosition | null>("settings_position", { workId, root, input }, options),
 	workBackup: (workId: string, expectedDir: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("work_backup", { workId, expectedDir }, options),
 	snapshotUsage: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<[number, string]>("snapshot_usage", { workId }, options),
@@ -1019,6 +1020,7 @@ export type DesktopPreferences_Deserialize = {
 	backup_dir?: string,
 	backup_minutes?: number,
 	shell?: boolean,
+	agent_request_logs?: boolean,
 };
 
 export type DesktopPreferences_Serialize = {
@@ -1039,6 +1041,7 @@ export type DesktopPreferences_Serialize = {
 	backup_dir: string,
 	backup_minutes: number,
 	shell: boolean,
+	agent_request_logs: boolean,
 };
 
 export type EffortOverride = {

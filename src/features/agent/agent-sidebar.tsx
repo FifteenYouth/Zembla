@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -64,6 +64,7 @@ import {
   findArchivedCompactionCutoff,
   formatCompactTokens,
   sliceAfterLatestCompaction,
+  type SessionTelemetry,
 } from "./context";
 import { ContextWindowPopover } from "./context-window-popover";
 import type {
@@ -811,8 +812,7 @@ export function AgentSidebar({
                 busy={busy}
                 references={references}
               />
-              {sessionPlan?.steps.some((step) => step.status === "pending" || step.status === "in_progress") &&
-                <PlanCard plan={sessionPlan} />}
+              {(session || running || sessionPlan) && <PlanCard plan={sessionPlan} telemetry={telemetry} />}
               {organization && area === "preference" && folders && (
                 <OrganizePanel
                   key={viewKey + ":" + messages.length}
@@ -2013,27 +2013,55 @@ function ChangeSetItem({
   );
 }
 
-function PlanCard({ plan }: { plan: AgentPlan }) {
-  const doneCount = plan.steps.filter((step) => step.status === "done").length;
+const PlanCard = memo(function PlanCard({ plan, telemetry }: { plan: AgentPlan | null; telemetry: SessionTelemetry }) {
+  const doneCount = plan?.steps.filter((step) => step.status === "done").length ?? 0;
+  const metrics = t.planTelemetry;
+  const rate = telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec;
+  const rateHint = telemetry.inferenceActive
+    ? rate === null ? metrics.waitOutput : metrics.live
+    : telemetry.speedSource === null
+      ? metrics.noSpeed
+      : `${telemetry.speedSource === "reported" ? metrics.reported : metrics.estimated} · ${telemetry.speedWindow === "generation" ? metrics.generation : metrics.request}`;
+  const cacheValue = telemetry.inferenceActive
+    ? metrics.cachePending
+    : telemetry.lastCacheRatio === null ? metrics.cacheUnknown : `${telemetry.lastCacheRatio}%`;
   return (
     <details
       open
-      aria-label={plan.title ?? t.planTitle}
+      aria-label={plan ? plan.title ?? t.planTitle : t.planning}
       className="group rounded-lg border border-line bg-bg-subtle/60 text-ink"
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-semibold hover:bg-bg-muted [&::-webkit-details-marker]:hidden">
         <ListChecks size={14} className="shrink-0 text-accent" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{plan.title ?? t.planTitle}</span>
-        <span className="shrink-0 rounded-sm bg-bg px-1.5 py-0.5 text-[11px] font-normal text-ink-soft">
+        <span className="min-w-0 flex-1 truncate">{plan ? plan.title ?? t.planTitle : t.planning}</span>
+        {plan && <span className="shrink-0 rounded-sm bg-bg px-1.5 py-0.5 text-[11px] font-normal text-ink-soft">
           {t.planProgress(doneCount, plan.steps.length)}
-        </span>
+        </span>}
         <ChevronDown
           size={13}
           className="shrink-0 text-ink-soft transition-transform group-open:rotate-180"
           aria-hidden="true"
         />
       </summary>
-      <ul className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-[12px]">
+      <dl aria-label={metrics.heading} className="grid grid-cols-[repeat(auto-fit,minmax(132px,1fr))] gap-2 border-t border-line/70 px-3 py-2 text-[11px]">
+        <div>
+          <dt className="text-ink-soft">{metrics.outputSpeed}</dt>
+          <dd aria-label={metrics.outputSpeed} className="my-0.5 text-[13px] font-semibold tabular-nums">
+            {rate === null ? "—" : `${rate.toFixed(1)} tok/s`}
+          </dd>
+          <dd className="leading-4 text-ink-soft">{rateHint}</dd>
+        </div>
+        <div title={metrics.cacheFormula}>
+          <dt className="text-ink-soft">{metrics.hitRate}</dt>
+          <dd aria-label={metrics.hitRate} className="my-0.5 text-[13px] font-semibold tabular-nums">
+            {cacheValue}
+          </dd>
+          {telemetry.avgCacheRatio !== null && <dd className="leading-4 text-ink-soft tabular-nums">
+            {metrics.sessionCache(String(telemetry.avgCacheRatio), telemetry.cacheSampleCount)}
+          </dd>}
+        </div>
+      </dl>
+      {plan && <ul className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-[12px]">
         {plan.steps.map((step, index) => (
           <li key={`${index}-${step.title}`} className="flex items-start gap-2">
             {step.status === "done" ? (
@@ -2065,10 +2093,10 @@ function PlanCard({ plan }: { plan: AgentPlan }) {
             </span>
           </li>
         ))}
-      </ul>
+      </ul>}
     </details>
   );
-}
+});
 
 function ChangeSetPanel({
   proposals,

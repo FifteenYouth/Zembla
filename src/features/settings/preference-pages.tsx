@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { FolderOpen, RotateCcw } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import { defaults, fonts, usePreferences } from "./store";
-import type { DesktopPreferences } from "../../ipc/client";
+import { openAgentRequestLogs, type DesktopPreferences } from "../../ipc/client";
 import { openSettingsDialogEvent, actionClass } from "./settings-controls";
 import { BackupActions } from "./backup-actions";
 
@@ -34,7 +34,7 @@ function Toggle({
   title,
   hint,
 }: {
-  field: "reopen" | "remember" | "source" | "indent" | "focus" | "typewriter" | "shell";
+  field: "reopen" | "remember" | "source" | "indent" | "focus" | "typewriter" | "shell" | "agent_request_logs";
   title: string;
   hint?: string;
 }) {
@@ -152,7 +152,7 @@ const keys = {
     "typewriter",
   ],
   protection: ["save_delay", "snapshot_minutes", "backup_dir", "backup_minutes"],
-  privacy: ["shell"],
+  privacy: ["shell", "agent_request_logs"],
 } as const satisfies Record<string, readonly (keyof DesktopPreferences)[]>;
 type Page = keyof typeof keys;
 function PreferencePage({ page, children }: { page: Page; children: ReactNode }) {
@@ -301,8 +301,21 @@ export function ProtectionPage() {
   );
 }
 export function PrivacyPage() {
+  const [logError, setLogError] = useState("");
+  async function openLogs() {
+    setLogError("");
+    try { await openAgentRequestLogs(); }
+    catch { setLogError(t.requestLogsOpenFailed); }
+  }
   return (
     <PreferencePage page="privacy">
+      <Toggle field="agent_request_logs" title={t.requestLogs} hint={t.requestLogsHint} />
+      <Row title={t.requestLogsFolder} hint={logError || t.requestLogsRetention}>
+        <button type="button" className={actionClass} onClick={() => void openLogs()}>
+          <FolderOpen size={14} aria-hidden="true" />
+          {t.requestLogsOpen}
+        </button>
+      </Row>
       <Toggle field="shell" title={t.shell} hint={t.shellHint} />
       <Row title={t.webSearchHeading} hint={t.webScope}>
         <button

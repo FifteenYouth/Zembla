@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   trashWorkEntry: vi.fn(),
   getTheme: vi.fn(),
   saveDesktopPreferences:vi.fn(),
+  openAgentRequestLogs:vi.fn(),
   manageProvider:vi.fn(),
   snapshotUsage:vi.fn(),
   restoreSnapshot:vi.fn(),
@@ -121,6 +122,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   trashWorkEntry: mocks.trashWorkEntry,
   getTheme: mocks.getTheme,
   saveDesktopPreferences:mocks.saveDesktopPreferences,
+  openAgentRequestLogs:mocks.openAgentRequestLogs,
   manageProvider:mocks.manageProvider,
   snapshotUsage:mocks.snapshotUsage,
   restoreSnapshot:mocks.restoreSnapshot,
@@ -717,6 +719,21 @@ describe("一级目录导航", () => {
     await click("允许助手执行命令行");
     expect(usePreferences.getState().prefs.shell).toBe(false);
     expect(container.textContent).toContain("无法保存偏好");
+  });
+
+  it("本机完整请求日志默认关，只有切换隐私设置才启用，可直接打开日志目录", async () => {
+    mocks.openAgentRequestLogs.mockResolvedValue(undefined);
+    await click("隐私与权限");
+    const toggle = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="保存模型请求日志"]');
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    expect(mocks.saveDesktopPreferences).not.toHaveBeenCalled();
+    await click("保存模型请求日志");
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(mocks.saveDesktopPreferences).toHaveBeenLastCalledWith(expect.objectContaining({agent_request_logs:true}));
+    await click("打开日志目录");
+    expect(mocks.openAgentRequestLogs).toHaveBeenCalledOnce();
+    await click("保存模型请求日志");
+    expect(mocks.saveDesktopPreferences).toHaveBeenLastCalledWith(expect.objectContaining({agent_request_logs:false}));
   });
 
   it("备份使用选定的独立目录，创建检查点前先保存编辑内容", async () => {
@@ -2867,6 +2884,66 @@ describe("一级目录导航", () => {
     } finally {
       useEditorStore.setState({ revealLine: origRevealLine });
     }
+  });
+
+  it("规划栏在无计划时也实时显示流速，并隔离两个同时生成的会话及其命中率", async () => {
+    const sessions = new Map<string, client.AgentSession>(["甲会话", "乙会话"].map((title, i) => {
+      const id = `metric-${i}`;
+      const value:client.AgentSession = {
+        summary:{id,title,updated_at:"2026-12-20"},
+        preferences:{endpoint:deepSeek.endpoint,model:"deepseek-flash",effort:"default"},
+        messages:[],
+      };
+      return [id,value];
+    }));
+    mocks.agentListSessions.mockResolvedValue([...sessions.values()].map(s => s.summary));
+    mocks.agentLoadSession.mockImplementation((_w,_a,id:string)=>Promise.resolve(sessions.get(id)));
+    mocks.agentUpdateSession.mockImplementation((_w,_a,id:string,update:{ messages?:client.AgentMessage[] })=>{
+      const old = sessions.get(id)!;
+      const next = {...old,messages:[...old.messages,...update.messages ?? []]};
+      sessions.set(id,next);
+      return Promise.resolve(next);
+    });
+    type Sink = { push:(chunk:string)=>void; resolve:(json:string)=>void };
+    const requests:Sink[]=[];
+    mocks.agentComplete.mockImplementation((_input,_prefs,push:Sink["push"])=>
+      new Promise<string>((resolve)=>requests.push({push,resolve})));
+    const stat = (label:string) => container.querySelector(`details dd[aria-label="${label}"]`)?.textContent;
+    const choose = async (title:string) => {
+      const button = Array.from(container.querySelectorAll<HTMLButtonElement>('#writing-assistant li button'))
+        .find(node=>node.querySelector("span[title]")?.getAttribute("title")===title);
+      if (!button) throw new Error("缺少会话");
+      await actAndFlush(()=>button.click());
+    };
+    await click("Quill");
+    await choose("甲会话");
+    await sendAgentMessage("续写甲");
+    expect(stat("本次缓存命中率")).toBe("等待服务商用量");
+    expect(stat("输出速度")).toBe("—");
+    await act(async () => {
+      requests[0]?.push("真实流式片段".repeat(40));
+      await new Promise(resolve=>setTimeout(resolve,550));
+    });
+    expect(stat("输出速度")).toMatch(/[1-9][0-9.]* tok\/s/);
+    expect(container.textContent).toContain("实时估算");
+
+    await click("返回会话历史");
+    await choose("乙会话");
+    expect(stat("输出速度")).toBe("—");
+    await sendAgentMessage("续写乙");
+    expect(requests).toHaveLength(2);
+    const done = (cached_tokens:number) => JSON.stringify({role:"assistant",content:"生成完成。",
+      _metrics:{prompt_tokens:150,completion_tokens:75,cached_tokens,decode_ms:500,duration_ms:800}});
+    await actAndFlush(()=>requests[0]?.resolve(done(120)));
+    expect(stat("本次缓存命中率")).toBe("等待服务商用量");
+    expect(stat("输出速度")).toBe("—");
+
+    await actAndFlush(()=>requests[1]?.resolve(done(0)));
+    expect(stat("本次缓存命中率")).toBe("0%");
+    expect(stat("输出速度")).toBe("150.0 tok/s");
+    await click("返回会话历史");
+    await choose("甲会话");
+    expect(stat("本次缓存命中率")).toBe("80%");
   });
 
   it("显示上下文窗口环形指示器与详情弹窗，并支持手动立即压缩生成分割摘要卡片", async () => {

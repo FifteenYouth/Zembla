@@ -91,6 +91,7 @@ export const defaults: DesktopPreferences = {
   backup_dir: "",
   backup_minutes: 0,
   shell: false,
+  agent_request_logs: false,
 };
 export const fonts = {
   serif: "var(--font-body-serif)",

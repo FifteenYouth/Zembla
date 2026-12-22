@@ -42,6 +42,28 @@ impl SettingsStore {
         }
     }
 
+    pub fn agent_request_log_enabled(&self) -> Result<bool> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        Ok(agent_request_logging(&read_settings(&self.path)?))
+    }
+
+    pub fn save_agent_request_log(
+        &self,
+        local_data: &Path,
+        meta: &crate::request_log::RequestLogMeta,
+        redacted_trace: &impl Serialize,
+    ) -> Result<()> {
+        // Re-check before archiving and release the settings lock before any
+        // large serialization or disk write, so logging cannot delay chat.
+        if self.agent_request_log_enabled()? {
+            crate::request_log::write(local_data, meta, redacted_trace)?;
+        }
+        Ok(())
+    }
+
     pub fn recent_works(&self) -> Result<Vec<RecentWork>> {
         let _guard = self
             .guard
@@ -288,6 +310,14 @@ fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(settings)?;
     bytes.push(b'\n');
     atomic_write(path, &bytes)
+}
+
+fn agent_request_logging(settings: &Map<String, Value>) -> bool {
+    settings
+        .get("desktop")
+        .and_then(|value| value.get("agent_request_logs"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn read_settings(path: &Path) -> Result<Map<String, Value>> {

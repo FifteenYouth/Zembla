@@ -8,12 +8,17 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use tauri::{AppHandle, State, ipc::Channel};
 use zembla_core::path::WorkPath;
 use zembla_llm_proxy::{Config, Provider, RequestOptions, StreamDelta};
-use zembla_storage::{agent, db::WorkDb, work_fs::WorkRoot};
+use zembla_storage::{
+    agent,
+    db::WorkDb,
+    request_log::{RequestLogMeta, log_clock_ms},
+    work_fs::WorkRoot,
+};
 
 // 两个 crate 相互独立。在汇合处保证代理接收的回复也能完整落盘。
 const _: () = assert!(conversations::MAX_REPLY_BYTES >= zembla_llm_proxy::MAX_RESPONSE_BYTES);
@@ -460,6 +465,27 @@ impl Drop for RequestGuard {
     }
 }
 
+// Bound memory while capturing large prompts / image inputs and block neither
+// the model nor subsequent requests on a slow diagnostic disk.
+struct LogPermit(Arc<AtomicUsize>);
+impl LogPermit {
+    fn try_acquire(slots: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut n = slots.load(Ordering::Relaxed);
+        while n < 4 {
+            match slots.compare_exchange_weak(n, n + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Some(Self(Arc::clone(slots))),
+                Err(current) => n = current,
+            }
+        }
+        None
+    }
+}
+impl Drop for LogPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_complete(
@@ -496,10 +522,20 @@ pub async fn agent_complete(
     } else {
         (None, None)
     };
-    let config = blocking(move || {
-        let config = configured(&store, route.provider_id.as_deref())?.config(&route.model)?;
-        check_endpoint(&config, &route.endpoint)?;
-        Ok(config)
+    let started_at_unix_ms = log_clock_ms();
+    let started = std::time::Instant::now();
+    let configured_store = Arc::clone(&store);
+    let (config, log_enabled) = blocking(move || {
+        let enabled = configured_store
+            .agent_request_log_enabled()
+            .unwrap_or(false);
+        let config: Result<Config, AppError> = (|| {
+            let config = configured(&configured_store, route.provider_id.as_deref())?
+                .config(&route.model)?;
+            check_endpoint(&config, &route.endpoint)?;
+            Ok(config)
+        })();
+        Ok((config, enabled))
     })
     .await?;
     let mut emit = |delta: StreamDelta| {
@@ -509,14 +545,64 @@ pub async fn agent_complete(
         };
         let _ = output.send(chunk);
     };
-    Ok(zembla_llm_proxy::complete_cancellable(
-        &config,
-        &input,
-        effort.as_str(),
-        Some(&mut emit),
-        token.as_ref(),
-    )
-    .await?)
+    let log_context = if log_enabled {
+        super::system::agent_request_log_base(&app)
+            .ok()
+            .and_then(|base| {
+                LogPermit::try_acquire(&services.agent_log_slots).map(|permit| (base, permit))
+            })
+    } else {
+        None
+    };
+    let Some((log_base, permit)) = log_context else {
+        if log_enabled {
+            tracing::warn!("模型请求日志不可用，跳过本条诊断");
+        }
+        return Ok(zembla_llm_proxy::complete_cancellable(
+            &config?,
+            &input,
+            effort.as_str(),
+            Some(&mut emit),
+            token.as_ref(),
+        )
+        .await?);
+    };
+    let mut trace = zembla_llm_proxy::CompletionTrace::default();
+    let (status, result) = match config {
+        Ok(config) => {
+            let result = zembla_llm_proxy::complete_recorded(
+                &config,
+                &input,
+                effort.as_str(),
+                Some(&mut emit),
+                token.as_ref(),
+                &mut trace,
+            )
+            .await;
+            let status = match &result {
+                Ok(_) => "completed",
+                Err(err) => zembla_llm_proxy::completion_error_kind(err),
+            };
+            (status, result.map_err(AppError::from))
+        }
+        Err(err) => ("invalid_route", Err(err)),
+    };
+    let meta = RequestLogMeta {
+        started_at_unix_ms,
+        duration_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+        status,
+    };
+    let _save = tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        if store
+            .save_agent_request_log(&log_base, &meta, &trace)
+            .is_err()
+        {
+            // Do not emit paths, trace text or provider diagnostics to ordinary logs.
+            tracing::warn!("模型请求诊断未能写入本机");
+        }
+    });
+    result
 }
 
 #[tauri::command]

@@ -5,7 +5,6 @@ import {
   agentAddAnnotation,
   agentCancelCommand,
   agentCheckLinks,
-  agentComplete,
   agentCountWords,
   agentCreateWorkCheckpoint,
   agentDiffSnapshots,
@@ -46,7 +45,7 @@ import {
 } from "../../ipc/client";
 import { annotationsChangedEvent } from "../editor/AnnotationsPanel";
 import { getEditorContextSnapshot, type EditorContextSnapshot } from "../editor/store";
-import { waitForModel } from "./model-request";
+import { requestWithInference, type InferenceListener } from "./live-inference";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import {
   getEffectiveAgentNames,
@@ -61,6 +60,7 @@ import {
   estimateRuntimeMessageTokens,
   estimateTextTokens,
   inferContextWindow,
+  stepMetricsSchema,
   type RuntimeTokenCalibration,
   type StepMetrics,
 } from "./context";
@@ -131,22 +131,12 @@ export type NavigateResult = {
   error?: string | undefined;
 };
 
-const stepMetricsSchema = z
-  .object({
-    prompt_tokens: z.number().nullable().optional(),
-    completion_tokens: z.number().nullable().optional(),
-    total_tokens: z.number().nullable().optional(),
-    cached_tokens: z.number().nullable().optional(),
-    ttft_ms: z.number().nullable().optional(),
-    duration_ms: z.number().nullable().optional(),
-  })
-  .optional();
 const assistantSchema = z.object({
   role: z.literal("assistant"),
   content: z.string().nullish(),
   tool_calls: toolCallsSchema.optional(),
   reasoning_content: z.string().nullish(),
-  _metrics: stepMetricsSchema,
+  _metrics: stepMetricsSchema.optional(),
   _finish_reason: z.string().optional(),
 });
 const toolMessageSchema = z.object({
@@ -1023,6 +1013,7 @@ export async function runHarness({
   onTool,
   onContext,
   onMetrics,
+  onInference,
   onCompacted,
   onStepLimitReached,
 }: {
@@ -1066,7 +1057,8 @@ export async function runHarness({
   onNotice: (text: string, event?: AgentToolEvent) => void;
   onTool?: (tool: ToolName | null, reviewing?: boolean, target?: string | null) => void;
   onContext?: (context: unknown[]) => void;
-  onMetrics?: (metrics: StepMetrics, visibleText: string) => void;
+  onMetrics?: ((metrics: StepMetrics, visibleText: string) => void) | undefined;
+  onInference?: InferenceListener | undefined;
   onCompacted?: (notice: AgentMessage) => void;
   onStepLimitReached?: () => void;
 }): Promise<string | null> {
@@ -1922,6 +1914,8 @@ export async function runHarness({
           workId,
           area,
           preferences,
+          onInference,
+          onMetrics,
           goal: parsed.goal,
           focusPaths: parsed.focus_paths,
           maxSteps: parsed.max_steps,
@@ -1948,6 +1942,8 @@ export async function runHarness({
           workId,
           callerArea: area,
           preferences,
+          onInference,
+          onMetrics,
           instruction: parsed.instruction,
           targetBranch: parsed.target_branch,
           maxSteps: parsed.max_steps,
@@ -2129,30 +2125,19 @@ export async function runHarness({
       if (signal?.aborted && isCurrent()) onNotice(t.stopped);
       return null;
     }
-    let receiving = true;
     const requestMessageCount = messages.length;
     const payloadJson = JSON.stringify({ messages, tools: availableTools });
-    const handleText = (text: string) => {
-      if (receiving && active()) onText(text);
-    };
-    const handleReasoning = (reasoning: string) => {
-      if (receiving && active()) onReasoning?.(reasoning);
-    };
     // Steering cancels only the in-flight completion. Keep tool results and the
     // conversation lifetime intact, including any outstanding approval checks.
     const interrupt = steering?.signal();
     const requestSignal = interrupt && signal ? AbortSignal.any([signal, interrupt]) : interrupt ?? signal;
     if (interrupt?.aborted) { step--; continue; }
-    const completePromise = onReasoning
-      ? requestSignal
-        ? agentComplete(payloadJson, preferences, handleText, handleReasoning, requestSignal)
-        : agentComplete(payloadJson, preferences, handleText, handleReasoning)
-      : requestSignal
-        ? agentComplete(payloadJson, preferences, handleText, undefined, requestSignal)
-        : agentComplete(payloadJson, preferences, handleText);
     let raw: string;
     try {
-      raw = await waitForModel(completePromise, requestSignal);
+      raw = await requestWithInference({
+        input: payloadJson, preferences, signal: requestSignal, isCurrent: active,
+        onInference, onText, onReasoning,
+      });
       if (interrupt?.aborted && active()) { step--; continue; }
     } catch (err) {
       if (interrupt?.aborted && active()) { step--; continue; }
@@ -2182,8 +2167,6 @@ export async function runHarness({
         }
       }
       throw err;
-    } finally {
-      receiving = false;
     }
     if (signal?.aborted) {
       if (isCurrent()) onNotice(t.stopped);
@@ -2192,7 +2175,7 @@ export async function runHarness({
     if (!isCurrent()) return null;
     const { _metrics, _finish_reason: finishReason, ...reply } = parseAssistantReply(raw, assistantSchema);
     if (_metrics) {
-      onMetrics?.(_metrics, reply.content ?? "");
+      onMetrics?.(_metrics, [reply.content, reply.reasoning_content].filter(Boolean).join("\n"));
       if (typeof _metrics.prompt_tokens === "number" && _metrics.prompt_tokens > 0) {
         tokenCalibration = {
           promptTokens: _metrics.prompt_tokens,

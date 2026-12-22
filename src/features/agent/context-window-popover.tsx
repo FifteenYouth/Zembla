@@ -242,9 +242,9 @@ export function ContextWindowPopover({
               <div className="text-[11px] text-ink-soft">{tc.speed}</div>
               <div className="mt-0.5 flex items-baseline gap-1 font-semibold tabular-nums">
                 <span className="text-[14px]">
-                  {telemetry.lastTokPerSec !== null ? telemetry.lastTokPerSec.toFixed(1) : tc.dash}
+                  {(telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec)?.toFixed(1) ?? tc.dash}
                 </span>
-                {telemetry.lastTokPerSec !== null && (
+                {(telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec) !== null && (
                   <span className="text-[10.5px] font-normal text-ink-soft">tok/s</span>
                 )}
               </div>
@@ -264,12 +264,12 @@ export function ContextWindowPopover({
               <div className="text-[11px] text-ink-soft">{tc.cacheRound}</div>
               <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-semibold tabular-nums">
                 <span className="text-[14px]">
-                  {telemetry.lastCacheRatio !== null ? `${telemetry.lastCacheRatio}%` : tc.dash}
+                  {!telemetry.inferenceActive && telemetry.lastCacheRatio !== null ? `${telemetry.lastCacheRatio}%` : tc.dash}
                 </span>
                 <span className="text-[10px] font-normal text-ink-soft">
                   {telemetry.avgCacheRatio !== null
                     ? tc.cacheMean(telemetry.avgCacheRatio.toFixed(0))
-                    : tc.noReport}
+                    : telemetry.inferenceActive ? zhCN.agent.planTelemetry.cachePending : tc.noReport}
                 </span>
               </div>
             </div>

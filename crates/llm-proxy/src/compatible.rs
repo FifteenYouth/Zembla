@@ -1,4 +1,8 @@
-use crate::{Error, Result, credentials::read_key};
+use crate::{
+    Error, Result,
+    credentials::read_key,
+    diagnostics::{CompletionTrace, HttpAttempt},
+};
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url, header::CONTENT_TYPE, redirect::Policy,
 };
@@ -201,30 +205,49 @@ pub(super) struct UsageInfo {
     pub cached_tokens: Option<u32>,
 }
 
-fn to_u32(value: Option<u64>) -> Option<u32> {
-    value.map(|v| u32::try_from(v).unwrap_or(u32::MAX))
-}
-
 pub(super) fn saturating_ms(elapsed: Duration) -> u32 {
     u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
 }
 
+impl UsageInfo {
+    // Some gateways send partial usage in multiple events. A late timing-only
+    // or cache-only update must not erase earlier reported counts.
+    fn merge(&mut self, next: Self) {
+        self.prompt_tokens = next.prompt_tokens.or(self.prompt_tokens);
+        self.completion_tokens = next.completion_tokens.or(self.completion_tokens);
+        self.total_tokens = next.total_tokens.or(self.total_tokens);
+        self.cached_tokens = next.cached_tokens.or(self.cached_tokens);
+    }
+}
+
 pub(super) fn parse_usage(value: &Value) -> Option<UsageInfo> {
     let usage = value.as_object()?;
-    let prompt_tokens = to_u32(usage.get("prompt_tokens").and_then(Value::as_u64));
-    let completion_tokens = to_u32(usage.get("completion_tokens").and_then(Value::as_u64));
-    let total_tokens = to_u32(usage.get("total_tokens").and_then(Value::as_u64));
-    let cached_tokens = to_u32(
+    let count = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    // OpenAI and OpenRouter expose the nested field; DeepSeek reports separate
+    // hit and miss counters. They describe the same hits, never add them.
+    let deepseek_hit = count(usage.get("prompt_cache_hit_tokens"));
+    let cached_tokens = count(
         usage
             .get("prompt_tokens_details")
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(Value::as_u64)
-            .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64)),
-    );
-    if prompt_tokens.is_none()
-        && completion_tokens.is_none()
-        && total_tokens.is_none()
-        && cached_tokens.is_none()
+            .and_then(|d| d.get("cached_tokens")),
+    )
+    .or(deepseek_hit);
+    let prompt_tokens = count(usage.get("prompt_tokens"))
+        .or_else(|| deepseek_hit?.checked_add(count(usage.get("prompt_cache_miss_tokens"))?));
+    let completion_tokens = count(usage.get("completion_tokens"));
+    let total_tokens = count(usage.get("total_tokens"));
+    if [
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cached_tokens,
+    ]
+    .iter()
+    .all(Option::is_none)
     {
         return None;
     }
@@ -241,6 +264,7 @@ pub(super) fn attach_metrics(
     usage: Option<&UsageInfo>,
     ttft_ms: Option<u32>,
     duration_ms: u32,
+    decode_ms: Option<u32>,
 ) -> Result<String> {
     let mut message: Value = serde_json::from_str(message_json)
         .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
@@ -254,6 +278,7 @@ pub(super) fn attach_metrics(
                 "cached_tokens": usage.and_then(|u| u.cached_tokens),
                 "ttft_ms": ttft_ms,
                 "duration_ms": duration_ms,
+                "decode_ms": decode_ms,
             }),
         );
     }
@@ -300,9 +325,13 @@ fn split_reply_chunks(chunks: &[Value]) -> (String, String) {
 fn parse_completion_with_usage(
     bytes: &[u8],
     secret: Option<&str>,
+    mut trace: Option<&mut CompletionTrace>,
 ) -> Result<(String, Option<UsageInfo>)> {
     let reply: Completion =
         serde_json::from_slice(bytes).map_err(|err| response_parse_error("对话回复", &err))?;
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.in_progress(None, reply.usage.as_ref(), None, secret);
+    }
     if let Some(error) = &reply.error {
         return Err(upstream_error(error, secret));
     }
@@ -333,6 +362,14 @@ fn parse_completion_with_usage(
         && let Some(reasoning) = message["reasoning"].as_str()
     {
         message["reasoning_content"] = json!(reasoning);
+    }
+    if let Some(trace) = trace {
+        trace.in_progress(
+            None,
+            reply.usage.as_ref(),
+            Some(&choice.finish_reason),
+            secret,
+        );
     }
     match choice.finish_reason.as_str() {
         "stop" => {
@@ -384,7 +421,7 @@ fn parse_completion_with_usage(
 }
 
 fn parse_completion(bytes: &[u8]) -> Result<String> {
-    Ok(parse_completion_with_usage(bytes, None)?.0)
+    Ok(parse_completion_with_usage(bytes, None, None)?.0)
 }
 
 /// 代理一个模型步骤。正文与思考增量分别以 `StreamDelta` 发送到输出通道。
@@ -402,8 +439,30 @@ pub async fn complete_cancellable(
     config: &Config,
     input: &str,
     effort: &str,
+    output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
+    cancel: Option<&CancelToken>,
+) -> Result<String> {
+    complete_inner(config, input, effort, output, cancel, None).await
+}
+
+pub async fn complete_recorded(
+    config: &Config,
+    input: &str,
+    effort: &str,
+    output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
+    cancel: Option<&CancelToken>,
+    trace: &mut CompletionTrace,
+) -> Result<String> {
+    complete_inner(config, input, effort, output, cancel, Some(trace)).await
+}
+
+async fn complete_inner(
+    config: &Config,
+    input: &str,
+    effort: &str,
     mut output: Option<&mut (dyn FnMut(StreamDelta) + Send)>,
     cancel: Option<&CancelToken>,
+    mut trace: Option<&mut CompletionTrace>,
 ) -> Result<String> {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(Error::Cancelled);
@@ -470,15 +529,24 @@ pub async fn complete_cancellable(
     let client = client()?;
     let idle_timeout = config.options.timeout;
     let started = Instant::now();
-    let (response, key) = send_with_retry(
+    let key = request_key(&config.endpoint, config.profile.as_deref())?;
+    let secret = key.as_deref().map(String::as_str);
+    if let Some(trace) = trace.as_deref_mut() {
+        let protocol = match config.provider {
+            Provider::OpenAi => "openai",
+            Provider::DeepSeek => "deepseek",
+            Provider::Compatible => "compatible",
+        };
+        trace.request(protocol, &body, secret);
+    }
+    let response = send_with_retry(
         || client.post(config.endpoint.clone()).json(&body),
-        &config.endpoint,
-        config.profile.as_deref(),
+        secret,
         idle_timeout,
         cancel,
+        trace.as_deref_mut().map(|trace| &mut trace.attempts),
     )
     .await?;
-    let secret = key.as_ref().map(|value| value.as_str());
     if response
         .headers()
         .get(CONTENT_TYPE)
@@ -492,7 +560,7 @@ pub async fn complete_cancellable(
             idle_timeout,
             cancel,
             output.take().unwrap_or(&mut ignore),
-            secret,
+            (secret, trace),
         )
         .await;
     }
@@ -505,7 +573,7 @@ pub async fn complete_cancellable(
     )
     .await?;
     let duration_ms = saturating_ms(started.elapsed());
-    let (message, usage) = parse_completion_with_usage(&bytes, secret)?;
+    let (message, usage) = parse_completion_with_usage(&bytes, secret, trace.as_deref_mut())?;
     if let Some(output) = output {
         let parsed: Value = serde_json::from_str(&message)
             .map_err(|_| Error::Parse("服务商没有返回有效的对话结果。".into()))?;
@@ -518,7 +586,11 @@ pub async fn complete_cancellable(
             output(StreamDelta::Text(text.to_owned()));
         }
     }
-    attach_metrics(&message, usage.as_ref(), None, duration_ms)
+    let result = attach_metrics(&message, usage.as_ref(), None, duration_ms, None)?;
+    if let Some(trace) = trace {
+        trace.replace_response(&result, false, secret);
+    }
+    Ok(result)
 }
 
 fn client() -> Result<Client> {
@@ -794,28 +866,48 @@ fn http_error(status: StatusCode, snippet: Option<String>) -> Error {
     }
 }
 
-async fn send_with_retry(
-    build_request: impl Fn() -> RequestBuilder,
-    credential_endpoint: &Url,
+fn request_key(
+    endpoint: &Url,
     profile: Option<&str>,
-    idle_timeout: Duration,
-    cancel: Option<&CancelToken>,
-) -> Result<(Response, Option<zeroize::Zeroizing<String>>)> {
-    let key = read_key(credential_endpoint, profile)?;
-    if key.is_none() && credential_endpoint.scheme() != "http" {
+) -> Result<Option<zeroize::Zeroizing<String>>> {
+    let key = read_key(endpoint, profile)?;
+    if key.is_none() && endpoint.scheme() != "http" {
         return Err(Error::Auth("请先在设置中添加此端点的 API Key。".into()));
     }
+    Ok(key)
+}
+
+async fn send_with_retry(
+    build_request: impl Fn() -> RequestBuilder,
+    key: Option<&str>,
+    idle_timeout: Duration,
+    cancel: Option<&CancelToken>,
+    mut trace: Option<&mut Vec<HttpAttempt>>,
+) -> Result<Response> {
     for attempt in 0..=MAX_RETRIES {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(Error::Cancelled);
         }
         let mut request = build_request();
-        if let Some(key) = key.as_ref() {
-            request = request.bearer_auth(key.as_str());
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
         }
+        let started = Instant::now();
+        let mut record = |outcome, status| {
+            if let Some(trace) = trace.as_mut() {
+                trace.push(HttpAttempt {
+                    duration_ms: saturating_ms(started.elapsed()),
+                    status,
+                    outcome,
+                });
+            }
+        };
         let send_result = if let Some(token) = cancel {
             tokio::select! {
-                () = token.cancelled() => return Err(Error::Cancelled),
+                () = token.cancelled() => {
+                    record("cancelled",None);
+                    return Err(Error::Cancelled);
+                },
                 res = tokio::time::timeout(idle_timeout, request.send()) => res,
             }
         } else {
@@ -825,6 +917,14 @@ async fn send_with_retry(
             Ok(Ok(response)) => response,
             Ok(Err(err)) => {
                 let is_timeout = err.is_timeout();
+                record(
+                    if is_timeout {
+                        "timeout"
+                    } else {
+                        "network_error"
+                    },
+                    None,
+                );
                 if attempt < MAX_RETRIES && (is_timeout || err.is_connect()) {
                     wait_retry_delay(Duration::from_secs((attempt as u64) + 1), cancel).await?;
                     continue;
@@ -839,6 +939,7 @@ async fn send_with_retry(
                 ));
             }
             Err(_) => {
+                record("timeout", None);
                 if attempt < MAX_RETRIES {
                     wait_retry_delay(Duration::from_secs((attempt as u64) + 1), cancel).await?;
                     continue;
@@ -847,8 +948,9 @@ async fn send_with_retry(
             }
         };
         let status = response.status();
+        record("http", Some(status.as_u16()));
         if status.is_success() {
-            return Ok((response, key));
+            return Ok(response);
         }
         if attempt < MAX_RETRIES
             && matches!(
@@ -864,7 +966,7 @@ async fn send_with_retry(
             wait_retry_delay(delay, cancel).await?;
             continue;
         }
-        let snippet = read_error_snippet(response, key.as_ref().map(|value| value.as_str())).await;
+        let snippet = read_error_snippet(response, key).await;
         return Err(http_error(status, snippet));
     }
     Err(Error::Network("模型请求失败，请稍后重试。".into()))
@@ -987,11 +1089,12 @@ pub async fn list_models(
     url.set_path(&format!("{path}/models"));
     let client = client()?;
     let timeout = Duration::from_secs(30);
-    let (response, _) = send_with_retry(
+    let key = request_key(&endpoint, profile)?;
+    let response = send_with_retry(
         || client.get(url.clone()),
-        &endpoint,
-        profile,
+        key.as_deref().map(String::as_str),
         timeout,
+        None,
         None,
     )
     .await?;
@@ -1102,6 +1205,144 @@ mod tests {
         let config =
             Config::new(Provider::Compatible, &format!("http://{addr}/v1"), "demo").unwrap();
         (config, server)
+    }
+
+    #[test]
+    fn recognizes_cache_counts_from_supported_wire_formats_without_inventing_a_zero() {
+        let nested = parse_usage(&json!({
+            "prompt_tokens":200, "prompt_tokens_details":{"cached_tokens":40},
+            "prompt_cache_hit_tokens":40, "prompt_cache_miss_tokens":160,
+        }))
+        .unwrap();
+        assert_eq!(nested.cached_tokens, Some(40));
+        let deepseek =
+            parse_usage(&json!({"prompt_cache_hit_tokens":0, "prompt_cache_miss_tokens":80}))
+                .unwrap();
+        assert_eq!(
+            (deepseek.prompt_tokens, deepseek.cached_tokens),
+            (Some(80), Some(0))
+        );
+        let not_reported =
+            parse_usage(&json!({"prompt_tokens":800,"prompt_tokens_details":{}})).unwrap();
+        assert_eq!(not_reported.cached_tokens, None);
+    }
+
+    fn request_body(stream: &std::net::TcpStream) -> Value {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("POST /v1/chat/completions "));
+        let mut len = 0;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = value.trim().parse().unwrap();
+            }
+        }
+        let mut json = vec![0; len];
+        reader.read_exact(&mut json).unwrap();
+        serde_json::from_slice(&json).unwrap()
+    }
+
+    #[tokio::test]
+    async fn records_the_actual_request_and_each_http_retry_without_archiving_headers_or_raw_errors()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = Config::new(
+            Provider::Compatible,
+            &format!("http://{addr}/v1"),
+            "loopback",
+        )
+        .unwrap()
+        .with_options(RequestOptions::new(None, Some(401), 10).unwrap());
+        let server = thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let body = request_body(&first);
+            write!(
+                first,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            drop(first);
+            let (mut second, _) = listener.accept().unwrap();
+            assert_eq!(request_body(&second), body);
+            let response=json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"完成"}}],
+                "usage":{"prompt_tokens":110,"completion_tokens":77,"prompt_tokens_details":{"cached_tokens":0}}}).to_string();
+            write!(second,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Provider-Secret: should-not-appear\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
+            body
+        });
+        let input=json!({"messages":[{"role":"user","content":"保存正文"}],
+            "tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}]}).to_string();
+        let mut trace = CompletionTrace::default();
+        let output = complete_recorded(&config, &input, "high", None, None, &mut trace)
+            .await
+            .unwrap();
+        let wire = server.join().unwrap();
+        let value = serde_json::to_value(trace).unwrap();
+        assert_eq!(value["request"], wire);
+        assert_eq!(value["request"]["max_tokens"], 401);
+        assert_eq!(value["request"]["reasoning_effort"], "high");
+        assert_eq!(value["attempts"][0]["status"], 503);
+        assert_eq!(value["attempts"][1]["status"], 200);
+        assert_eq!(
+            value["response"],
+            serde_json::from_str::<Value>(&output).unwrap()
+        );
+        assert_eq!(value["response"]["_metrics"]["cached_tokens"], 0);
+        assert_eq!(value["response"]["_metrics"]["decode_ms"], Value::Null);
+        assert!(value.get("headers").is_none());
+        assert!(!value.to_string().contains(&addr.to_string()));
+        assert!(!value.to_string().contains("should-not-appear"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_stream_keeps_partial_content_and_usage_if_reported_before_stop() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = Config::new(
+            Provider::Compatible,
+            &format!("http://{addr}/v1"),
+            "loopback",
+        )
+        .unwrap();
+        let (stop, finished) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            request_body(&socket);
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 10240\r\n\r\n").unwrap();
+            let usage =
+                json!({"choices":[],"usage":{"prompt_tokens":300,"prompt_cache_hit_tokens":100}});
+            let delta =
+                json!({"choices":[{"delta":{"content":"先写到这里。"},"finish_reason":null}]});
+            write!(socket, "data: {usage}\n\ndata: {delta}\n\n").unwrap();
+            let _ = finished.recv_timeout(Duration::from_secs(5));
+        });
+        let token = CancelToken::new();
+        let mut trace = CompletionTrace::default();
+        let result = complete_recorded(
+            &config,
+            INPUT,
+            "high",
+            Some(&mut |_| token.cancel()),
+            Some(&token),
+            &mut trace,
+        )
+        .await;
+        let _ = stop.send(());
+        server.join().unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+        let value = serde_json::to_value(trace).unwrap();
+        assert_eq!(value["partial"], true);
+        assert_eq!(value["response"]["content"], "先写到这里。");
+        assert_eq!(value["usage"]["prompt_cache_hit_tokens"], 100);
+        assert!(value["finish_reason"].is_null());
     }
 
     #[test]
