@@ -6,6 +6,7 @@ import type * as client from "../ipc/client";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const mocks = vi.hoisted(() => ({
+  loadPapyrus: vi.fn(), savePapyrus: vi.fn(),
   openWork: vi.fn(),
   recentWorks: vi.fn(),
   listWorkFolders: vi.fn(),
@@ -100,6 +101,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 
+vi.mock("../ipc/papyrus",()=>({loadPapyrus:mocks.loadPapyrus,savePapyrus:mocks.savePapyrus}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.select }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (name: string, callback: (event: { payload: unknown }) => void) => {
@@ -393,6 +395,7 @@ let root: Root;
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  mocks.loadPapyrus.mockResolvedValue([]); mocks.savePapyrus.mockResolvedValue(undefined);
   usePreferences.setState({prefs:defaults,saving:false,error:"",loadFailed:false});
   useAgentNames.setState({
     globalNames: emptyAgentNames,
@@ -1657,6 +1660,62 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="Folio"]')).toBeNull();
     expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
     expect(container.textContent).toContain("作品概况与总纲");
+  });
+
+  it("在 Arc 真正派出两个子 Agent 和一个孙任务；Preference 能看树，Papyrus 可改要求并发回同一节点", async () => {
+    mockAgentConversation();
+    const ok=(content:string)=>JSON.stringify({role:"assistant",content});
+    let finish: ((s:string)=>void)|undefined;
+    mocks.agentComplete.mockImplementation(async (raw:string)=>{
+      const p=JSON.parse(raw) as {messages:{role:string;content:string}[];tools:{function:{name:string}}[]};
+      const first=p.messages.find(m=>m.role==="user")!.content;
+      const last=p.messages.at(-1)!;
+      if(last.role==="tool") return ok("已核对所属子任务的结论");
+      if (first.includes("重新评估最终章")) return ok("重评仅在叶子执行");
+      if (first.includes("查伏笔落点")) {
+        if (p.messages.some(m=>String(m.content).includes("改查第三章"))) {
+          expect(p.tools.some(t=>t.function.name==="delegate_agents")).toBe(false);return ok("第三章已复核");
+        }
+        return new Promise<string>(r=>{finish=r;});
+      }
+      if (first.includes("整理伏笔支线")) return agentToolReply("delegate_agents",{tasks:[{name:"查证员",task:"查伏笔落点"}]});
+      if (first.includes("核对第二幕")) return ok("第二幕测读完成");
+      return agentToolReply("delegate_agents",{tasks:[{name:"伏笔组",task:"整理伏笔支线"},{name:"节奏组",task:"核对第二幕"}]});
+    });
+    await click("Vague");await click("Arc");await click("新对话");await click("权限模式 · 严格模式");await click("完全模式");
+    await sendAgentMessage("把大纲交给两个助手处理");
+    expect(finish).toBeTypeOf("function");
+    await click("Papyrus · 子 Agent");
+    const papyrus=()=>container.querySelector<HTMLElement>('section[aria-label="Papyrus 子 Agent"]');
+    expect(papyrus()?.textContent).toContain("3 个子 Agent");
+    const parent=papyrus()?.querySelector('li:has(>button[aria-label="设置子 Agent：伏笔组"])');
+    const leaf=parent?.querySelector('li:has(>button[aria-label="设置子 Agent：查证员"])');
+    expect(leaf?.getAttribute("data-parent-id")).toBe(parent?.getAttribute("data-agent-id"));
+    const leafId=leaf?.getAttribute("data-agent-id");expect(leafId).toBeTruthy();
+    await click("设置子 Agent：查证员");
+    const setText=async(area:HTMLTextAreaElement,value:string)=>actAndFlush(()=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(area,value);
+      area.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    await setText(papyrus()!.querySelector("textarea")!, "改查第三章");
+    await actAndFlush(()=>papyrus()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await click("应用设置");await actAndFlush(()=>finish!(ok("旧范围初稿")));
+    expect(papyrus()?.textContent).toContain("第三章已复核");
+    await click("Preference");
+    const nav=container.querySelector('nav[aria-label="助手分工"]')!;
+    expect(nav.querySelector('[aria-label="Agent 数量"]')?.textContent).toContain("共 9 个 Agent");
+    expect(nav.querySelectorAll("li[data-agent-id]")).toHaveLength(3);
+    const map=container.querySelector('section[aria-label="当前作品 Agent 关系图"]')!;
+    expect(map.textContent).toContain("当前 9 个");
+    expect(map.querySelector(`li[data-node="${parent?.getAttribute("data-agent-id")}"] li[data-node="${leafId}"]`)).toBeTruthy();
+    await click("设置子 Agent：查证员");await click("打开所属会话继续委派");
+    expect(papyrus()?.querySelector(`[data-agent-id="${leafId}"] > button`)?.getAttribute("aria-expanded")).toBe("true");
+    const before=mocks.agentComplete.mock.calls.length;
+    const task=Array.from(papyrus()!.querySelectorAll("label")).find(l=>l.textContent?.includes("给它新任务"))!.querySelector("textarea")!;
+    await setText(task,"重新评估最终章");await click("发送给这个 Agent");
+    expect(mocks.agentComplete.mock.calls).toHaveLength(before+1);
+    expect(papyrus()?.querySelectorAll("li[data-agent-id]")).toHaveLength(3);
+    expect(papyrus()?.querySelector(`[data-agent-id="${leafId}"]`)?.textContent).toContain("重评仅在叶子执行");
   });
 
   it("从偏好左栏进入对应助手会话", async () => {

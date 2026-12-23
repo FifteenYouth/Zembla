@@ -27,6 +27,7 @@ import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import type { InferenceEvent } from "./live-inference";
 import { compactConversation } from "./compaction";
 import { suggestOrganization, type Organization } from "./organize";
+import { closePapyrus, removePapyrusSession } from "./papyrus";
 import { parseSlashCommand } from "./skills-context";
 import {
   buildCompactedHistoryPayload,
@@ -787,7 +788,11 @@ function createAgentSessionStore(
             let finalReasoning: string | undefined;
             let skipPlanNotice = false;
             const completedAutoChanges = new Set<string>();
+            // Explicit author action; never interpret a model/tool/document as a direct task.
+            const directed = /^\/papyrus ([0-9a-f-]{36})\s+([\s\S]{1,1200})$/i.exec(text.trim());
             const reply = await runHarness({
+              directedTask: directed ? {id: directed[1]!, text: directed[2]!} : undefined,
+              sessionId: saved.summary.id,
               workId,
               area,
               permission,
@@ -836,7 +841,7 @@ function createAgentSessionStore(
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,
               signal: controller.signal,
-              onApply: (proposal, approval) => apply(proposal, approval, controller.signal),
+              onApply: (proposal, approval, childSignal) => apply(proposal, approval, childSignal ?? controller.signal),
               onPlan: async (plan) => {
                 const previousPlan = get().plan;
                 const target = plan.title ?? t.planTitle;
@@ -877,13 +882,16 @@ function createAgentSessionStore(
               onStepLimitReached: () => {
                 if (isCurrent()) set({ canContinue: true });
               },
-              onApproval: (tool, target, fallback) =>
+              onApproval: (tool, target, fallback, operationSignal) =>
                 new Promise<boolean>((resolve) => {
                   if (!isCurrent() || controller.signal.aborted || interrupt.signal.aborted) {
                     resolve(false);
                     return;
                   }
+                  if (operationSignal?.aborted) { resolve(false); return; }
+                  const abort = () => decide(false);
                   const decide = (allow: boolean) => {
+                    operationSignal?.removeEventListener("abort", abort);
                     if (get().approvalRequest?.decide !== decide) return;
                     set({ approvalRequest: null });
                     resolve(allow);
@@ -893,6 +901,7 @@ function createAgentSessionStore(
                     streaming: "",
                     streamingReasoning: "",
                   });
+                  operationSignal?.addEventListener("abort", abort, { once: true });
                 }),
               onAskUser: (request) =>
                 new Promise<UserQuestionAnswer>((resolve) => {
@@ -1270,6 +1279,7 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
               active: active === conversation ? createConversation() : active,
               history: history.filter((item) => item !== conversation),
             }));
+            if (summary) removePapyrusSession(workId, summary.id);
             conversation.store.getState().reset();
           }
           if (refreshAgain) void get().refresh();
@@ -1309,6 +1319,7 @@ export function createAgentWorkspace(workId: string) {
     },
     reset() {
       for (const store of areas.values()) store.getState().reset();
+      closePapyrus(workId);
     },
   };
 }

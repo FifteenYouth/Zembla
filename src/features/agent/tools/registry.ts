@@ -267,6 +267,14 @@ export const toolArgs = {
       end_line: z.number().int().min(1).optional(),
     })
     .strict(),
+  delegate_agents: z.object({
+    tasks: z.array(z.object({
+      name: z.string().trim().min(1).max(60),
+      task: z.string().trim().min(2).max(1200),
+      max_steps: z.number().int().min(1).max(10).optional(),
+      agent_id: z.string().uuid().optional(),
+    }).strict()).min(1).max(4),
+  }).strict(),
   delegate_research: z
     .object({
       goal: z.string().trim().min(2).max(500),
@@ -556,6 +564,10 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     areas: "all",
     description:
       "Extract paginated plain text from a reference file in the materials folder (.pdf, .epub, .docx, .txt, .md, .csv, .tsv, .log, .json, .html, .htm, .xml, .rtf).",
+  },
+  delegate_agents: {
+    name: "delegate_agents", risk: "workspace_write", areas: "all",
+    description: "Delegate 1–4 clearly named independent subtasks in parallel. Each child inherits the current project, Session and role boundary; children may delegate again. Return each child's result and stable agent_id. To reuse your own idle child pass its agent_id. Do not delegate merely to repeat work.",
   },
   delegate_research: {
     name: "delegate_research",

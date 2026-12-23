@@ -2123,6 +2123,34 @@ pub async fn agent_project_memory(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn agent_papyrus(
+    services: State<'_, WorkServices>,
+    work_id: String,
+    input: Option<String>,
+) -> Result<String, AppError> {
+    let manager = services.manager.clone();
+    blocking(move || {
+        let manager = manager.lock().map_err(|_| busy())?;
+        let (work, _) = active(&manager, &work_id)?;
+        let update = if let Some(text) = input {
+            super::file::ensure_writable(work.read_only())?;
+            if text.len() > 1024 * 1024 {
+                return Err(AppError::new(ErrorCode::Parse, "子 Agent 记录过大。"));
+            }
+            Some(
+                serde_json::from_str(&text)
+                    .map_err(|_| AppError::new(ErrorCode::Parse, "子 Agent 记录无效。"))?,
+            )
+        } else {
+            None
+        };
+        Ok(agent::papyrus::manage(work.db(), update)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn agent_project_memory_notes(
     services: State<'_, WorkServices>,
     work_id: String,

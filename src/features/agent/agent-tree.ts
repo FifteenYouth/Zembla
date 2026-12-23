@@ -118,5 +118,6 @@ export function formatAgentTreeSummary(names: Record<AgentId, string> = getEffec
   lines.push(
     `- ${names.guide} (guide)：挂载为所有助手的共享子 Agent——${AGENT_TREE.guide.summary}`,
   );
+  lines.push("除固定角色外，各区与已委派 Agent 均可用 delegate_agents 拆分并行任务；Papyrus / Preference 展示实际委派树，子角色不得扩大父级权限。");
   return lines.join("\n");
 }

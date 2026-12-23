@@ -979,9 +979,9 @@ it("为工具与命令行生成结构化 ToolEvent（含 shell 输出与错误�
 });
 
 it("P2 工具与快照检查点批注计划导航联动验证", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(40);
+  expect(toolsForArea("manuscript")).toHaveLength(41);
   const prefNames = new Set(toolsForArea("preference").map((item) => item.function.name));
-  expect(prefNames.size).toBe(17);
+  expect(prefNames.size).toBe(18);
   expect(prefNames.has("propose_restore_snapshot")).toBe(false);
   expect(prefNames.has("propose_edit")).toBe(false);
   expect(prefNames.has("add_annotation")).toBe(false);
@@ -1189,7 +1189,7 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
 });
 
 it("P3 扩展至 36 项工具并验证联网考据、多格式资料读取、只读调研子任务与遥测回调", async () => {
-  expect(toolsForArea("manuscript")).toHaveLength(40);
+  expect(toolsForArea("manuscript")).toHaveLength(41);
   const metricsCalls: unknown[] = [];
 
   commands.agentWebSearch.mockResolvedValue({

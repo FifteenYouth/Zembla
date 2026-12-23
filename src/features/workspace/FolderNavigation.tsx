@@ -76,11 +76,13 @@ const sectionIcons = {
   board: LayoutGrid,
 };
 
+import type { Child } from "../agent/papyrus";
+
 interface FolderNavigationProps {
   workId: string;
   selected: WorkspaceView;
   onSelect: (folder: WorkspaceView) => Promise<boolean>;
-  onOpenAgent: (area: WorkspaceArea) => void;
+  onOpenAgent: (area: WorkspaceArea, node?: Child) => void;
   onJumpToPreference: () => void;
   activePath: string | null;
   visible: boolean;
@@ -191,7 +193,7 @@ export function FolderNavigation({
           </div>
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-5">
             {selected === "preference" ? (
-              <PreferenceSidebar onOpenAgent={onOpenAgent} />
+              <PreferenceSidebar workId={workId} readOnly={readOnly} onOpenAgent={onOpenAgent} />
             ) : selected === "guide" ? (
               <SkillTreeSidebar
                 workId={workId}

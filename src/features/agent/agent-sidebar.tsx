@@ -1,3 +1,5 @@
+import { usePapyrusView, usePapyrusHandoff, type Child } from "./papyrus";
+import { PapyrusPanel } from "./PapyrusPanel";
 import {
   ArrowLeft,
   ArrowUp,
@@ -5,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Circle,
+  GitFork,
   FileText,
   FolderInput,
   Minimize,
@@ -169,6 +172,7 @@ export function AgentSidebar({
   area,
   folders,
   onOpenReference,
+  onOpenChild,
   onNavigate,
   panel,
   activePath,
@@ -186,6 +190,7 @@ export function AgentSidebar({
   area: WorkspaceArea;
   folders: WorkFolder[] | null;
   onOpenReference: (path: string) => Promise<void>;
+  onOpenChild?: (node: Child) => void;
   onNavigate?: (path: string, line?: number) => Promise<NavigateResult>;
   panel: Panel | "closed";
   activePath: string | null;
@@ -202,8 +207,20 @@ export function AgentSidebar({
   const title = useAgentName(area);
   const guideName = useAgentName("guide");
   const [workspace] = useState(() => createAgentWorkspace(workId));
+  const papyrus = usePapyrusView();
+  const papyrusOpen = papyrus.work===workId && papyrus.open;
+  const papyrusSelected = papyrus.work===workId ? papyrus.selected : null;
+  const handoff = usePapyrusHandoff((s)=>s.target);
   const directory = workspace.area(area);
-  const { active, initialized } = useStore(directory);
+  const { active, initialized, history: directoryHistory } = useStore(directory);
+  useEffect(() => {
+    if (!initialized || panel!=="chat" || handoff?.work!==workId || (handoff.area!==area && !(area==="entry" && handoff.area==="material"))) return;
+    const match = [active,...directoryHistory].find((c)=>c.store.getState().summary?.id===handoff.session);
+    if (!match) return;
+    directory.getState().select(match);
+    usePapyrusView.setState({work:workId, open:true, selected:handoff.id});
+    usePapyrusHandoff.setState({target:null});
+  },[handoff,area,active,directory,directoryHistory,initialized,panel,workId]);
   const { store } = active;
   const {
     session,
@@ -721,6 +738,10 @@ export function AgentSidebar({
               setDecisionsOpen(!decisionsOpen);
             }}>{t.decisionsTitle}</button>
         )}
+        <button type="button" title="Papyrus · 子 Agent" aria-label="Papyrus · 子 Agent" aria-expanded={papyrusOpen}
+          className={iconButton} onClick={() => usePapyrusView.setState({work:workId,open:!papyrusOpen})}>
+          <GitFork size={16} aria-hidden="true"/>
+        </button>
         {onToggleExpanded && (
           <button
             type="button"
@@ -750,6 +771,11 @@ export function AgentSidebar({
         )}
       </header>
 
+      {papyrusOpen && <PapyrusPanel work={workId} readOnly={readOnly}
+        selected={papyrusSelected} select={(selected)=>usePapyrusView.setState({selected})} openOwner={onOpenChild}
+        activeSession={panel==="chat" ? session?.summary.id : undefined}
+        canAssign={initialized && ready && !busy && !loadingSession && !importingAttachments && !hasProposals && !userQuestion && !message.trim() && !attachments.length}
+        assign={(node,task)=>submitPrompt(`/papyrus ${node.id} ${task}`,[],"queue")} />}
       {panel === "chat" && decisionsOpen && (
         <section aria-label={t.decisionsTitle} className="shrink-0 max-h-64 overflow-y-auto border-b border-line p-3 text-[12px]">
           <p className="mb-2 text-ink-soft">{t.decisionsIntro}</p>

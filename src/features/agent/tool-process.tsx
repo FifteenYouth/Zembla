@@ -104,6 +104,7 @@ function toolBucket(tool: string): SummaryBucket {
     case "web_search":
     case "web_fetch":
       return "web";
+    case "delegate_agents":
     case "delegate_research":
       return "research";
     case "delegate_guide":
@@ -194,6 +195,7 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
     case "web_search":
     case "web_fetch":
       return <Globe {...props} />;
+    case "delegate_agents":
     case "delegate_research":
       return <Compass {...props} />;
     case "delegate_guide":
