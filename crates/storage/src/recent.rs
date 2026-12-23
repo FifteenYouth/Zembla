@@ -14,6 +14,7 @@ use zembla_core::agent_profile::{
 };
 
 const MAX_RECENT: usize = 20;
+const MAX_AGENT_PERMISSIONS: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +150,76 @@ impl SettingsStore {
             .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
         let mut settings = read_settings(&self.path)?;
         settings.insert("uiTheme".into(), Value::String(theme.into()));
+        write_settings(&self.path, &settings)
+    }
+
+    pub fn agent_permissions(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut out = std::collections::BTreeMap::new();
+        if let Some(map) = read_settings(&self.path)?
+            .get("agentPermissions")
+            .and_then(Value::as_object)
+        {
+            for (k, v) in map {
+                if let Some(mode) = v.as_str()
+                    && matches!(mode, "strict" | "auto" | "full")
+                {
+                    out.insert(k.clone(), mode.to_owned());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_agent_permission(
+        &self,
+        work_id: &str,
+        area: &str,
+        session_id: Option<&str>,
+        mode: &str,
+        set_default: bool,
+    ) -> Result<()> {
+        if !matches!(mode, "strict" | "auto" | "full") {
+            return Err(Error::InvalidPath("未知的权限模式。".into()));
+        }
+        let _guard = self
+            .guard
+            .lock()
+            .map_err(|_| Error::InvalidPath("设置正忙，请重试".into()))?;
+        let mut settings = read_settings(&self.path)?;
+        let entry = settings
+            .entry("agentPermissions")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let map = entry
+            .as_object_mut()
+            .ok_or_else(|| Error::InvalidPath("权限偏好格式无效".into()))?;
+        if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
+            let key = serde_json::to_string(&[work_id, area, sid])?;
+            map.insert(key, Value::String(mode.into()));
+        }
+        if set_default {
+            let key = serde_json::to_string(&[work_id])?;
+            map.insert(key, Value::String(mode.into()));
+        }
+        if map.len() > MAX_AGENT_PERMISSIONS {
+            let excess = map.len() - MAX_AGENT_PERMISSIONS;
+            let session_keys: Vec<String> = map
+                .keys()
+                .filter(|k| {
+                    serde_json::from_str::<Vec<String>>(k)
+                        .map(|parts| parts.len() == 3)
+                        .unwrap_or(false)
+                })
+                .take(excess)
+                .cloned()
+                .collect();
+            for key in session_keys {
+                map.remove(&key);
+            }
+        }
         write_settings(&self.path, &settings)
     }
 
@@ -589,5 +660,37 @@ mod tests {
         assert_eq!(free_mode.memory_mode, AgentMemoryMode::Free);
         assert!(tmp.path().join("agents").join("user.md").exists());
         assert!(tmp.path().join("agents").join("manuscript.md").exists());
+    }
+
+    #[test]
+    fn agent_permissions_persist_across_reopen_and_reject_invalid_modes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let settings = SettingsStore::new(&path);
+        settings.set_theme("bamboo").unwrap();
+        assert!(settings.agent_permissions().unwrap().is_empty());
+        assert!(
+            settings
+                .set_agent_permission("w1", "manuscript", Some("s1"), "unsafe", true)
+                .is_err()
+        );
+        settings
+            .set_agent_permission("w1", "manuscript", Some("s1"), "full", true)
+            .unwrap();
+        settings
+            .set_agent_permission("w1", "manuscript", Some("s2"), "auto", false)
+            .unwrap();
+        let reopened = SettingsStore::new(path);
+        assert_eq!(reopened.theme().unwrap().as_deref(), Some("bamboo"));
+        let perms = reopened.agent_permissions().unwrap();
+        assert_eq!(perms.get(r#"["w1"]"#).map(String::as_str), Some("full"));
+        assert_eq!(
+            perms.get(r#"["w1","manuscript","s1"]"#).map(String::as_str),
+            Some("full")
+        );
+        assert_eq!(
+            perms.get(r#"["w1","manuscript","s2"]"#).map(String::as_str),
+            Some("auto")
+        );
     }
 }

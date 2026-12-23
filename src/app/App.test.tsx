@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   previewWorkTrash: vi.fn(),
   trashWorkEntry: vi.fn(),
   getTheme: vi.fn(),
+  getAgentPermissions: vi.fn(),
+  setAgentPermission: vi.fn(),
   saveDesktopPreferences:vi.fn(),
   openAgentRequestLogs:vi.fn(),
   manageProvider:vi.fn(),
@@ -123,6 +125,8 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   previewWorkTrash: mocks.previewWorkTrash,
   trashWorkEntry: mocks.trashWorkEntry,
   getTheme: mocks.getTheme,
+  getAgentPermissions: mocks.getAgentPermissions,
+  setAgentPermission: mocks.setAgentPermission,
   saveDesktopPreferences:mocks.saveDesktopPreferences,
   openAgentRequestLogs:mocks.openAgentRequestLogs,
   manageProvider:mocks.manageProvider,
@@ -207,6 +211,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
 }));
 
 import { App } from "./App";
+import { resetAgentPermissions } from "../features/agent/permissions";
 import {
   emptyAgentNames,
   emptyAgentProfiles,
@@ -390,10 +395,26 @@ function makeSampleSkillTree(): client.SkillTree {
 
 let container: HTMLDivElement;
 let root: Root;
+let savedPermissions: Record<string, client.PersistedAgentPermission> = {};
 
 beforeEach(async () => {
-  localStorage.clear();
+  savedPermissions = {};
+  resetAgentPermissions();
   vi.resetAllMocks();
+  mocks.getAgentPermissions.mockImplementation(() => Promise.resolve({ ...savedPermissions }));
+  mocks.setAgentPermission.mockImplementation(
+    (
+      workId: string,
+      area: string,
+      sessionId: string | null,
+      mode: client.PersistedAgentPermission,
+      setDefault: boolean,
+    ) => {
+      if (sessionId) savedPermissions[JSON.stringify([workId, area, sessionId])] = mode;
+      if (setDefault) savedPermissions[JSON.stringify([workId])] = mode;
+      return Promise.resolve();
+    },
+  );
   usePreferences.setState({prefs:defaults,saving:false,error:"",loadFailed:false});
   useAgentNames.setState({
     globalNames: emptyAgentNames,
@@ -1358,16 +1379,26 @@ describe("一级目录导航", () => {
     const p = container.querySelector<HTMLButtonElement>('button[aria-label^="权限模式 · "]')!;
     await actAndFlush(()=>p.click()); await click("自动模式");
     await actAndFlush(()=>root.unmount());
+    resetAgentPermissions();
     root=createRoot(container);
     await actAndFlush(()=>root.render(<App/>)); await click("打开作品");
     await click("Quill"); await open("甲卷");
     expect(container.querySelector('button[aria-label="权限模式 · 完全模式"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="会话用量"]')).toBeNull();
     expect(container.textContent).toContain("本轮用量 至少 700 token");
-    expect(container.textContent).toContain("平均速度 30.0 tok/s");
-    expect(container.textContent).toContain("缓存命中 60%");
+    const openPopover = async () => {
+      const btn = container.querySelector<HTMLButtonElement>('button[aria-label^="上下文窗口使用率"]');
+      expect(btn).toBeTruthy();
+      await actAndFlush(() => btn!.click());
+    };
+    await openPopover();
+    expect(container.querySelector('[data-testid="context-speed-value"]')?.textContent).toBe("30.0");
+    expect(container.textContent).toContain("60%");
+    expect(container.querySelector('[data-testid="session-usage-summary"]')?.textContent).toContain("至少 700 token");
     await click("返回会话历史"); await open("乙卷");
     expect(container.querySelector('button[aria-label="权限模式 · 自动模式"]')).not.toBeNull();
-    expect(container.textContent).toContain("已记录累计 至少 300 token");
+    await openPopover();
+    expect(container.querySelector('[data-testid="session-usage-summary"]')?.textContent).toContain("至少 300 token");
     expect(container.textContent).not.toContain("至少 700 token");
   });
 

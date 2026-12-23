@@ -543,12 +543,9 @@ pub async fn agent_complete(
     // unknown request rather than under-reporting it as zero. Never accept an
     // arbitrary path, and don't keep a closed work's SQLite handle alive.
     let usage = if let Some(scope) = route.usage_scope {
-        let manager = services.manager.clone();
-        let request = route
-            .request_id
-            .ok_or_else(|| AppError::new(ErrorCode::Parse, "缺少请求编号。"))?;
-        Some(
-            blocking(move || {
+        if let Some(request) = route.request_id {
+            let manager = services.manager.clone();
+            match blocking(move || {
                 let manager = manager.lock().map_err(|_| busy())?;
                 let (work, _) = active(&manager, &scope.work_id)?;
                 super::file::ensure_writable(work.read_only())?;
@@ -561,8 +558,18 @@ pub async fn agent_complete(
                 )?;
                 Ok((Arc::downgrade(work.db()), scope.session_id, request))
             })
-            .await?,
-        )
+            .await
+            {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    tracing::warn!(code = ?err.code, "用量台账初始化跳过，继续模型请求");
+                    None
+                }
+            }
+        } else {
+            tracing::warn!("缺少请求编号，跳过用量台账记录");
+            None
+        }
     } else {
         None
     };

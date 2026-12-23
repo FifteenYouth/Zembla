@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { initializeAgentPermissions, useAgentPermissions } from "../features/agent/permissions";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
@@ -140,6 +141,11 @@ export function App({
   useEffect(() => {
     void useAgentNames.getState().loadWork(work?.id ?? null);
   }, [work?.id]);
+  useEffect(() => {
+    if (!useAgentPermissions.getState().loaded) {
+      void initializeAgentPermissions();
+    }
+  }, []);
   useEffect(() => {
     if (work?.id) {
       void useForgeStore.getState().loadViews(work.id);

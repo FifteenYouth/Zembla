@@ -10,6 +10,7 @@ import {
   usePreferences,
   useThemeStore,
 } from "./features/settings/store";
+import { initializeAgentPermissions } from "./features/agent/permissions";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -23,6 +24,7 @@ async function bootstrap() {
     usePreferences.getState().initialize(),
     useAgentNames.getState().initialize(),
     useAgentProfiles.getState().initialize(),
+    initializeAgentPermissions(),
   ]);
   const { prefs } = usePreferences.getState();
   useEditorStore.setState({

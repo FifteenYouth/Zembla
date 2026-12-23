@@ -63,7 +63,6 @@ import { AttachmentThumbnail } from "./attachment-thumbnail";
 import { ComposerOptions } from "./composer-options";
 import { SessionHistory } from "./session-history";
 import {
-  averageSpeed,
   computeContextBreakdown,
   findArchivedCompactionCutoff,
   formatCompactTokens,
@@ -1073,17 +1072,6 @@ export function AgentSidebar({
               submitPrompt(message, sentAttachments, "queue");
             }}
           >
-            {(telemetry.requests > 0 || running || !!session) && (
-              <div aria-label="会话用量" className="flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-ink-soft tabular-nums">
-                <span title="累计输出 token ÷ 各请求有效生成用时；不计用户等待、工具和空闲时间。无可测生成区间时使用请求耗时。">
-                  平均速度 {averageSpeed(telemetry)?.toFixed(1) ?? "待统计"}{averageSpeed(telemetry) !== null && " tok/s"}{(telemetry.hasSpeedEstimates || (telemetry.inferenceActive && telemetry.sampleMs > 0)) && "（含估算）"}
-                </span>
-                <span title={t.contextWindow.cacheFormula}>缓存命中 {telemetry.avgCacheRatio === null ? "未上报" : `${telemetry.avgCacheRatio}%（${telemetry.cacheHitTokens.toLocaleString()} / ${telemetry.cachePromptTokens.toLocaleString()}）`}</span>
-                <span title="包含本轮工具循环、子助手、审核与压缩的模型请求；旧版没有记录的用量无法回填。">
-                  已记录累计 {usageText(telemetry.totalTokens, telemetry.reported, telemetry.requests)}
-                </span>
-              </div>
-            )}
             {queue.length > 0 && (
               <section aria-label={t.queued(queue.length)} className="space-y-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px]">
                 <div className="flex items-center justify-between px-1 font-medium text-ink-soft">
@@ -1099,7 +1087,7 @@ export function AgentSidebar({
                       <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
                       {item.attachments.length > 0 && <Paperclip size={13} />}
                       {item.mode === "queue" && canAppend && steerable && !pendingModel && !queuePaused && !readOnly && (
-                        <button type="button" title={t.steerHint} aria-label={`${t.steer}：${item.text}`}
+                        <button type="button" title={t.steerHint} aria-label={t.steerItemLabel(item.text)}
                           className="rounded p-1 text-accent hover:bg-accent-soft" onClick={() => store.getState().promoteQueued(item)}>
                           <ArrowUp size={14} />
                         </button>
@@ -1597,8 +1585,11 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
 }
 
 function usageText(tokens: number, reported: number, requests: number) {
-  if (!requests) return "暂无记录";
-  return reported === 0 ? "未上报" : `${reported < requests ? "至少 " : ""}${tokens.toLocaleString()} token${reported < requests ? `（${requests - reported} 次未完整上报）` : ""}`;
+  if (!requests) return t.usageEmpty;
+  if (reported === 0) return t.usageUnreported;
+  return reported < requests
+    ? t.usageAtLeast(tokens.toLocaleString(), requests - reported)
+    : t.usageExact(tokens.toLocaleString());
 }
 function Message({
   workId,
@@ -1641,8 +1632,8 @@ function Message({
         )}
       </div>
       {entry.role === "user" && usage && (
-        <div className="mt-1.5 text-[11px] text-ink-soft tabular-nums" title="此轮所有模型请求的输入与输出合计，缓存命中不重复加算。">
-          本轮用量 {usageText(usage.tokens, usage.reported, usage.requests)}
+        <div className="mt-1.5 text-[11px] text-ink-soft tabular-nums" title={t.roundUsageTitle}>
+          {t.roundUsageLabel} {usageText(usage.tokens, usage.reported, usage.requests)}
         </div>
       )}
       {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (

@@ -96,6 +96,34 @@ export type ThemeId = z.infer<typeof themeSchema>;
 export const getTheme = async () => themeSchema.catch("apricot").parse(await call(() => commands.settingsGetTheme()));
 export const setTheme = (theme: ThemeId) => call(() => commands.settingsSetTheme(themeSchema.parse(theme)));
 
+const agentPermissionSchema = z.enum(["strict", "auto", "full"]);
+export type PersistedAgentPermission = z.infer<typeof agentPermissionSchema>;
+export const getAgentPermissions = async (): Promise<Record<string, PersistedAgentPermission>> => {
+  const raw = await call(() => commands.settingsGetAgentPermissions());
+  const out: Record<string, PersistedAgentPermission> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const parsed = agentPermissionSchema.safeParse(v);
+    if (parsed.success) out[k] = parsed.data;
+  }
+  return out;
+};
+export const setAgentPermission = (
+  workId: string,
+  area: string,
+  sessionId: string | null,
+  permission: PersistedAgentPermission,
+  setDefault: boolean,
+) =>
+  call(() =>
+    commands.settingsSetAgentPermission(
+      workId,
+      area,
+      sessionId,
+      agentPermissionSchema.parse(permission),
+      setDefault,
+    ),
+  );
+
 export const ping = (name: string) => call(() => commands.ping(name));
 export const openWork = (path: string) => call(() => commands.workOpen(path));
 export const importWork = (path: string, title: string) =>

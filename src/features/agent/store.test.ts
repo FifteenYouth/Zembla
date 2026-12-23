@@ -13,6 +13,7 @@ import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { addReference } from "./composer-attachments";
 import { compactConversation } from "./compaction";
 import { runHarness } from "./harness";
+import { resetAgentPermissions } from "./permissions";
 import { createAgentWorkspace } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -27,6 +28,8 @@ const ipc = vi.hoisted(() => ({
   skillTreeGet: vi.fn(),
   agentExtractMaterial: vi.fn(),
   attachmentImageData: vi.fn(),
+  getAgentPermissions: vi.fn(),
+  setAgentPermission: vi.fn(),
 }));
 vi.mock("../../ipc/client", () => ipc);
 vi.mock("./harness", () => ({ runHarness: vi.fn() }));
@@ -115,12 +118,14 @@ function runFor(message: string) {
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  resetAgentPermissions();
   vi.resetAllMocks();
   sessions.clear();
   useEditorStore.setState({ activePath: null, dirty: false });
   registerEditorSelectionGetter(null);
   ipc.getAgentSettings.mockResolvedValue([]);
+  ipc.getAgentPermissions.mockResolvedValue({});
+  ipc.setAgentPermission.mockResolvedValue(undefined);
   ipc.skillTreeGet.mockResolvedValue(null);
   ipc.agentCreateSession.mockImplementation((_workId, area: WorkspaceArea) =>
     Promise.resolve(saveSession(area)),

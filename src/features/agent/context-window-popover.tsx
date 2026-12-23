@@ -59,9 +59,11 @@ export function ContextWindowPopover({
   const rate = averageSpeed(telemetry);
   const rateHint = telemetry.inferenceActive
     ? rate === null ? tc.speedWait : tc.speedLive
-    : telemetry.speedMs > 0 ? `会话累计平均 · ${telemetry.hasSpeedEstimates ? "含输出或用时估算" : "实报输出"} ÷ 有效生成用时` : telemetry.speedSource !== null
-      ? `${telemetry.speedSource === "reported" ? tc.speedReported : tc.speedEstimated} · ${telemetry.speedWindow === "generation" ? tc.speedGeneration : tc.speedRequest}`
-      : null;
+    : telemetry.speedMs > 0
+      ? tc.speedSessionAvg(telemetry.hasSpeedEstimates)
+      : telemetry.speedSource !== null
+        ? `${telemetry.speedSource === "reported" ? tc.speedReported : tc.speedEstimated} · ${telemetry.speedWindow === "generation" ? tc.speedGeneration : tc.speedRequest}`
+        : null;
   const ttft = !telemetry.inferenceActive ? telemetry.lastTtftSec : null;
   const cacheRound = !telemetry.inferenceActive ? telemetry.lastCacheRatio : null;
 
@@ -304,6 +306,33 @@ export function ContextWindowPopover({
               </div>
             </div>
           </div>
+
+          {telemetry.requests > 0 && (
+            <div
+              className="mt-2 flex items-center justify-between gap-2 text-[11px] text-ink-soft tabular-nums"
+              title={tc.sessionUsageTitle}
+            >
+              <span data-testid="session-usage-summary">
+                {tc.sessionUsageLabel}{" "}
+                {telemetry.reported === 0
+                  ? zhCN.agent.usageUnreported
+                  : telemetry.reported < telemetry.requests
+                    ? zhCN.agent.usageAtLeast(
+                        telemetry.totalTokens.toLocaleString(),
+                        telemetry.requests - telemetry.reported,
+                      )
+                    : zhCN.agent.usageExact(telemetry.totalTokens.toLocaleString())}
+              </span>
+              {telemetry.cachePromptTokens > 0 && (
+                <span className="shrink-0 text-ink-faint">
+                  {tc.cacheHitDetail(
+                    telemetry.cacheHitTokens.toLocaleString(),
+                    telemetry.cachePromptTokens.toLocaleString(),
+                  )}
+                </span>
+              )}
+            </div>
+          )}
 
           <p className="mt-2 text-right text-[11px] text-ink-faint tabular-nums">
             {tc.thresholdHint(breakdown.thresholdPercent, compactionCount)}

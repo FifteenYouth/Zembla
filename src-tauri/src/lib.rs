@@ -214,6 +214,8 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::system::snapshot_restore,
             commands::system::settings_get_theme,
             commands::system::settings_set_theme,
+            commands::system::settings_get_agent_permissions,
+            commands::system::settings_set_agent_permission,
             commands::system::settings_get_agent_names,
             commands::system::settings_save_agent_names,
             commands::system::work_get_agent_names,

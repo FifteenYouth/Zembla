@@ -44,6 +44,43 @@ pub async fn settings_set_theme(
         .map_err(Into::into)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_get_agent_permissions(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || Ok(store.agent_permissions()?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_set_agent_permission(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    work_id: String,
+    area: String,
+    session_id: Option<String>,
+    mode: String,
+    set_default: bool,
+) -> Result<(), AppError> {
+    if !matches!(mode.as_str(), "strict" | "auto" | "full") {
+        return Err(AppError::new(ErrorCode::Parse, "未知的权限模式。"));
+    }
+    let store = super::work::settings(&app, &services)?;
+    super::agent::blocking(move || {
+        Ok(store.set_agent_permission(
+            &work_id,
+            &area,
+            session_id.as_deref(),
+            &mode,
+            set_default,
+        )?)
+    })
+    .await
+}
+
 /// 连通性检查，用于验证前后端 IPC 通路。
 ///
 /// T0.2 的验收命令：前端调用它并显示返回值，确认 tauri-specta 生成的类型

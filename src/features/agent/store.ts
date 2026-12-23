@@ -1,4 +1,4 @@
-import { readPermission, savePermission } from "./permissions";
+import { readPermission, savePermission, useAgentPermissions } from "./permissions";
 import { usePreferences } from "../settings/store";
 import { createStore } from "zustand/vanilla";
 import { zhCN } from "../../i18n/zh-CN";
@@ -243,10 +243,9 @@ function createAgentSessionStore(
   let interrupt = new AbortController();
   let recoveryRecords: AgentRecoveryRecord[] = [];
   const recoveryIds = new Map<string, string>();
-  let initialPermission: AgentPermission;
-  let permissionError = "";
-  try { initialPermission = readPermission(workId, area, summary?.id); }
-  catch { initialPermission = "strict"; permissionError = "无法读取本机保存的权限模式，请确认权限后再继续。"; }
+  let permissionTouched = false;
+  const initialPermission = readPermission(workId, area, summary?.id);
+  const permissionError = useAgentPermissions.getState().loadError;
   const initial = {
     summary,
     queue: [],
@@ -285,6 +284,18 @@ function createAgentSessionStore(
     error: permissionError,
   };
   return createStore<AgentState>((set, get) => {
+    if (!useAgentPermissions.getState().loaded) {
+      const unsubscribe = useAgentPermissions.subscribe((permState) => {
+        if (!permState.loaded) return;
+        unsubscribe();
+        if (!permissionTouched && !get().running) {
+          set({
+            livePermission: readPermission(workId, area, get().summary?.id),
+            ...(permState.loadError && !get().error ? { error: permState.loadError } : {}),
+          });
+        }
+      });
+    }
     function acceptReceipt(id: string, receipt: UsageReceipt) {
       const current = get().session;
       // Concurrent child completions or a delayed channel can deliver an older
@@ -315,8 +326,9 @@ function createAgentSessionStore(
       if (moveToFront) onActivity();
     };
     function saveMode(value: AgentPermission, id?: string, setDefault = true) {
-      try { savePermission(workId, area, id, value, setDefault); }
-      catch { set({ error: "无法在本机保存权限模式；本次选择仅在当前会话有效。" }); }
+      void savePermission(workId, area, id, value, setDefault).then((ok) => {
+        if (!ok) set({ error: t.permissionSaveFailed });
+      });
     }
     function interruptForSteering() {
       interrupt.abort();
@@ -570,6 +582,7 @@ function createAgentSessionStore(
       setModelChoice: (providerId, model) => set({ modelChoice: { providerId, model } }),
       setEffortChoice: (effortChoice) => set({ effortChoice }),
       setPermission: (livePermission) => {
+        permissionTouched = true;
         saveMode(livePermission, get().summary?.id);
         set({ livePermission, queue: get().queue.map((item) => get().processing.includes(item) ? item : ({ ...item, permission: livePermission })) });
       },
@@ -1185,7 +1198,8 @@ function createAgentSessionStore(
         }
         recoveryIds.clear();
         recoveryRecords = [];
-        set(initial);
+        permissionTouched = false;
+        set({ ...initial, livePermission: readPermission(workId, area, summary?.id), error: useAgentPermissions.getState().loadError });
       },
     };
   });
