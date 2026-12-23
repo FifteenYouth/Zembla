@@ -115,6 +115,7 @@ function runFor(message: string) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.resetAllMocks();
   sessions.clear();
   useEditorStore.setState({ activePath: null, dirty: false });
@@ -1117,4 +1118,25 @@ it("停止不会自动发出排队消息，继续后仍留在原会话", async (
   store.getState().resumeQueue();
   await vi.waitFor(() => expect(harness).toHaveBeenCalledTimes(2));
   expect(ipc.agentCreateSession).toHaveBeenCalledTimes(1);
+});
+
+it("两条相同文本只提升选中的队列项；重复点击和迟到点击都不会重复发送", async () => {
+  const {store}=createAgentWorkspace("steer-race").area("outline").getState().active;
+  const deferredReply=deferred<string>();
+  harness.mockReturnValueOnce(deferredReply.promise).mockResolvedValue("好");
+  const first=store.getState().send("起草",null,preferences,"strict",apply);
+  await vi.waitFor(()=>expect(harness).toHaveBeenCalledTimes(1));
+  const push=()=>store.getState().send("相同提示",null,preferences,"strict",apply,undefined,[],"queue");
+  await push();await push();
+  const [a,b]=store.getState().queue;
+  store.getState().promoteQueued(b!);
+  store.getState().promoteQueued(b!);
+  expect(store.getState().queue.map(q=>[q.id,q.mode])).toEqual([[a!.id,"queue"],[b!.id,"steer"]]);
+  const steering=harness.mock.calls[0]![0].steering!;
+  expect(await steering.take()).toHaveLength(1);
+  store.getState().promoteQueued(b!);
+  expect(store.getState().queue.map(q=>q.id)).toEqual([a!.id]);
+  deferredReply.resolve("本轮完成"); await first;
+  await vi.waitFor(()=>expect(harness).toHaveBeenCalledTimes(2));
+  expect(store.getState().queue).toHaveLength(0);
 });

@@ -166,4 +166,22 @@ describe("agentComplete cancellation", () => {
     resolveRequest?.("{}");
     await pending;
   });
+  it("用量收据只送回归属会话，不渲染为正文或发给厂商", async () => {
+    const report=vi.fn(), shown=vi.fn();
+    const stats={requests:1,settled:1,reported:1,tokens:120,cached:80,cache_input:100,cache_samples:1,speed_output:20,speed_ms:500,speed_estimates:0};
+    const receipt={session:stats,rounds:{"0":stats}};
+    const usage_scope={work_id:"work",area:"outline",session_id:"session",through_seq:0};
+    mocks.agentComplete.mockImplementationOnce((_input:string, route:Record<string,unknown>, channel:{onmessage:(chunk:unknown)=>void})=>{
+      expect(route.usage_scope).toEqual(usage_scope);
+      expect(typeof route.request_id).toBe("string");
+      expect(route.onUsage).toBeUndefined();
+      channel.onmessage({kind:"usage",text:JSON.stringify(receipt)});
+      return Promise.resolve("{}");
+    });
+    const prefs={endpoint:"http://localhost:8888",model:"demo",effort:"default" as const, usage_scope,onUsage:report};
+    await agentComplete("{}",prefs,shown);
+    expect(report).toHaveBeenCalledExactlyOnceWith(receipt);
+    expect(shown).not.toHaveBeenCalled();
+  });
+
 });

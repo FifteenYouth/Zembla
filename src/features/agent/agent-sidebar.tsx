@@ -33,6 +33,7 @@ import {
   attachmentImport,
   skillTreeGet,
   type AgentApproval,
+  type AgentUsage,
   type AgentChange,
   type AgentMessage,
   type AgentSettingsStatus,
@@ -62,6 +63,7 @@ import { AttachmentThumbnail } from "./attachment-thumbnail";
 import { ComposerOptions } from "./composer-options";
 import { SessionHistory } from "./session-history";
 import {
+  averageSpeed,
   computeContextBreakdown,
   findArchivedCompactionCutoff,
   formatCompactTokens,
@@ -69,7 +71,6 @@ import {
 } from "./context";
 import { ContextWindowPopover } from "./context-window-popover";
 import type {
-  AgentPermission,
   AgentPlan,
   ApplyChange,
   NavigateResult,
@@ -173,8 +174,6 @@ export function AgentSidebar({
   panel,
   activePath,
   readOnly,
-  permission: defaultPermission,
-  onPermissionChange,
   onPanelChange,
   onApply,
   onOrganize,
@@ -190,8 +189,6 @@ export function AgentSidebar({
   panel: Panel | "closed";
   activePath: string | null;
   readOnly: boolean;
-  permission: AgentPermission;
-  onPermissionChange: (permission: AgentPermission) => void;
   onPanelChange: (panel: Panel) => void;
   onApply: ApplyChange;
   onOrganize: (moves: OrganizeMove[]) => Promise<void>;
@@ -237,11 +234,12 @@ export function AgentSidebar({
     approvalRequest,
     userQuestion,
     running,
+    steerable,
     managing,
     busy,
     error,
   } = useStore(store);
-  const permission = running ? livePermission ?? defaultPermission : defaultPermission;
+  const permission = livePermission;
   const canAppend = running && !compacting;
   const lookup = useMemo(
     () => indexWorkReferences(panel === "chat" ? folders : null, area),
@@ -624,7 +622,7 @@ export function AgentSidebar({
     onPanelChange("chat");
   }
 
-  function submitPrompt(promptText: string, sentAttachments: MessageAttachment[], mode: "steer" | "queue" | "resume" = "steer") {
+  function submitPrompt(promptText: string, sentAttachments: MessageAttachment[], mode: "steer" | "queue" | "resume" = "queue") {
     if (
       !initialized ||
       !ready ||
@@ -860,6 +858,8 @@ export function AgentSidebar({
                 key={viewKey}
                 workId={workId}
                 entries={messages}
+                roundUsage={session?.round_usage ?? {}}
+                oldestSeq={session?.oldest_seq ?? 0}
                 assistantTitle={title}
                 activeTool={reviewing ? null : activeTool}
                 activeToolTarget={reviewing ? null : activeToolTarget}
@@ -1070,10 +1070,20 @@ export function AgentSidebar({
                 store.setState({ error: t.waitForCommand });
                 return;
               }
-              const trigger = event.nativeEvent.submitter;
-              submitPrompt(message, sentAttachments, pendingModel || trigger?.getAttribute("value") === "queue" ? "queue" : "steer");
+              submitPrompt(message, sentAttachments, "queue");
             }}
           >
+            {(telemetry.requests > 0 || running || !!session) && (
+              <div aria-label="会话用量" className="flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-ink-soft tabular-nums">
+                <span title="累计输出 token ÷ 各请求有效生成用时；不计用户等待、工具和空闲时间。无可测生成区间时使用请求耗时。">
+                  平均速度 {averageSpeed(telemetry)?.toFixed(1) ?? "待统计"}{averageSpeed(telemetry) !== null && " tok/s"}{(telemetry.hasSpeedEstimates || (telemetry.inferenceActive && telemetry.sampleMs > 0)) && "（含估算）"}
+                </span>
+                <span title={t.contextWindow.cacheFormula}>缓存命中 {telemetry.avgCacheRatio === null ? "未上报" : `${telemetry.avgCacheRatio}%（${telemetry.cacheHitTokens.toLocaleString()} / ${telemetry.cachePromptTokens.toLocaleString()}）`}</span>
+                <span title="包含本轮工具循环、子助手、审核与压缩的模型请求；旧版没有记录的用量无法回填。">
+                  已记录累计 {usageText(telemetry.totalTokens, telemetry.reported, telemetry.requests)}
+                </span>
+              </div>
+            )}
             {queue.length > 0 && (
               <section aria-label={t.queued(queue.length)} className="space-y-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px]">
                 <div className="flex items-center justify-between px-1 font-medium text-ink-soft">
@@ -1084,10 +1094,16 @@ export function AgentSidebar({
                 </div>
                 <ol className="max-h-28 overflow-auto">
                   {queue.map((item, index) => (
-                    <li key={index} className="flex items-center gap-2 px-1 py-0.5">
+                    <li key={item.id} className="flex items-center gap-2 px-1 py-0.5">
                       <span className="shrink-0 text-ink-soft">{item.mode === "steer" ? t.steer : index + 1}</span>
                       <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
                       {item.attachments.length > 0 && <Paperclip size={13} />}
+                      {item.mode === "queue" && canAppend && steerable && !pendingModel && !queuePaused && !readOnly && (
+                        <button type="button" title={t.steerHint} aria-label={`${t.steer}：${item.text}`}
+                          className="rounded p-1 text-accent hover:bg-accent-soft" onClick={() => store.getState().promoteQueued(item)}>
+                          <ArrowUp size={14} />
+                        </button>
+                      )}
                       <button type="button" aria-label={t.removeQueued} title={t.removeQueued}
                         className="rounded p-1 text-ink-soft hover:bg-bg-muted hover:text-danger" disabled={processing.includes(item)}
                         onClick={() => store.getState().removeQueued(item)}><X size={13} /></button>
@@ -1096,19 +1112,7 @@ export function AgentSidebar({
                 </ol>
               </section>
             )}
-            {canAppend && (
-              <div className="flex flex-wrap items-center justify-end gap-1.5 text-[12px]" title={t.runningHint}>
-                {pendingModel ? <span className="mr-auto text-ink-soft">{t.modelNextTurn}</span> :
-                <button type="submit" value="steer" disabled={!sendEnabled} title={t.steerHint}
-                  className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-white hover:opacity-90 disabled:opacity-45">
-                  <ArrowUp size={14} />{t.steer}
-                </button>}
-                <button type="submit" value="queue" disabled={!sendEnabled} title={t.queueHint}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-bg px-2.5 text-ink hover:bg-bg-muted disabled:opacity-50">
-                  <ListChecks size={14} />{t.queue}
-                </button>
-              </div>
-            )}
+            {pendingModel && <p className="text-[12px] text-ink-soft">{t.modelNextTurn}</p>}
             {(readOnly || !ready) && (
               <p className="selectable max-h-20 overflow-y-auto px-1 text-[12px] wrap-anywhere text-ink-soft">
                 {readOnly
@@ -1401,7 +1405,6 @@ export function AgentSidebar({
                   disabled={readOnly || (busy && !canAppend)}
                   onSelect={(next) => {
                     store.getState().setPermission(next);
-                    onPermissionChange(next);
                   }}
                 />
                 <ContextWindowPopover
@@ -1424,11 +1427,12 @@ export function AgentSidebar({
                   >
                     <Square size={13} fill="currentColor" aria-hidden="true" />
                   </button>
-                ) : (
+                ) : null}
+                {(!running || canAppend) && (
                   <button
                     type="submit"
                     aria-label={t.send}
-                    title={t.sendShortcut}
+                    title={running ? t.queueHint : t.sendShortcut}
                     disabled={!sendEnabled}
                     className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
                   >
@@ -1455,7 +1459,7 @@ export function AgentSidebar({
 
 function Messages({
   workId,
-  entries,
+  entries, roundUsage, oldestSeq,
   assistantTitle,
   activeTool,
   activeToolTarget,
@@ -1464,6 +1468,8 @@ function Messages({
 }: {
   workId: string;
   entries: AgentMessage[];
+  roundUsage: Record<string, AgentUsage>;
+  oldestSeq: number;
   assistantTitle: string;
   activeTool: ToolName | null;
   activeToolTarget: string | null;
@@ -1528,6 +1534,7 @@ function Messages({
               workId={workId}
               key={group.index}
               entry={entry}
+              usage={roundUsage[String(oldestSeq + group.index)]}
               assistantTitle={assistantTitle}
               references={references}
             />
@@ -1589,14 +1596,20 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
   );
 }
 
+function usageText(tokens: number, reported: number, requests: number) {
+  if (!requests) return "暂无记录";
+  return reported === 0 ? "未上报" : `${reported < requests ? "至少 " : ""}${tokens.toLocaleString()} token${reported < requests ? `（${requests - reported} 次未完整上报）` : ""}`;
+}
 function Message({
   workId,
   entry,
+  usage,
   assistantTitle,
   references,
 }: {
   workId: string;
   entry: AgentMessage;
+  usage?: AgentUsage | undefined;
   assistantTitle: string;
   references: ReferenceView;
 }) {
@@ -1627,6 +1640,11 @@ function Message({
           <MessageMarkdown content={entry.content} references={references} />
         )}
       </div>
+      {entry.role === "user" && usage && (
+        <div className="mt-1.5 text-[11px] text-ink-soft tabular-nums" title="此轮所有模型请求的输入与输出合计，缓存命中不重复加算。">
+          本轮用量 {usageText(usage.tokens, usage.reported, usage.requests)}
+        </div>
+      )}
       {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (
         <ul aria-label={t.attachments} className="mt-2 flex flex-wrap items-center gap-2">
           {entry.attachments.map((item, index) => (

@@ -28,10 +28,11 @@ const MIGRATIONS: &[(i32, &str)] = &[
         7,
         include_str!("../migrations/0007_conversation_organization.sql"),
     ),
+    (8, include_str!("../migrations/0008_conversation_usage.sql")),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 7;
+pub const LATEST_SCHEMA_VERSION: i32 = 8;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]

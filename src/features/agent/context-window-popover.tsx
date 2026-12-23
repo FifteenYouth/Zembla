@@ -1,3 +1,4 @@
+import { averageSpeed } from "./context";
 import { LoaderCircle, Settings, Shrink } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
@@ -55,10 +56,10 @@ export function ContextWindowPopover({
     triggerRef.current?.focus();
   }
 
-  const rate = telemetry.inferenceActive ? telemetry.liveTokPerSec : telemetry.lastTokPerSec;
+  const rate = averageSpeed(telemetry);
   const rateHint = telemetry.inferenceActive
     ? rate === null ? tc.speedWait : tc.speedLive
-    : telemetry.speedSource !== null
+    : telemetry.speedMs > 0 ? `会话累计平均 · ${telemetry.hasSpeedEstimates ? "含输出或用时估算" : "实报输出"} ÷ 有效生成用时` : telemetry.speedSource !== null
       ? `${telemetry.speedSource === "reported" ? tc.speedReported : tc.speedEstimated} · ${telemetry.speedWindow === "generation" ? tc.speedGeneration : tc.speedRequest}`
       : null;
   const ttft = !telemetry.inferenceActive ? telemetry.lastTtftSec : null;
@@ -124,12 +125,12 @@ export function ContextWindowPopover({
           />
         </svg>
         <span>{clampedPct}%</span>
-        {telemetry.inferenceActive && telemetry.liveTokPerSec !== null && (
+        {rate !== null && (
           <span
             data-testid="live-tok-per-sec"
             className="text-[11px] font-normal text-accent"
           >
-            {`${telemetry.liveTokPerSec.toFixed(1)} tok/s`}
+            {`${rate.toFixed(1)} tok/s`}
           </span>
         )}
       </button>

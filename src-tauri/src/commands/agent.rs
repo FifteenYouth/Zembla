@@ -448,6 +448,7 @@ fn check_endpoint(config: &Config, expected_endpoint: &str) -> Result<(), AppErr
 pub enum AgentStreamChunk {
     Text(String),
     Reasoning(String),
+    Usage(String),
 }
 
 struct RequestGuard {
@@ -538,8 +539,60 @@ pub async fn agent_complete(
         Ok((config, enabled))
     })
     .await?;
+    // Reserve a numeric-only row before dispatch; a killed app leaves an
+    // unknown request rather than under-reporting it as zero. Never accept an
+    // arbitrary path, and don't keep a closed work's SQLite handle alive.
+    let usage = if let Some(scope) = route.usage_scope {
+        let manager = services.manager.clone();
+        let request = route
+            .request_id
+            .ok_or_else(|| AppError::new(ErrorCode::Parse, "缺少请求编号。"))?;
+        Some(
+            blocking(move || {
+                let manager = manager.lock().map_err(|_| busy())?;
+                let (work, _) = active(&manager, &scope.work_id)?;
+                super::file::ensure_writable(work.read_only())?;
+                conversations::begin_usage(
+                    work.db(),
+                    conversation_area(scope.area)?,
+                    &scope.session_id,
+                    scope.through_seq,
+                    &request,
+                )?;
+                Ok((Arc::downgrade(work.db()), scope.session_id, request))
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut partial = conversations::Counters::default();
+    let mut visible_weight: u64 = 0;
+    let mut first_output = None;
+    let mut last_output = None;
     let mut emit = |delta: StreamDelta| {
+        if usage.is_some()
+            && let StreamDelta::Text(t) | StreamDelta::Reasoning(t) = &delta
+            && !t.is_empty()
+        {
+            let now = started.elapsed();
+            first_output.get_or_insert(now);
+            last_output = Some(now);
+            for ch in t.chars() {
+                visible_weight += match u32::from(ch) {
+                    0x3400..=0x9fff | 0x3000..=0x303f | 0xff00..=0xffef => 198,
+                    _ => 50,
+                };
+            }
+        }
         let chunk = match delta {
+            StreamDelta::Usage(counts) => {
+                partial.prompt_tokens = counts.prompt_tokens;
+                partial.completion_tokens = counts.completion_tokens;
+                partial.cached_tokens = counts.cached_tokens;
+                partial.total_tokens = counts.total_tokens;
+                return;
+            }
             StreamDelta::Text(text) => AgentStreamChunk::Text(text),
             StreamDelta::Reasoning(text) => AgentStreamChunk::Reasoning(text),
         };
@@ -554,31 +607,32 @@ pub async fn agent_complete(
     } else {
         None
     };
-    let Some((log_base, permit)) = log_context else {
-        if log_enabled {
-            tracing::warn!("模型请求日志不可用，跳过本条诊断");
-        }
-        return Ok(zembla_llm_proxy::complete_cancellable(
-            &config?,
-            &input,
-            effort.as_str(),
-            Some(&mut emit),
-            token.as_ref(),
-        )
-        .await?);
-    };
     let mut trace = zembla_llm_proxy::CompletionTrace::default();
     let (status, result) = match config {
         Ok(config) => {
-            let result = zembla_llm_proxy::complete_recorded(
-                &config,
-                &input,
-                effort.as_str(),
-                Some(&mut emit),
-                token.as_ref(),
-                &mut trace,
-            )
-            .await;
+            let result = if log_context.is_some() {
+                zembla_llm_proxy::complete_recorded(
+                    &config,
+                    &input,
+                    effort.as_str(),
+                    Some(&mut emit),
+                    token.as_ref(),
+                    &mut trace,
+                )
+                .await
+            } else {
+                if log_enabled {
+                    tracing::warn!("模型请求日志不可用，跳过本条诊断");
+                }
+                zembla_llm_proxy::complete_cancellable(
+                    &config,
+                    &input,
+                    effort.as_str(),
+                    Some(&mut emit),
+                    token.as_ref(),
+                )
+                .await
+            };
             let status = match &result {
                 Ok(_) => "completed",
                 Err(err) => zembla_llm_proxy::completion_error_kind(err),
@@ -587,21 +641,64 @@ pub async fn agent_complete(
         }
         Err(err) => ("invalid_route", Err(err)),
     };
-    let meta = RequestLogMeta {
-        started_at_unix_ms,
-        duration_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-        status,
-    };
-    let _save = tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
-        if store
-            .save_agent_request_log(&log_base, &meta, &trace)
-            .is_err()
-        {
-            // Do not emit paths, trace text or provider diagnostics to ordinary logs.
-            tracing::warn!("模型请求诊断未能写入本机");
+    let duration_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+    if let Some((db, id, request)) = usage {
+        #[derive(Deserialize)]
+        struct Metered {
+            _metrics: conversations::Counters,
         }
-    });
+        let mut counts = result
+            .as_ref()
+            .ok()
+            .and_then(|r| serde_json::from_str::<Metered>(r).ok())
+            .map(|m| m._metrics)
+            .unwrap_or(partial);
+        if visible_weight > 0 {
+            counts.estimated_output =
+                Some(u32::try_from(visible_weight.div_ceil(180)).unwrap_or(u32::MAX));
+            counts
+                .duration_ms
+                .get_or_insert(u32::try_from(duration_ms).unwrap_or(u32::MAX));
+            if counts.decode_ms.is_none()
+                && let Some((first, last)) = first_output.zip(last_output)
+            {
+                counts.decode_ms = u32::try_from((last - first).as_millis())
+                    .ok()
+                    .filter(|&ms| ms >= 50);
+            }
+        }
+        match blocking(move || {
+            db.upgrade()
+                .map(|db| session_json(conversations::finish_usage(&db, &id, &request, counts)?))
+                .transpose()
+        })
+        .await
+        {
+            Ok(Some(receipt)) => {
+                let _ = output.send(AgentStreamChunk::Usage(receipt));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                tracing::warn!("用量台账结算失败，保留未完整上报标记");
+            }
+        }
+    }
+    if let Some((log_base, permit)) = log_context {
+        let meta = RequestLogMeta {
+            started_at_unix_ms,
+            duration_ms,
+            status,
+        };
+        let _save = tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            if store
+                .save_agent_request_log(&log_base, &meta, &trace)
+                .is_err()
+            {
+                tracing::warn!("模型请求诊断未能写入本机");
+            }
+        });
+    }
     result
 }
 
@@ -630,7 +727,17 @@ pub async fn agent_cancel_complete(
 }
 
 #[derive(Debug, Deserialize, Type)]
+pub struct AgentUsageScope {
+    pub work_id: String,
+    pub area: String,
+    pub session_id: String,
+    pub through_seq: u32,
+}
+
+#[derive(Debug, Deserialize, Type)]
 pub struct AgentRoute {
+    #[serde(default)]
+    pub usage_scope: Option<AgentUsageScope>,
     pub provider_id: Option<String>,
     pub endpoint: String,
     pub model: String,

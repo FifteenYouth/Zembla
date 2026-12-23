@@ -607,6 +607,7 @@ export type AgentProvider = "deep_seek" | "open_ai" | "compatible";
 export type AgentRoute = AgentRoute_Serialize | AgentRoute_Deserialize;
 
 export type AgentRoute_Deserialize = {
+	usage_scope?: AgentUsageScope | null,
 	provider_id?: string | null,
 	endpoint: string,
 	model: string,
@@ -615,6 +616,7 @@ export type AgentRoute_Deserialize = {
 };
 
 export type AgentRoute_Serialize = {
+	usage_scope: AgentUsageScope | null,
 	provider_id: string | null,
 	endpoint: string,
 	model: string,
@@ -825,7 +827,14 @@ export type AgentSoulsDto_Serialize = {
 	guide: string,
 };
 
-export type AgentStreamChunk = { kind: "text"; text: string } | { kind: "reasoning"; text: string };
+export type AgentStreamChunk = { kind: "text"; text: string } | { kind: "reasoning"; text: string } | { kind: "usage"; text: string };
+
+export type AgentUsageScope = {
+	work_id: string,
+	area: string,
+	session_id: string,
+	through_seq: number,
+};
 
 export type AgentWebFetchResult = AgentWebFetchResult_Serialize | AgentWebFetchResult_Deserialize;
 

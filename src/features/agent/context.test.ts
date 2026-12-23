@@ -69,7 +69,7 @@ describe("context metrics and breakdown", () => {
       inferenceActive: true,
       lastCacheRatio: null,
       avgCacheRatio: 80,
-      lastTokPerSec: null,
+      lastTokPerSec: 60,
       lastPromptTokens: 100,
       lastCompletionTokens: 30,
     });

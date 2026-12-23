@@ -34,7 +34,7 @@ import {
   type AgentMaterialItem,
 } from "../ipc/client";
 import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
-import type { AgentPermission, NavigateResult } from "../features/agent/harness";
+import type { NavigateResult } from "../features/agent/harness";
 import { findSkillNodeById } from "../features/agent/skills-context";
 import type { WorkInfo } from "../ipc/bindings";
 import { WorkPreferenceView } from "../features/preference/WorkPreferenceView";
@@ -102,7 +102,6 @@ export function App({
     expanded?: boolean;
   } | null>(null);
   const [homePanel, setHomePanel] = useState<"history" | "chat">("chat");
-  const [agentPermission, setAgentPermission] = useState<AgentPermission>("strict");
   const [applyingAgentChange, setApplyingAgentChange] = useState(false);
   const agentWriteQueue = useRef(Promise.resolve());
   const [folderRevision, setFolderRevision] = useState(0);
@@ -969,8 +968,6 @@ export function App({
                 {...(canOpenAgent ? { onToggleExpanded: toggleAgentExpanded } : {})}
                 activePath={canEditFiles ? selectedPath : null}
                 readOnly={work.read_only}
-                permission={agentPermission}
-                onPermissionChange={setAgentPermission}
                 onOrganize={organizeWork}
                 onApply={(proposal, approval, signal) =>
                   applyAgentChange(agentArea, proposal, approval, signal)

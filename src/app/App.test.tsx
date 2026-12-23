@@ -392,6 +392,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
+  localStorage.clear();
   vi.resetAllMocks();
   usePreferences.setState({prefs:defaults,saving:false,error:"",loadFailed:false});
   useAgentNames.setState({
@@ -1337,6 +1338,39 @@ describe("一级目录导航", () => {
     expect(session.preferences.effort).toBe(effort);
   });
 
+  it("重新启动应用后分别恢复两个会话的权限和台账，不读取作品导入的授权", async () => {
+    const u = (tokens:number)=>({requests:3,settled:3,reported:2,tokens,cached:90,cache_input:150,cache_samples:2,speed_output:60,speed_ms:2000,speed_estimates:0});
+    const sessions = ["甲卷","乙卷"].map((title,i)=>({
+      summary:{id:"restart-"+i,title,updated_at:"2026-12-21"},
+      preferences:{endpoint:deepSeek.endpoint,model:"demo",effort:"default" as const},
+      messages:[{role:"user" as const,content:"此前的正文"}],usage:u(i?300:700),round_usage:{"0":u(i?300:700)}
+    }));
+    mocks.agentListSessions.mockResolvedValue(sessions.map(x=>x.summary));
+    mocks.agentLoadSession.mockImplementation((_w,_a,id)=>Promise.resolve(sessions.find(s=>s.summary.id===id)));
+    const open = async(title:string)=>{
+      const b=Array.from(container.querySelectorAll<HTMLButtonElement>('#writing-assistant li button'))
+        .find(x=>x.querySelector("span[title]")?.getAttribute("title")===title);
+      expect(b).toBeTruthy(); await actAndFlush(()=>b!.click());
+    };
+    await click("Quill"); await open("甲卷"); await click("权限模式 · 严格模式"); await click("完全模式");
+    await click("返回会话历史"); await open("乙卷");
+    // Legacy sessions with no saved choice can follow this work's last selection.
+    const p = container.querySelector<HTMLButtonElement>('button[aria-label^="权限模式 · "]')!;
+    await actAndFlush(()=>p.click()); await click("自动模式");
+    await actAndFlush(()=>root.unmount());
+    root=createRoot(container);
+    await actAndFlush(()=>root.render(<App/>)); await click("打开作品");
+    await click("Quill"); await open("甲卷");
+    expect(container.querySelector('button[aria-label="权限模式 · 完全模式"]')).not.toBeNull();
+    expect(container.textContent).toContain("本轮用量 至少 700 token");
+    expect(container.textContent).toContain("平均速度 30.0 tok/s");
+    expect(container.textContent).toContain("缓存命中 60%");
+    await click("返回会话历史"); await open("乙卷");
+    expect(container.querySelector('button[aria-label="权限模式 · 自动模式"]')).not.toBeNull();
+    expect(container.textContent).toContain("已记录累计 至少 300 token");
+    expect(container.textContent).not.toContain("至少 700 token");
+  });
+
   it("生成期间可以排队、切换权限和立即追加，已排队内容在追加完成后继续", async () => {
     mockAgentConversation();
     mocks.agentComplete.mockImplementationOnce(() => new Promise<string>(() => {}))
@@ -1345,12 +1379,16 @@ describe("一级目录导航", () => {
     await click("Quill");
     await click("新对话");
     await sendAgentMessage("写序章");
-    await sendAgentMessage("再写后记", "加入队列");
+    expect(container.querySelector('button[value="steer"],button[value="queue"]')).toBeNull();
+    await sendAgentMessage("再写后记");
+    expect(container.querySelector('aside form ol')?.textContent).toContain("再写后记");
     expect(mocks.agentComplete).toHaveBeenCalledTimes(1);
     await click("权限模式 · 严格模式");
     await click("自动模式");
     expect(container.querySelector('[aria-label="权限模式 · 自动模式"]')).toBeTruthy();
-    await sendAgentMessage("用第一人称", "立即追加");
+    await sendAgentMessage("用第一人称");
+    expect(mocks.agentComplete).toHaveBeenCalledTimes(1);
+    await click("立即追加：用第一人称");
     expect(mocks.agentComplete).toHaveBeenCalledTimes(3);
     expect(mocks.agentComplete.mock.calls[1]?.[0]).toContain("用第一人称");
     expect(mocks.agentComplete.mock.calls[1]?.[0]).not.toContain("再写后记");
@@ -2979,12 +3017,14 @@ describe("一级目录导航", () => {
     expect(container.textContent).toContain("等待服务商用量");
     expect(speedValue()).toBe("—");
     await act(async () => {
+      requests[0]?.push("首个输出片段");
+      await new Promise(resolve=>setTimeout(resolve,90));
       requests[0]?.push("真实流式片段".repeat(40));
       await new Promise(resolve=>setTimeout(resolve,550));
     });
     expect(liveBadge()).toMatch(/[1-9][0-9.]* tok\/s/);
     expect(speedValue()).toMatch(/[1-9][0-9.]*/);
-    expect(container.textContent).toContain("实时估算");
+    expect(container.textContent).toContain("累计平均 · 当前生成估算");
 
     await click("返回会话历史");
     await choose("乙会话");
