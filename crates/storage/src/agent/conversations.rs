@@ -239,8 +239,14 @@ fn read_decisions(conn: &rusqlite::Connection) -> Result<Vec<WorkDecision>> {
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+mod usage;
+pub use usage::{Counters, UsageTotals, begin_usage, finish_usage};
+use usage::{round_totals, session_totals};
+
 #[derive(Serialize)]
 pub struct Conversation {
+    pub usage: UsageTotals,
+    pub round_usage: std::collections::BTreeMap<u32, UsageTotals>,
     pub summary: Summary,
     pub preferences: Preferences,
     pub messages: Vec<Message>,
@@ -256,6 +262,7 @@ pub struct Conversation {
 
 #[derive(Serialize)]
 pub struct MessagePage {
+    pub round_usage: std::collections::BTreeMap<u32, UsageTotals>,
     pub messages: Vec<Message>,
     pub total_messages: u32,
     pub oldest_seq: u32,
@@ -562,6 +569,7 @@ pub fn load_older(
             let trimmed = legacy_raw.trim();
             if trimmed.is_empty() || trimmed == "[]" {
                 return Ok(MessagePage {
+                    round_usage: Default::default(),
                     messages: Vec::new(),
                     total_messages: 0,
                     oldest_seq: 0,
@@ -575,6 +583,7 @@ pub fn load_older(
             let start = end.saturating_sub(take);
             let oldest_seq = u32::try_from(start).unwrap_or(0);
             return Ok(MessagePage {
+                round_usage: Default::default(),
                 messages: legacy_all
                     .into_iter()
                     .skip(start)
@@ -590,6 +599,7 @@ pub fn load_older(
         let (messages, oldest_seq) = read_page(conn, id, before_seq, clamped, PAGE_BYTE_BUDGET)?;
         let empty = messages.is_empty();
         Ok(MessagePage {
+            round_usage: round_totals(conn, id, oldest_seq, before_seq)?,
             messages,
             total_messages: total,
             oldest_seq,
@@ -669,6 +679,8 @@ fn read_window(
             .is_some_and(|m| matches!(m.role, Role::User));
         let messages = all.into_iter().skip(start_idx).collect();
         return Ok(Conversation {
+            usage: UsageTotals::default(),
+            round_usage: Default::default(),
             summary,
             preferences: serde_json::from_str(&preferences)?,
             messages,
@@ -732,6 +744,8 @@ fn read_window(
         .optional()?
         .unwrap_or(false);
     Ok(Conversation {
+        usage: session_totals(conn, id)?,
+        round_usage: round_totals(conn, id, start_seq, total)?,
         summary,
         preferences: serde_json::from_str(&preferences)?,
         messages,
@@ -753,6 +767,8 @@ pub fn create(db: &WorkDb, area: Area, mut preferences: Preferences) -> Result<C
     db.with_conn(|conn| {
         conn.execute("INSERT INTO conversations (id, mode, created_at, updated_at, messages, harness_settings) VALUES (?1, ?2, ?3, ?3, '[]', ?4)", params![id, area.mode(), now, serde_json::to_string(&preferences)?])?;
         Ok(Conversation {
+            usage: UsageTotals::default(),
+            round_usage: Default::default(),
             summary: Summary { id, title: None, updated_at: now, archived: false, pinned: false },
             preferences,
             messages: Vec::new(),

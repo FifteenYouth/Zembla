@@ -34,7 +34,7 @@ pub fn completion_error_kind(error: &Error) -> &'static str {
         Error::Keyring(_) => "keyring_error",
         Error::Network(_) => "network_error",
         Error::RateLimit(_) => "rate_limited",
-        Error::Config(_) => "invalid_request",
+        Error::Config(_) | Error::UnsupportedStreamUsage => "invalid_request",
         Error::Parse(_) => "invalid_response",
         Error::ContextLength(_) => "context_limit",
     }

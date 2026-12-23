@@ -16,6 +16,7 @@ struct Event {
     error: Option<Value>,
     choices: Option<Vec<Choice>>,
     #[serde(default)]
+    #[serde(alias = "usageMetadata")]
     usage: Option<Value>,
 }
 
@@ -87,6 +88,9 @@ impl Reply<'_> {
             self.usage
                 .get_or_insert_with(UsageInfo::default)
                 .merge(parsed_usage);
+            if let Some(usage) = self.usage {
+                output(StreamDelta::Usage(usage));
+            }
             if self.record {
                 self.raw_usage = event.usage;
             }
@@ -367,6 +371,7 @@ mod tests {
         let mut output = |delta: StreamDelta| match delta {
             StreamDelta::Text(text) => visible.push_str(&text),
             StreamDelta::Reasoning(text) => thinking.push_str(&text),
+            StreamDelta::Usage(_) => {}
         };
         let started = Instant::now();
         reply.event(br#"{"choices":[{"delta":{"content":"Reading ","reasoning_content":"internal","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{"}}]},"finish_reason":null}]}"#, started, &mut output).unwrap();

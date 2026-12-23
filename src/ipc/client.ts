@@ -464,8 +464,20 @@ const agentRecoveryRecordSchema = z.object({
 const workDecisionSchema = z.object({
   id: z.string(), content: z.string(), source_conversation_id: z.string(), updated_at: z.string(),
 });
+const usageCount = z.number().int().nonnegative();
+const usageSchema = z.object({
+  requests: usageCount, settled: usageCount, speed_estimates: usageCount, reported: usageCount, tokens: usageCount,
+  cached: usageCount, cache_input: usageCount, cache_samples: usageCount,
+  speed_output: usageCount, speed_ms: usageCount,
+});
+export type AgentUsage = z.infer<typeof usageSchema>;
+const usageRounds = z.record(z.string(), usageSchema);
+const receiptSchema = z.object({session:usageSchema, rounds:usageRounds});
+export type UsageReceipt = z.infer<typeof receiptSchema>;
 const agentSessionSchema = z.object({
   summary: agentSessionSummarySchema,
+  usage: usageSchema.optional(),
+  round_usage: usageRounds.optional(),
   preferences: z.object({
     endpoint: z.string(),
     provider_id: z.string().nullable().optional(),
@@ -483,6 +495,7 @@ const agentSessionSchema = z.object({
   has_more: z.boolean().optional(),
 });
 const agentMessagePageSchema = z.object({
+  round_usage: usageRounds.optional(),
   messages: z.array(agentMessageSchema),
   total_messages: z.number().int().nonnegative(),
   oldest_seq: z.number().int().nonnegative(),
@@ -626,22 +639,25 @@ export const testAgentConnection = async (profileId: string, endpoint: string) =
 const agentStreamChunkSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }),
   z.object({ kind: z.literal("reasoning"), text: z.string() }),
+  z.object({kind:z.literal("usage"),text:z.string()}),
 ]);
 export const agentComplete = async (
   input: string,
-  preferences: AgentSession["preferences"],
+  preferences: AgentSession["preferences"] & {onUsage?: (receipt: UsageReceipt) => void},
   onText: (text: string) => void,
   onReasoning?: (text: string) => void,
   signal?: AbortSignal,
 ) => {
+  const {onUsage, ...route} = preferences;
   const output = new Channel<AgentStreamChunk>();
   output.onmessage = (chunk) => {
     const parsed = agentStreamChunkSchema.parse(chunk);
-    if (parsed.kind === "reasoning") onReasoning?.(parsed.text);
+    if (parsed.kind === "usage") onUsage?.(receiptSchema.parse(JSON.parse(parsed.text)));
+    else if (parsed.kind === "reasoning") onReasoning?.(parsed.text);
     else onText(parsed.text);
   };
   const canCancel = Boolean(signal && typeof commands.agentCancelComplete === "function");
-  const requestId = canCancel ? crypto.randomUUID() : null;
+  const requestId = canCancel || "usage_scope" in preferences ? crypto.randomUUID() : null;
   const onAbort = () => {
     if (requestId) {
       void agentCancelComplete(requestId).catch(() => undefined);
@@ -662,7 +678,7 @@ export const agentComplete = async (
           commands.agentComplete(
             input,
             {
-              ...preferences,
+              ...route,
               provider_id: preferences.provider_id ?? null,
               request_id: requestId,
             },

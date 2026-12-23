@@ -147,7 +147,8 @@ impl From<zembla_snapshot::Error> for AppError {
 impl From<zembla_llm_proxy::Error> for AppError {
     fn from(err: zembla_llm_proxy::Error) -> Self {
         let code = match &err {
-            zembla_llm_proxy::Error::Config(_) => ErrorCode::InvalidPath,
+            zembla_llm_proxy::Error::Config(_)
+            | zembla_llm_proxy::Error::UnsupportedStreamUsage => ErrorCode::InvalidPath,
             zembla_llm_proxy::Error::Network(_) => ErrorCode::Network,
             zembla_llm_proxy::Error::Auth(_) | zembla_llm_proxy::Error::Keyring(_) => {
                 ErrorCode::Auth

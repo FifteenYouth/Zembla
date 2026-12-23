@@ -16,6 +16,9 @@ pub enum Error {
     #[error("访问被拒绝或凭据不可用：{0}")]
     Auth(String),
 
+    #[error("服务商不支持流式返回用量。")]
+    UnsupportedStreamUsage,
+
     /// 被上游限流。
     #[error("请求过于频繁：{0}")]
     RateLimit(String),

@@ -1,3 +1,4 @@
+import { readPermission, savePermission } from "./permissions";
 import { usePreferences } from "../settings/store";
 import { createStore } from "zustand/vanilla";
 import { zhCN } from "../../i18n/zh-CN";
@@ -17,6 +18,7 @@ import {
   type AgentRecoveryRecord,
   type AgentEffort,
   type AgentMessage,
+  type UsageReceipt,
   type AgentSession,
   type AgentSessionManagement,
   type AgentSessionSummary,
@@ -33,6 +35,7 @@ import {
   emptyTelemetry,
   extractLatestPlan,
   recordStepMetrics,
+  restoreUsage,
   updateInference,
   type StepMetrics,
   type SessionTelemetry,
@@ -74,6 +77,7 @@ export interface PendingUserQuestion {
 }
 
 interface FollowUp {
+  id: string;
   text: string;
   activePath: string | null;
   context: ReturnType<typeof getEditorContextSnapshot>;
@@ -89,12 +93,13 @@ interface AgentState {
   queue: FollowUp[];
   queuePaused: boolean;
   processing: FollowUp[];
-  livePermission: AgentPermission | undefined;
+  livePermission: AgentPermission;
   pendingEffort: AgentEffort | undefined;
   pendingModel: ModelSelection | undefined;
   setPermission: (permission: AgentPermission) => void;
   resumeQueue: () => void;
   removeQueued: (item: FollowUp) => void;
+  promoteQueued: (item: FollowUp) => void;
   summary: AgentSessionSummary | null;
   session: AgentSession | null;
   draft: string;
@@ -126,6 +131,7 @@ interface AgentState {
   } | null;
   userQuestion: PendingUserQuestion | null;
   running: boolean;
+  steerable: boolean;
   managing: boolean;
   busy: boolean;
   error: string;
@@ -166,6 +172,7 @@ function mergeUpdatedSession(previous: AgentSession | null, next: AgentSession):
   return {
     ...next,
     messages: [...previous.messages.slice(0, extraPrefixCount), ...next.messages],
+    round_usage: { ...previous.round_usage, ...next.round_usage },
     oldest_seq: prevOldest,
     has_more: previous.has_more ?? prevOldest > 0,
   };
@@ -236,12 +243,16 @@ function createAgentSessionStore(
   let interrupt = new AbortController();
   let recoveryRecords: AgentRecoveryRecord[] = [];
   const recoveryIds = new Map<string, string>();
+  let initialPermission: AgentPermission;
+  let permissionError = "";
+  try { initialPermission = readPermission(workId, area, summary?.id); }
+  catch { initialPermission = "strict"; permissionError = "无法读取本机保存的权限模式，请确认权限后再继续。"; }
   const initial = {
     summary,
     queue: [],
     processing: [],
     queuePaused: false,
-    livePermission: undefined,
+    livePermission: initialPermission,
     pendingEffort: undefined,
     pendingModel: undefined,
     session: null,
@@ -268,19 +279,51 @@ function createAgentSessionStore(
     approvalRequest: null,
     userQuestion: null,
     running: false,
+    steerable: false,
     managing: false,
     busy: false,
-    error: "",
+    error: permissionError,
   };
   return createStore<AgentState>((set, get) => {
+    function acceptReceipt(id: string, receipt: UsageReceipt) {
+      const current = get().session;
+      // Concurrent child completions or a delayed channel can deliver an older
+      // snapshot. Counts + settled rows monotonically version these snapshots.
+      if (!current || current.summary.id !== id) return;
+      const prev = current.usage;
+      const newer = !prev || receipt.session.requests + receipt.session.settled >= prev.requests + prev.settled;
+      const rounds = { ...current.round_usage };
+      for (const [k, u] of Object.entries(receipt.rounds)) {
+        const old = rounds[k];
+        if (!old || u.requests + u.settled >= old.requests + old.settled) rounds[k] = u;
+      }
+      set({session: {...current, usage:newer ? receipt.session : prev, round_usage:rounds},
+        ...(newer ? {telemetry: restoreUsage(get().telemetry, receipt.session)} : {})});
+    }
     const setSession = (session: AgentSession, moveToFront = false) => {
-      const merged = mergeUpdatedSession(get().session, session);
+      const previous=get().session;
+      let merged = mergeUpdatedSession(previous, session);
+      if (previous?.usage && merged.usage && previous.summary.id===merged.summary.id &&
+          previous.usage.requests + previous.usage.settled > merged.usage.requests + merged.usage.settled) {
+        merged = {...merged, usage:previous.usage, round_usage:{...merged.round_usage,...previous.round_usage}};
+      }
       set({
         session: merged,
         summary: merged.summary,
+        ...(merged.usage ? {telemetry:restoreUsage(get().telemetry, merged.usage)} : {}),
       });
       if (moveToFront) onActivity();
     };
+    function saveMode(value: AgentPermission, id?: string, setDefault = true) {
+      try { savePermission(workId, area, id, value, setDefault); }
+      catch { set({ error: "无法在本机保存权限模式；本次选择仅在当前会话有效。" }); }
+    }
+    function interruptForSteering() {
+      interrupt.abort();
+      // Steering is never approval of a pending operation.
+      get().approvalRequest?.decide(false);
+      get().userQuestion?.respond({ answered: false, skipped: true });
+    }
     async function saveOptions(id: string, model: string, effort: AgentEffort,
       provider: ProviderRoute | undefined, isCurrent: () => boolean) {
       const updated = await agentUpdateSession(workId, area, id, {
@@ -504,6 +547,7 @@ function createAgentSessionStore(
             session: {
               ...latest,
               messages: [...page.messages, ...latest.messages],
+              round_usage: { ...page.round_usage, ...latest.round_usage },
               total_messages: Math.max(
                 latest.total_messages ?? latest.messages.length,
                 page.total_messages,
@@ -526,11 +570,20 @@ function createAgentSessionStore(
       setModelChoice: (providerId, model) => set({ modelChoice: { providerId, model } }),
       setEffortChoice: (effortChoice) => set({ effortChoice }),
       setPermission: (livePermission) => {
+        saveMode(livePermission, get().summary?.id);
         set({ livePermission, queue: get().queue.map((item) => get().processing.includes(item) ? item : ({ ...item, permission: livePermission })) });
       },
       resumeQueue: () => { set({ queuePaused: false }); drain(); },
+      promoteQueued: (item) => {
+        const s = get();
+        const current = s.queue.find(p => p.id === item.id);
+        if (!current || !s.running || !s.steerable || s.compacting || s.pendingModel || s.queuePaused ||
+          current.mode !== "queue" || s.processing.includes(current)) return;
+        set({ queue: s.queue.map(p => p === current ? {...p, mode: "steer" as const} : p) });
+        interruptForSteering();
+      },
       removeQueued: (item) => {
-        if (!get().processing.includes(item)) set({ queue: get().queue.filter((next) => next !== item) });
+        if (!get().processing.some(p => p.id === item.id)) set({ queue: get().queue.filter(p => p.id !== item.id) });
       },
       stop: () => {
         set({ queuePaused: true });
@@ -588,9 +641,11 @@ function createAgentSessionStore(
               settings.find((item) => item.endpoint === preferences.endpoint);
             const messages = await loadModelHistory(workId, area, session, controller.signal);
             if (!isCurrent() || controller.signal.aborted) return;
+            const scoped = {...preferences, onUsage:(receipt:UsageReceipt)=>acceptReceipt(id,receipt),usage_scope:{work_id:workId,area,session_id:id,
+              through_seq: Math.max(0,(session.total_messages ?? messages.length)-1)}};
             const notice = await compactConversation({
               messages,
-              preferences,
+              preferences: scoped,
               keepRecentTurns: 2,
               contextWindowTokens: provider?.settings.advanced.context_window_tokens ?? null,
               maxOutputTokens: provider?.settings.advanced.max_output_tokens ?? null,
@@ -631,17 +686,15 @@ function createAgentSessionStore(
         queued,
       ) => {
         if (mode && mode !== "resume" && get().running && !get().compacting && text.trim()) {
+          const submitMode = mode === "steer" && !get().steerable ? "queue" : mode;
           const item: FollowUp = {
-            mode, text, activePath, preferences, permission, apply, onNavigate,
+            id: crypto.randomUUID(), mode: submitMode, text, activePath, preferences, permission, apply, onNavigate,
             context: getEditorContextSnapshot(), attachments: requestedAttachments,
           };
           set({ queue: [...get().queue, item], draft: "",
             attachments: get().attachments.filter((attachment) => !requestedAttachments.includes(attachment)) });
-          if (mode === "steer") {
-            interrupt.abort();
-            // An unanswered prompt is never treated as authorisation.
-            get().approvalRequest?.decide(false);
-            get().userQuestion?.respond({ answered: false, skipped: true });
+          if (submitMode === "steer") {
+            interruptForSteering();
           }
           return true;
         }
@@ -685,6 +738,7 @@ function createAgentSessionStore(
           const startDraft = get().draft;
           set({
             running: true,
+            steerable: command?.kind !== "builtin",
             plan: mode === "resume" ? priorPlan : null,
             queuePaused: get().queuePaused && get().queue.length > 0,
             livePermission: permission,
@@ -701,8 +755,11 @@ function createAgentSessionStore(
             if (isCurrent()) set({ telemetry: updateInference(get().telemetry, event) });
           };
           const onMetrics = (metrics: StepMetrics, visibleText: string) => {
-            if (isCurrent() && !controller.signal.aborted)
-              set({ telemetry: recordStepMetrics(get().telemetry, metrics, visibleText) });
+            if (isCurrent() && !controller.signal.aborted) {
+              const next=recordStepMetrics(get().telemetry, metrics, visibleText);
+              const ledger=get().session?.usage;
+              set({ telemetry: ledger ? restoreUsage(next, ledger) : next });
+            }
           };
           let id = previous?.summary.id;
           try {
@@ -731,6 +788,7 @@ function createAgentSessionStore(
             const session = previous ?? (await agentCreateSession(workId, area, preferences));
             if (!isCurrent()) return;
             id = session.summary.id;
+            saveMode(get().livePermission ?? permission, id, false);
             setSession(session, true);
             if (controller.signal.aborted) return;
             const prior = organize ? [] : await loadModelHistory(workId, area, session, controller.signal);
@@ -746,7 +804,12 @@ function createAgentSessionStore(
             setSession(saved, true);
             if (controller.signal.aborted) return;
             // Retain the persisted route but send the effective effort resolved by the composer.
-            const requestPreferences = { ...saved.preferences, effort: preferences.effort };
+            const requestPreferences = {
+              ...saved.preferences, effort: preferences.effort,
+              onUsage:(receipt:UsageReceipt)=>acceptReceipt(session.summary.id,receipt),
+              usage_scope: {work_id: workId, area, session_id: id,
+                through_seq: Math.max(0, (saved.total_messages ?? saved.messages.length) - 1)},
+            };
             if (organize) {
               set({ organization: null });
               try {
@@ -1075,7 +1138,7 @@ function createAgentSessionStore(
                     attachments: [...requestedAttachments, ...get().attachments] });
                 }
                 set({ processing: [] });
-                set({ running: false, pendingModel: undefined, pendingEffort: undefined, streaming: "", streamingReasoning: "" });
+                set({ running: false, steerable: false, pendingModel: undefined, pendingEffort: undefined, streaming: "", streamingReasoning: "" });
                 onSettled();
               }
             }

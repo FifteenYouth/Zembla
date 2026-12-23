@@ -1,53 +1,52 @@
-import { agentComplete, type AgentSession } from "../../ipc/client";
+import { agentComplete } from "../../ipc/client";
 import { estimateTextTokenWeight } from "./context";
 import { waitForModel } from "./model-request";
 
 export type InferenceEvent =
-  { kind: "started" } | { kind: "sample"; tokensPerSecond: number } | { kind: "ended" };
+  | { kind: "started" }
+  | { kind: "sample"; tokensPerSecond: number; tokens?: number; elapsedMs?: number }
+  | { kind: "ended" };
 export type InferenceListener = (event: InferenceEvent) => void;
 
 const SAMPLE_MS = 500;
 
-/** Timed two-bucket rolling rate; the meter itself never renders per delta. */
+/** Cumulative output from the first delta, not a rolling idle/zero sample.
+ * The clock stops at the last delivered output. Long inter-chunk gaps are
+ * counted once output resumes; user/tool/idle time after a request is not. */
 export function inferenceMeter(emit: InferenceListener, clock = () => performance.now()) {
   emit({ kind: "started" });
-  let lastTick = clock();
-  let previous = { tokens: 0, elapsed: 0 };
+  let first: number | null = null;
+  let last = 0;
   let tokens = 0;
-  let received = false;
-  let lastRate: number | null = null;
+  let dirty = false;
   let done = false;
-  const timer = setInterval(() => {
-    const now = clock();
-    if (!received) {
-      lastTick = now;
-      return;
-    }
-    const elapsed = Math.max(1, now - lastTick);
-    const duration = elapsed + previous.elapsed;
-    const rate = Number(((1000 * (tokens + previous.tokens)) / duration).toFixed(1));
-    previous = { tokens, elapsed };
-    lastTick = now;
-    tokens = 0;
-    if (rate !== lastRate) {
-      lastRate = rate;
-      emit({ kind: "sample", tokensPerSecond: rate });
-    }
-  }, SAMPLE_MS);
+  const publish = () => {
+    if (!dirty || first === null) return;
+    const elapsedMs = last - first;
+    // A single chunk delivered synchronously has no measurable decode interval.
+    if (elapsedMs < 50) return;
+    dirty = false;
+    emit({
+      kind: "sample",
+      tokensPerSecond: Number(((1000 * tokens) / elapsedMs).toFixed(1)),
+      tokens,
+      elapsedMs,
+    });
+  };
+  const timer = setInterval(publish, SAMPLE_MS);
   return {
     push(text: string) {
       if (done || !text) return;
-      if (!received) {
-        // Exclude time spent waiting for the very first stream frame.
-        lastTick = Math.max(lastTick, clock() - SAMPLE_MS);
-        received = true;
-      }
+      last = clock();
+      first ??= last;
       tokens += estimateTextTokenWeight(text);
+      dirty = true;
     },
     finish() {
       if (done) return;
       done = true;
       clearInterval(timer);
+      publish();
       emit({ kind: "ended" });
     },
   };
@@ -65,7 +64,7 @@ export async function requestWithInference({
   onReasoning,
 }: {
   input: string;
-  preferences: AgentSession["preferences"];
+  preferences: Parameters<typeof agentComplete>[1];
   signal?: AbortSignal | undefined;
   isCurrent?: (() => boolean) | undefined;
   onInference?: InferenceListener | undefined;
@@ -74,6 +73,19 @@ export async function requestWithInference({
 }) {
   signal?.throwIfAborted();
   const meter = onInference ? inferenceMeter(onInference) : undefined;
+  const receiveUsage = preferences.onUsage;
+  // Tauri may deliver this request's durable usage receipt before its invoke promise
+  // settles. Remove precisely its provisional sample BEFORE reading the settled total.
+  const route =
+    meter && receiveUsage
+      ? {
+          ...preferences,
+          onUsage: (receipt: Parameters<typeof receiveUsage>[0]) => {
+            meter.finish();
+            receiveUsage(receipt);
+          },
+        }
+      : preferences;
   let active = true;
   const receive = (forward?: (text: string) => void) => (text: string) => {
     if (!active || signal?.aborted || !isCurrent()) return;
@@ -84,10 +96,10 @@ export async function requestWithInference({
   const reasoning = meter || onReasoning ? receive(onReasoning) : undefined;
   try {
     const request = signal
-      ? agentComplete(input, preferences, text, reasoning, signal)
+      ? agentComplete(input, route, text, reasoning, signal)
       : reasoning
-        ? agentComplete(input, preferences, text, reasoning)
-        : agentComplete(input, preferences, text);
+        ? agentComplete(input, route, text, reasoning)
+        : agentComplete(input, route, text);
     return await waitForModel(request, signal);
   } finally {
     active = false;

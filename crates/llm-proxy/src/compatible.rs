@@ -82,6 +82,8 @@ pub enum Provider {
 pub enum StreamDelta {
     Text(String),
     Reasoning(String),
+    /// Cumulative provider counters (never text or credentials).
+    Usage(UsageInfo),
 }
 
 pub struct Config {
@@ -197,8 +199,8 @@ impl Config {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub(super) struct UsageInfo {
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct UsageInfo {
     pub prompt_tokens: Option<u32>,
     pub completion_tokens: Option<u32>,
     pub total_tokens: Option<u32>,
@@ -235,11 +237,42 @@ pub(super) fn parse_usage(value: &Value) -> Option<UsageInfo> {
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cached_tokens")),
     )
-    .or(deepseek_hit);
+    .or(deepseek_hit)
+    .or_else(|| count(usage.get("cached_tokens")))
+    .or_else(|| {
+        count(
+            usage
+                .get("input_tokens_details")
+                .and_then(|d| d.get("cached_tokens")),
+        )
+    })
+    .or_else(|| count(usage.get("cache_read_input_tokens")))
+    .or_else(|| count(usage.get("cachedContentTokenCount")));
+    // Some OpenAI-compatible bridges forward the underlying usage object.
+    // Anthropic's input_tokens is uncached input; Responses' is already inclusive.
+    let native_input = count(usage.get("input_tokens")).and_then(|input| {
+        if usage.contains_key("cache_read_input_tokens")
+            || usage.contains_key("cache_creation_input_tokens")
+        {
+            input
+                .checked_add(count(usage.get("cache_read_input_tokens")).unwrap_or(0))?
+                .checked_add(count(usage.get("cache_creation_input_tokens")).unwrap_or(0))
+        } else {
+            Some(input)
+        }
+    });
     let prompt_tokens = count(usage.get("prompt_tokens"))
+        .or(native_input)
+        .or_else(|| count(usage.get("promptTokenCount")))
         .or_else(|| deepseek_hit?.checked_add(count(usage.get("prompt_cache_miss_tokens"))?));
-    let completion_tokens = count(usage.get("completion_tokens"));
-    let total_tokens = count(usage.get("total_tokens"));
+    let completion_tokens = count(usage.get("completion_tokens"))
+        .or_else(|| count(usage.get("output_tokens")))
+        .or_else(|| {
+            count(usage.get("candidatesTokenCount"))?
+                .checked_add(count(usage.get("thoughtsTokenCount")).unwrap_or(0))
+        });
+    let total_tokens =
+        count(usage.get("total_tokens")).or_else(|| count(usage.get("totalTokenCount")));
     if [
         prompt_tokens,
         completion_tokens,
@@ -291,6 +324,7 @@ struct Completion {
     #[serde(default)]
     choices: Vec<Choice>,
     #[serde(default)]
+    #[serde(alias = "usageMetadata")]
     usage: Option<Value>,
 }
 
@@ -523,7 +557,7 @@ async fn complete_inner(
         };
         body[field] = json!(max_output_tokens);
     }
-    if output.is_some() && matches!(config.provider, Provider::OpenAi | Provider::DeepSeek) {
+    if output.is_some() {
         body["stream_options"] = json!({"include_usage": true});
     }
     let client = client()?;
@@ -539,14 +573,44 @@ async fn complete_inner(
         };
         trace.request(protocol, &body, secret);
     }
-    let response = send_with_retry(
-        || client.post(config.endpoint.clone()).json(&body),
+    let send = |body: &Value| client.post(config.endpoint.clone()).json(body);
+    let first = send_with_retry(
+        || send(&body),
         secret,
         idle_timeout,
         cancel,
         trace.as_deref_mut().map(|trace| &mut trace.attempts),
     )
-    .await?;
+    .await;
+    // Compatibility fallback is narrow: never replay an accepted stream, a
+    // timeout, auth failure, 429 or an unrelated bad request.
+    let response = match first {
+        Err(Error::UnsupportedStreamUsage) if body.get("stream_options").is_some() => {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("stream_options");
+            }
+            if let Some(diag) = trace.as_deref_mut() {
+                diag.request(
+                    match config.provider {
+                        Provider::OpenAi => "openai",
+                        Provider::DeepSeek => "deepseek",
+                        Provider::Compatible => "compatible",
+                    },
+                    &body,
+                    secret,
+                );
+            }
+            send_with_retry(
+                || send(&body),
+                secret,
+                idle_timeout,
+                cancel,
+                trace.as_deref_mut().map(|trace| &mut trace.attempts),
+            )
+            .await?
+        }
+        result => result?,
+    };
     if response
         .headers()
         .get(CONTENT_TYPE)
@@ -698,7 +762,38 @@ fn upstream_error(error: &Value, secret: Option<&str>) -> Error {
 
 fn extract_error_snippet(bytes: &[u8], secret: Option<&str>) -> Option<String> {
     if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-        return error_detail(json.get("error").unwrap_or(&json), secret);
+        // Structured OpenAI/Pydantic rejections often keep the offending field
+        // separate from their generic message. Do not echo any submitted input.
+        let field = |v: &Value| {
+            v.as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "stream_options" | "stream_options.include_usage" | "include_usage"
+                )
+            })
+        };
+        let error = json.get("error").unwrap_or(&json);
+        if (field(&error["param"])
+            && error["code"].as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "unsupported_parameter" | "unknown_parameter" | "unrecognized_parameter"
+                )
+            }))
+            || json["detail"].as_array().is_some_and(|fields| {
+                fields.iter().any(|f| {
+                    matches!(
+                        f["type"].as_str(),
+                        Some("extra_forbidden" | "value_error.extra")
+                    ) && f["loc"]
+                        .as_array()
+                        .is_some_and(|path| path.iter().any(field))
+                })
+            })
+        {
+            return Some("Unsupported parameter: stream_options".into());
+        }
+        return error_detail(error, secret);
     }
     let text = String::from_utf8_lossy(bytes);
     // Never echo malformed/truncated JSON containing a request or credentials.
@@ -967,6 +1062,29 @@ async fn send_with_retry(
             continue;
         }
         let snippet = read_error_snippet(response, key).await;
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) && snippet.as_deref().is_some_and(|s| {
+            let s = s.to_ascii_lowercase();
+            (s.contains("stream_options") || s.contains("include_usage"))
+                && [
+                    "unsupported",
+                    "not supported",
+                    "unknown",
+                    "unrecognized",
+                    "not allowed",
+                    "not permitted",
+                    "extra inputs",
+                    "unexpected",
+                    "不支持",
+                    "未知参数",
+                ]
+                .iter()
+                .any(|word| s.contains(word))
+        }) {
+            return Err(Error::UnsupportedStreamUsage);
+        }
         return Err(http_error(status, snippet));
     }
     Err(Error::Network("模型请求失败，请稍后重试。".into()))
@@ -1225,6 +1343,106 @@ mod tests {
         let not_reported =
             parse_usage(&json!({"prompt_tokens":800,"prompt_tokens_details":{}})).unwrap();
         assert_eq!(not_reported.cached_tokens, None);
+    }
+
+    #[test]
+    fn accepts_compatible_usage_variants_without_double_counting_cache_writes() {
+        for (payload, input, output, cached) in [
+            (
+                json!({"prompt_tokens":500,"completion_tokens":40,"cached_tokens":90}),
+                500,
+                40,
+                90,
+            ),
+            (
+                json!({"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":90,"cache_creation_input_tokens":10}),
+                200,
+                40,
+                90,
+            ),
+            (
+                json!({"input_tokens":500,"output_tokens":40,"input_tokens_details":{"cached_tokens":40}}),
+                500,
+                40,
+                40,
+            ),
+            (
+                json!({"promptTokenCount":500,"candidatesTokenCount":35,"thoughtsTokenCount":5,"cachedContentTokenCount":90}),
+                500,
+                40,
+                90,
+            ),
+        ] {
+            let u = parse_usage(&payload).unwrap();
+            assert_eq!(
+                (u.prompt_tokens, u.completion_tokens, u.cached_tokens),
+                (Some(input), Some(output), Some(cached))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn compatible_requests_usage_on_wire_and_handles_unsupported_gateways() {
+        for mode in [0, 1, 2] {
+            let rejects_option = mode != 0;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = Config::new(
+                Provider::Compatible,
+                &format!("http://{}/v1", listener.local_addr().unwrap()),
+                "user-alias",
+            )
+            .unwrap();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                assert_eq!(
+                    request_body(&socket)["stream_options"]["include_usage"],
+                    true
+                );
+                if rejects_option {
+                    let detail = if mode == 1 {
+                        r#"{"error":{"message":"Unsupported parameter: stream_options"}}"#
+                    } else {
+                        r#"{"detail":[{"loc":["body","stream_options"],"type":"extra_forbidden","msg":"Extra inputs are not permitted","input":{}}]}"#
+                    };
+                    write!(socket,"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{detail}",detail.len()).unwrap();
+                    drop(socket);
+                    (socket, _) = listener.accept().unwrap();
+                    assert!(request_body(&socket).get("stream_options").is_none());
+                }
+                let mut body = String::from(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"yes\"},\"finish_reason\":\"stop\"}]}\n\n",
+                );
+                if !rejects_option {
+                    body.push_str("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"cached_tokens\":64}}\n\n");
+                }
+                body.push_str("data: [DONE]\n\n");
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let mut streamed = None;
+            let raw = complete(
+                &config,
+                INPUT,
+                "default",
+                Some(&mut |event| {
+                    if let StreamDelta::Usage(u) = event {
+                        streamed = Some(u)
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            server.join().unwrap();
+            let reply: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(reply["content"], "yes");
+            assert_eq!(
+                reply["_metrics"]["cached_tokens"].as_u64(),
+                (!rejects_option).then_some(64)
+            );
+            assert_eq!(
+                streamed.and_then(|u| u.cached_tokens),
+                (!rejects_option).then_some(64)
+            );
+        }
     }
 
     fn request_body(stream: &std::net::TcpStream) -> Value {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { InferenceEvent } from "./live-inference";
-import type { AgentSession, AgentToolEvent } from "../../ipc/client";
+import type { AgentSession, AgentToolEvent, AgentUsage } from "../../ipc/client";
 import type { AgentPlan, ChatMessage } from "./harness";
 import { IMAGE_BYTE_ESTIMATE, modelContentText, type ModelContentPart } from "./attachments";
 
@@ -16,6 +16,14 @@ export const stepMetricsSchema = z.object({
 export type StepMetrics = z.infer<typeof stepMetricsSchema>;
 
 export interface SessionTelemetry {
+  speedOutput: number;
+  hasSpeedEstimates: boolean;
+  speedMs: number;
+  sampleOutput: number;
+  sampleMs: number;
+  totalTokens: number;
+  requests: number;
+  reported: number;
   lastTokPerSec: number | null;
   speedSource: "reported" | "estimate" | null;
   speedWindow: "generation" | "request" | null;
@@ -44,6 +52,7 @@ export interface ContextBreakdown {
 
 export function emptyTelemetry(): SessionTelemetry {
   return {
+    hasSpeedEstimates: false, speedOutput: 0, speedMs: 0, sampleOutput: 0, sampleMs: 0, totalTokens: 0, requests: 0, reported: 0,
     lastTokPerSec: null,
     speedSource: null,
     speedWindow: null,
@@ -112,23 +121,35 @@ export function formatCompactTokens(tokens: number): string {
   return `${value}`;
 }
 
+export function restoreUsage(prev: SessionTelemetry, u: AgentUsage): SessionTelemetry {
+  return {...prev, hasSpeedEstimates: u.speed_estimates > 0, speedOutput: u.speed_output, speedMs: u.speed_ms,
+    requests: u.requests, reported: u.reported, totalTokens: u.tokens,
+    cacheSampleCount: u.cache_samples, cachePromptTokens: u.cache_input, cacheHitTokens: u.cached,
+    avgCacheRatio: u.cache_input ? percent(u.cached, u.cache_input) : null};
+}
+// A session average is weighted by generation time. Do not average the rates
+// of differently sized steps. Pausing, tool calls and app restarts add no time.
+export function averageSpeed(t: SessionTelemetry): number | null {
+  const output = t.speedOutput + (t.inferenceActive ? t.sampleOutput : 0);
+  const ms = t.speedMs + (t.inferenceActive ? t.sampleMs : 0);
+  return ms ? Number((output * 1000 / ms).toFixed(1)) : t.liveTokPerSec ?? t.lastTokPerSec;
+}
 export function updateInference(prev: SessionTelemetry, event: InferenceEvent): SessionTelemetry {
   switch (event.kind) {
     case "started":
       return {
         ...prev,
-        inferenceActive: true,
+        inferenceActive: true, sampleOutput: 0, sampleMs: 0,
         liveTokPerSec: null,
-        lastTokPerSec: null,
         lastTtftSec: null,
         speedSource: null,
         speedWindow: null,
         lastCacheRatio: null,
       };
     case "sample":
-      return prev.inferenceActive ? { ...prev, liveTokPerSec: event.tokensPerSecond } : prev;
+      return prev.inferenceActive ? { ...prev, liveTokPerSec: event.tokensPerSecond, sampleOutput:event.tokens ?? 0, sampleMs:event.elapsedMs ?? 0 } : prev;
     case "ended":
-      return { ...prev, inferenceActive: false, liveTokPerSec: null };
+      return { ...prev, inferenceActive: false, lastTokPerSec: prev.liveTokPerSec ?? prev.lastTokPerSec, liveTokPerSec: null };
   }
 }
 
@@ -166,8 +187,16 @@ export function recordStepMetrics(
     cacheHitTokens += cached;
     cacheSampleCount++;
   }
+  const total = count(metrics.total_tokens) ?? (prompt !== null && reported !== null ? prompt + reported : null);
   return {
     ...prev,
+    hasSpeedEstimates: prev.hasSpeedEstimates || (lastTokPerSec !== null && (reported === null || duration !== decode)),
+    requests: prev.requests + 1,
+    reported: prev.reported + (total === null ? 0 : 1),
+    totalTokens: prev.totalTokens + (total ?? 0),
+    speedOutput: prev.speedOutput + (duration && reported !== null ? reported : 0),
+    speedMs: prev.speedMs + (duration && reported !== null ? duration : 0),
+    sampleOutput: 0, sampleMs: 0,
     inferenceActive: false, liveTokPerSec: null,
     lastTokPerSec,
     speedSource: lastTokPerSec === null ? null : reported === null ? "estimate" : "reported",
