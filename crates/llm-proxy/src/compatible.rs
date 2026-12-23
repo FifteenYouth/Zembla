@@ -1522,45 +1522,75 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_stream_keeps_partial_content_and_usage_if_reported_before_stop() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let config = Config::new(
-            Provider::Compatible,
-            &format!("http://{addr}/v1"),
-            "loopback",
-        )
-        .unwrap();
-        let (stop, finished) = std::sync::mpsc::channel();
-        let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            request_body(&socket);
-            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 10240\r\n\r\n").unwrap();
-            let usage =
-                json!({"choices":[],"usage":{"prompt_tokens":300,"prompt_cache_hit_tokens":100}});
-            let delta =
-                json!({"choices":[{"delta":{"content":"先写到这里。"},"finish_reason":null}]});
-            write!(socket, "data: {usage}\n\ndata: {delta}\n\n").unwrap();
-            let _ = finished.recv_timeout(Duration::from_secs(5));
-        });
-        let token = CancelToken::new();
-        let mut trace = CompletionTrace::default();
-        let result = complete_recorded(
-            &config,
-            INPUT,
-            "high",
-            Some(&mut |_| token.cancel()),
-            Some(&token),
-            &mut trace,
-        )
-        .await;
-        let _ = stop.send(());
-        server.join().unwrap();
-        assert!(matches!(result, Err(Error::Cancelled)));
-        let value = serde_json::to_value(trace).unwrap();
-        assert_eq!(value["partial"], true);
-        assert_eq!(value["response"]["content"], "先写到这里。");
-        assert_eq!(value["usage"]["prompt_cache_hit_tokens"], 100);
-        assert!(value["finish_reason"].is_null());
+        const TEXT: &str = "先写到这里。";
+        for stop_after_text in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let config = Config::new(
+                Provider::Compatible,
+                &format!("http://{addr}/v1"),
+                "loopback",
+            )
+            .unwrap();
+            let (usage_seen, allow_text) = std::sync::mpsc::channel();
+            let (stop, finished) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                request_body(&socket);
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 10240\r\n\r\n").unwrap();
+                let usage = json!({"choices":[],"usage":{"prompt_tokens":300,"prompt_cache_hit_tokens":100}});
+                write!(socket, "data: {usage}\n\n").unwrap();
+                if stop_after_text {
+                    // Do not let TCP coalesce the two frames: only publish text
+                    // after the client has actually parsed the usage frame.
+                    allow_text.recv_timeout(Duration::from_secs(10)).unwrap();
+                    let delta =
+                        json!({"choices":[{"delta":{"content":TEXT},"finish_reason":null}]});
+                    write!(socket, "data: {delta}\n\n").unwrap();
+                }
+                // Keep the unfinished response open until the client cancels it.
+                finished.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            let token = CancelToken::new();
+            let mut trace = CompletionTrace::default();
+            let mut received = Vec::new();
+            let result = complete_recorded(
+                &config,
+                INPUT,
+                "high",
+                Some(&mut |event| {
+                    match &event {
+                        StreamDelta::Usage(_) if stop_after_text => usage_seen.send(()).unwrap(),
+                        StreamDelta::Usage(_) | StreamDelta::Text(_) => token.cancel(),
+                        StreamDelta::Reasoning(_) => {}
+                    }
+                    received.push(event);
+                }),
+                Some(&token),
+                &mut trace,
+            )
+            .await;
+            stop.send(()).unwrap();
+            server.join().unwrap();
+            assert!(matches!(result, Err(Error::Cancelled)));
+            let mut expected = vec![StreamDelta::Usage(UsageInfo {
+                prompt_tokens: Some(300),
+                cached_tokens: Some(100),
+                ..UsageInfo::default()
+            })];
+            if stop_after_text {
+                expected.push(StreamDelta::Text(TEXT.into()));
+            }
+            assert_eq!(received, expected);
+            let value = serde_json::to_value(trace).unwrap();
+            assert_eq!(value["partial"], true);
+            assert_eq!(
+                value["response"]["content"],
+                if stop_after_text { TEXT } else { "" }
+            );
+            assert_eq!(value["usage"]["prompt_cache_hit_tokens"], 100);
+            assert!(value["finish_reason"].is_null());
+        }
     }
 
     #[test]
