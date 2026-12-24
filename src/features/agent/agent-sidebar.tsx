@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -71,6 +71,8 @@ import {
   formatCompactTokens,
   sliceAfterLatestCompaction,
 } from "./context";
+import { SessionUsageBar } from "./session-usage-bar";
+import { turnUsageFooters, usageText } from "./usage-display";
 import { ContextWindowPopover } from "./context-window-popover";
 import type {
   AgentPlan,
@@ -897,6 +899,7 @@ export function AgentSidebar({
                 key={viewKey}
                 workId={workId}
                 entries={messages}
+                committedLength={busy ? session?.messages.length ?? 0 : messages.length}
                 roundUsage={session?.round_usage ?? {}}
                 oldestSeq={session?.oldest_seq ?? 0}
                 assistantTitle={title}
@@ -1479,6 +1482,7 @@ export function AgentSidebar({
               </span>
             )}
           </form>
+          <SessionUsageBar telemetry={telemetry} />
         </>
       )}
     </aside>
@@ -1487,7 +1491,7 @@ export function AgentSidebar({
 
 function Messages({
   workId,
-  entries, roundUsage, oldestSeq,
+  entries, roundUsage, oldestSeq, committedLength,
   assistantTitle,
   activeTool,
   activeToolTarget,
@@ -1497,6 +1501,7 @@ function Messages({
   workId: string;
   entries: AgentMessage[];
   roundUsage: Record<string, AgentUsage>;
+  committedLength: number;
   oldestSeq: number;
   assistantTitle: string;
   activeTool: ToolName | null;
@@ -1524,6 +1529,43 @@ function Messages({
   const activeInLastGroup =
     lastGroup?.entries[0]?.role === "notice" && Boolean(lastGroup.entries[0]?.tool_event);
 
+  const usageAfter = turnUsageFooters(entries, roundUsage, oldestSeq, showArchived ? 0 : archivedCutoff, committedLength);
+
+  function renderGroup(group: (typeof groups)[number], entry: AgentMessage) {
+    if (entry.role === "notice" && entry.compaction) {
+      return <CompactionDivider entry={entry} />;
+    }
+    if (entry.role === "notice" && entry.reasoning) {
+      return (
+        <ThinkingBlock
+          content={entry.reasoning}
+          references={references}
+        />
+      );
+    }
+    if (entry.role === "notice" && !entry.tool_event) {
+      return <StepNote content={entry.content} references={references} />;
+    }
+    if (entry.role !== "notice")
+      return (
+        <Message
+          workId={workId}
+          entry={entry}
+          assistantTitle={assistantTitle}
+          references={references}
+        />
+      );
+    return (
+      <ToolActivity
+        entries={group.entries}
+        activeTool={group === lastGroup ? activeTool : null}
+        activeToolTarget={group === lastGroup ? activeToolTarget : null}
+        references={references}
+        expanded={group === lastGroup || (busy && group.index > lastQuestion)}
+      />
+    );
+  }
+
   return (
     <>
       {archivedCutoff > 0 && (
@@ -1541,41 +1583,18 @@ function Messages({
         if (!showArchived && group.index < archivedCutoff) return null;
         const entry = group.entries[0];
         if (!entry) return null;
-        if (entry.role === "notice" && entry.compaction) {
-          return <CompactionDivider key={group.index} entry={entry} />;
-        }
-        if (entry.role === "notice" && entry.reasoning) {
-          return (
-            <ThinkingBlock
-              key={group.index}
-              content={entry.reasoning}
-              references={references}
-            />
-          );
-        }
-        if (entry.role === "notice" && !entry.tool_event) {
-          return <StepNote key={group.index} content={entry.content} references={references} />;
-        }
-        if (entry.role !== "notice")
-          return (
-            <Message
-              workId={workId}
-              key={group.index}
-              entry={entry}
-              usage={roundUsage[String(oldestSeq + group.index)]}
-              assistantTitle={assistantTitle}
-              references={references}
-            />
-          );
+        const receipt = usageAfter.get(group.index + group.entries.length - 1);
         return (
-          <ToolActivity
-            key={group.index}
-            entries={group.entries}
-            activeTool={group === lastGroup ? activeTool : null}
-            activeToolTarget={group === lastGroup ? activeToolTarget : null}
-            references={references}
-            expanded={group === lastGroup || (busy && group.index > lastQuestion)}
-          />
+          <Fragment key={oldestSeq + group.index}>
+            {renderGroup(group, entry)}
+            {receipt && (
+              <div role="note" aria-label={t.roundUsageLabel} title={t.roundUsageTitle}
+                className="flex items-center gap-2 px-1 text-[11px] text-ink-soft tabular-nums">
+                <span className="h-px min-w-3 flex-1 bg-line/70" aria-hidden="true" />
+                <span>{t.roundUsageLabel} {usageText(receipt)}</span>
+              </div>
+            )}
+          </Fragment>
         );
       })}
       {activeTool && !activeInLastGroup && (
@@ -1624,23 +1643,14 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
   );
 }
 
-function usageText(tokens: number, reported: number, requests: number) {
-  if (!requests) return t.usageEmpty;
-  if (reported === 0) return t.usageUnreported;
-  return reported < requests
-    ? t.usageAtLeast(tokens.toLocaleString(), requests - reported)
-    : t.usageExact(tokens.toLocaleString());
-}
 function Message({
   workId,
   entry,
-  usage,
   assistantTitle,
   references,
 }: {
   workId: string;
   entry: AgentMessage;
-  usage?: AgentUsage | undefined;
   assistantTitle: string;
   references: ReferenceView;
 }) {
@@ -1671,11 +1681,6 @@ function Message({
           <MessageMarkdown content={entry.content} references={references} />
         )}
       </div>
-      {entry.role === "user" && usage && (
-        <div className="mt-1.5 text-[11px] text-ink-soft tabular-nums" title={t.roundUsageTitle}>
-          {t.roundUsageLabel} {usageText(usage.tokens, usage.reported, usage.requests)}
-        </div>
-      )}
       {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (
         <ul aria-label={t.attachments} className="mt-2 flex flex-wrap items-center gap-2">
           {entry.attachments.map((item, index) => (

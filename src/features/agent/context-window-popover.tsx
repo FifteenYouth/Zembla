@@ -1,4 +1,4 @@
-import { averageSpeed } from "./context";
+import { sessionRate } from "./usage-display";
 import { LoaderCircle, Settings, Shrink } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
@@ -56,14 +56,7 @@ export function ContextWindowPopover({
     triggerRef.current?.focus();
   }
 
-  const rate = averageSpeed(telemetry);
-  const rateHint = telemetry.inferenceActive
-    ? rate === null ? tc.speedWait : tc.speedLive
-    : telemetry.speedMs > 0
-      ? tc.speedSessionAvg(telemetry.hasSpeedEstimates)
-      : telemetry.speedSource !== null
-        ? `${telemetry.speedSource === "reported" ? tc.speedReported : tc.speedEstimated} · ${telemetry.speedWindow === "generation" ? tc.speedGeneration : tc.speedRequest}`
-        : null;
+  const { rate, hint: rateHint } = sessionRate(telemetry);
   const ttft = !telemetry.inferenceActive ? telemetry.lastTtftSec : null;
   const cacheRound = !telemetry.inferenceActive ? telemetry.lastCacheRatio : null;
 
@@ -127,14 +120,6 @@ export function ContextWindowPopover({
           />
         </svg>
         <span>{clampedPct}%</span>
-        {rate !== null && (
-          <span
-            data-testid="live-tok-per-sec"
-            className="text-[11px] font-normal text-accent"
-          >
-            {`${rate.toFixed(1)} tok/s`}
-          </span>
-        )}
       </button>
 
       {open && (

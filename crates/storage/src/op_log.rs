@@ -721,7 +721,8 @@ fn execute_single_step(
         }
         StepKind::DeleteFile => {
             if let PlannedStep::DeleteFileChecked { bytes, .. } = planned {
-                let current = work_root.read_head(&step.dst_path, bytes.len().saturating_add(1))?;
+                let current = work_root
+                    .read_recyclable_file(&step.dst_path, bytes.len().saturating_add(1))?;
                 if &current != bytes {
                     return Err(Error::Conflict("文稿已变化，请重新生成删除提议。".into()));
                 }

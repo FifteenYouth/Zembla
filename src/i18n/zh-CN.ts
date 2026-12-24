@@ -702,6 +702,7 @@ export const zhCN = {
       propose_rename_or_move: "重命名",
       propose_create_directory: "新建目录",
       propose_trash_file: "移入回收站",
+      delete_file: "移入回收站",
       propose_restore_snapshot: "恢复快照",
       list_snapshots: "查看快照",
       read_snapshot: "读取快照",
@@ -977,6 +978,11 @@ export const zhCN = {
     guideSubagentProgress: (step: number, max: number, toolLabel: string, name = "Rubric") =>
       `${name} ${step}/${max} · ${toolLabel}`,
     contextWindow: {
+      barTitle: "会话用量",
+      rateLabel: "生成速度",
+      cacheLabel: "缓存命中",
+      totalLabel: "总 token",
+      millionHint: "1 M = 1,000,000 token",
       title: "上下文窗口",
       triggerLabel: (percent: number) => `上下文窗口使用率 ${percent}%`,
       settingsTitle: "上下文与模型设置",
@@ -1103,6 +1109,7 @@ export const zhCN = {
       propose_rename_or_move: "生成重命名或移动提议",
       propose_create_directory: "生成新建目录提议",
       propose_trash_file: "生成删除文稿提议",
+      delete_file: "生成删除文件提议",
       propose_restore_snapshot: "生成恢复历史快照提议",
       list_snapshots: "列举文件历史快照",
       read_snapshot: "读取历史快照内容",

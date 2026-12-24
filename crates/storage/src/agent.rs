@@ -200,6 +200,10 @@ fn read_markdown_with_limit(
     if bytes.len() > max_bytes {
         return Err(Error::InvalidPath(limit_message.into()));
     }
+    document_from_bytes(bytes)
+}
+
+fn document_from_bytes(bytes: Vec<u8>) -> Result<Document> {
     let detected = detect_text(&bytes);
     let text = detected
         .text
@@ -1128,27 +1132,66 @@ pub fn create_manuscript(
 pub fn verify_trash(
     root: &WorkRoot,
     manifest: &Manifest,
+    area: conversations::Area,
     path: &WorkPath,
     hash: &str,
 ) -> Result<Document> {
-    require_manuscript(manifest, path)?;
-    verify_base(root, manifest, path, hash)
+    require_trash_target(manifest, area, path)?;
+    let bytes = root.read_recyclable_file(path, MAX_READ_DOCUMENT + 1)?;
+    if bytes.len() > MAX_READ_DOCUMENT {
+        return Err(Error::InvalidPath("文件过大，请在应用内手动处理。".into()));
+    }
+    let doc = document_from_bytes(bytes)?;
+    if doc.hash != hash {
+        return Err(Error::Conflict(
+            "文件已变化，请重新读取后生成删除提议。".into(),
+        ));
+    }
+    Ok(doc)
 }
 
-pub fn trash_manuscript(
+fn require_trash_target(
+    manifest: &Manifest,
+    area: conversations::Area,
+    path: &WorkPath,
+) -> Result<()> {
+    let kind = require_area_document(manifest, area, path)?;
+    if kind == FileKind::Guide {
+        let home = area_directory(&manifest.groups, kind)?;
+        let key = comparison_key(path.as_str());
+        let root_guide = comparison_key(&format!("{}/SKILL.md", home.as_str()));
+        if key == root_guide
+            || zembla_core::skill::SkillBranch::ALL.iter().any(|branch| {
+                key == comparison_key(&format!(
+                    "{}/{}/SKILL.md",
+                    home.as_str(),
+                    branch.folder_name()
+                ))
+            })
+        {
+            return Err(Error::InvalidPath(
+                "不能删除作品总纲或固定分区指南。".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn trash_document_in_area(
     root: &WorkRoot,
     db: &WorkDb,
     manifest: &Manifest,
+    area: conversations::Area,
     path: &WorkPath,
     bytes: Vec<u8>,
 ) -> Result<()> {
-    require_manuscript(manifest, path)?;
+    require_trash_target(manifest, area, path)?;
     execute_op(
         root,
         db,
         OpPlan {
             kind: OpKind::Delete,
-            detail: Some(format!("正文助手移入回收站：{path}")),
+            detail: Some(format!("助手移入回收站：{path}")),
             steps: vec![PlannedStep::DeleteFileChecked {
                 path: path.clone(),
                 bytes,
@@ -1189,7 +1232,16 @@ mod tests {
         assert_eq!(outline.text, "outline");
         assert!(require_manuscript(&manifest, &out_of_scope).is_err());
         assert!(verify_create(&root, &manifest, &out_of_scope, "new").is_err());
-        assert!(verify_trash(&root, &manifest, &out_of_scope, &outline.hash).is_err());
+        assert!(
+            verify_trash(
+                &root,
+                &manifest,
+                conversations::Area::Manuscript,
+                &out_of_scope,
+                &outline.hash
+            )
+            .is_err()
+        );
         assert!(manuscript_destination(&manifest, None, "子文件夹/文稿.md").is_err());
 
         verify_create(&root, &manifest, &address, "新稿正文").unwrap();
@@ -1288,12 +1340,99 @@ mod tests {
         let source = WorkPath::new("正文/原稿.md").unwrap();
         let renamed = WorkPath::new("正文/外部改名.md").unwrap();
         root.write(&source, b"current").unwrap();
-        assert!(trash_manuscript(&root, &db, &manifest, &source, b"old".to_vec()).is_err());
+        assert!(
+            trash_document_in_area(
+                &root,
+                &db,
+                &manifest,
+                conversations::Area::Manuscript,
+                &source,
+                b"old".to_vec()
+            )
+            .is_err()
+        );
         assert_eq!(root.read(&source).unwrap(), b"current");
         root.rename_direct(&source, &renamed).unwrap();
-        assert!(trash_manuscript(&root, &db, &manifest, &source, b"current".to_vec()).is_err());
+        assert!(
+            trash_document_in_area(
+                &root,
+                &db,
+                &manifest,
+                conversations::Area::Manuscript,
+                &source,
+                b"current".to_vec()
+            )
+            .is_err()
+        );
         assert!(!root.exists_exact_case(&source).unwrap());
         assert_eq!(root.read(&renamed).unwrap(), b"current");
+    }
+
+    #[test]
+    fn delete_file_rejects_cross_area_fixed_guides_aliases_and_hard_links() {
+        use conversations::Area;
+        let temp = tempfile::tempdir().unwrap();
+        let directory = crate::work::create_work(temp.path(), "删除范围", vec![]).unwrap();
+        let root = WorkRoot::new(&directory).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let outline = WorkPath::new("大纲/Plan.md").unwrap();
+        let bytes = b"discard me";
+        root.write(&outline, bytes).unwrap();
+        let hash = read_markdown(&root, &manifest, &outline).unwrap().hash;
+        assert!(verify_trash(&root, &manifest, Area::Outline, &outline, &hash).is_ok());
+        for area in [
+            Area::Manuscript,
+            Area::Preference,
+            Area::Guide,
+            Area::Board,
+            Area::Entry,
+            Area::Material,
+        ] {
+            assert!(verify_trash(&root, &manifest, area, &outline, &hash).is_err());
+        }
+        let alias = WorkPath::new("大纲/plan.md").unwrap();
+        assert!(verify_trash(&root, &manifest, Area::Outline, &alias, &hash).is_err());
+        let fixed = WorkPath::new("指南/大纲/SKILL.md").unwrap();
+        root.create_dir_all(&WorkPath::new("指南/大纲").unwrap())
+            .unwrap();
+        root.write(&fixed, bytes).unwrap();
+        assert!(verify_trash(&root, &manifest, Area::Guide, &fixed, &hash).is_err());
+        let root_guide = WorkPath::new("指南/SKILL.md").unwrap();
+        root.write(&root_guide, bytes).unwrap();
+        assert!(verify_trash(&root, &manifest, Area::Guide, &root_guide, &hash).is_err());
+        let outside = temp.path().join("outside.txt");
+        std::fs::hard_link(directory.join(outline.to_relative_path_buf()), &outside).unwrap();
+        // The same revision hash is no longer sufficient: a second hard
+        // link appeared after preview and before author confirmation.
+        assert!(verify_trash(&root, &manifest, Area::Outline, &outline, &hash).is_err());
+        assert!(
+            trash_document_in_area(
+                &root,
+                &db,
+                &manifest,
+                Area::Outline,
+                &outline,
+                bytes.to_vec()
+            )
+            .is_err()
+        );
+        assert_eq!(root.read(&outline).unwrap(), bytes);
+        assert_eq!(std::fs::read(&outside).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            let link = WorkPath::new("大纲/link.md").unwrap();
+            std::os::unix::fs::symlink(&outside, directory.join(link.to_relative_path_buf()))
+                .unwrap();
+            assert!(verify_trash(&root, &manifest, Area::Outline, &link, &hash).is_err());
+        }
+        let dir = WorkPath::new("大纲/目录.md").unwrap();
+        root.create_dir_all(&dir).unwrap();
+        assert!(verify_trash(&root, &manifest, Area::Outline, &dir, &hash).is_err());
+        assert!(WorkPath::new("大纲/../外部.md").is_err());
+        assert!(WorkPath::new("大纲/.zembla/project.db").is_err());
     }
 
     #[test]
