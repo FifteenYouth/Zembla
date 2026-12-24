@@ -16,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   previewWorkTrash: vi.fn(),
   trashWorkEntry: vi.fn(),
   getTheme: vi.fn(),
+  appGetVersion: vi.fn(),
+  appCheckUpdate: vi.fn(),
+  appDownloadUpdate: vi.fn(),
+  appApplyUpdateNow: vi.fn(),
   getAgentPermissions: vi.fn(),
   setAgentPermission: vi.fn(),
   saveDesktopPreferences:vi.fn(),
@@ -126,6 +130,10 @@ vi.mock("../ipc/client", async (importOriginal) => ({
   previewWorkTrash: mocks.previewWorkTrash,
   trashWorkEntry: mocks.trashWorkEntry,
   getTheme: mocks.getTheme,
+  appGetVersion: mocks.appGetVersion,
+  appCheckUpdate: mocks.appCheckUpdate,
+  appDownloadUpdate: mocks.appDownloadUpdate,
+  appApplyUpdateNow: mocks.appApplyUpdateNow,
   getAgentPermissions: mocks.getAgentPermissions,
   setAgentPermission: mocks.setAgentPermission,
   saveDesktopPreferences:mocks.saveDesktopPreferences,
@@ -215,6 +223,7 @@ vi.mock("../ipc/client", async (importOriginal) => ({
 
 import { App } from "./App";
 import { resetAgentPermissions } from "../features/agent/permissions";
+import { resetAppUpdater } from "../features/settings/updater";
 import {
   emptyAgentNames,
   emptyAgentProfiles,
@@ -403,7 +412,24 @@ let savedPermissions: Record<string, client.PersistedAgentPermission> = {};
 beforeEach(async () => {
   savedPermissions = {};
   resetAgentPermissions();
+  resetAppUpdater();
   vi.resetAllMocks();
+  mocks.appGetVersion.mockResolvedValue("1.0.0");
+  mocks.appCheckUpdate.mockResolvedValue({
+    current_version: "1.0.0",
+    latest_version: "1.0.0",
+    has_update: false,
+    release_url: "",
+    notes: "",
+    asset_name: null,
+    download_url: null,
+    blake3: null,
+    size: null,
+    verified_manifest: false,
+    staged: false,
+  });
+  mocks.appDownloadUpdate.mockResolvedValue(true);
+  mocks.appApplyUpdateNow.mockResolvedValue(undefined);
   mocks.getAgentPermissions.mockImplementation(() => Promise.resolve({ ...savedPermissions }));
   mocks.setAgentPermission.mockImplementation(
     (
@@ -1731,6 +1757,30 @@ describe("一级目录导航", () => {
     expect(container.querySelector('button[aria-label="Folio"]')).toBeNull();
     expect(container.querySelector("#writing-assistant:not([hidden])")).toBeNull();
     expect(container.textContent).toContain("作品概况与总纲");
+  });
+
+  it("在设置通用页展示版本号、开关自动静默更新并支持手动检查与下载就绪", async () => {
+    mocks.appCheckUpdate.mockResolvedValue({
+      current_version: "1.0.0",
+      latest_version: "1.1.0",
+      has_update: true,
+      release_url: "https://github.com/FifteenYouth/Zembla/releases/tag/v1.1.0",
+      notes: "新功能",
+      asset_name: "Zembla_1.1.0_x64-setup.exe",
+      download_url: "https://objects.githubusercontent.com/setup.exe",
+      blake3: "b".repeat(64),
+      size: 2048,
+      verified_manifest: true,
+      staged: false,
+    });
+    await click("通用");
+    expect(container.textContent).toContain("当前版本 v1.0.0");
+    const autoSwitch = container.querySelector<HTMLButtonElement>('button[aria-label="自动检查并静默更新"]');
+    expect(autoSwitch?.getAttribute("aria-checked")).toBe("true");
+    await click("检查更新");
+    expect(mocks.appDownloadUpdate).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("新版本 v1.1.0 已就绪");
+    expect(container.textContent).toContain("立即静默更新并重启");
   });
 
   it("在 Arc 真正派出两个子 Agent 和一个孙任务；Preference 能看树，Papyrus 可改要求并发回同一节点", async () => {

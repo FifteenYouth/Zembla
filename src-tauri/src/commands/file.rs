@@ -517,6 +517,15 @@ pub async fn app_confirm_close(
     services: tauri::State<'_, crate::state::WorkServices>,
 ) -> Result<(), AppError> {
     services.allow_close.store(true, Ordering::SeqCst);
+    if let Some(staged) = services
+        .staged_update
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        && let Err(err) = super::system::launch_staged_update(&staged, false)
+    {
+        tracing::warn!(code = ?err.code, "退出静默更新启动失败");
+    }
     if let Some(win) = app.get_webview_window("main") {
         win.close().map_err(|e| {
             services.allow_close.store(false, Ordering::SeqCst);

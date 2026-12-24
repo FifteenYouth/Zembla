@@ -5,6 +5,7 @@ import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lu
 import { listen } from "@tauri-apps/api/event";
 import { z } from "zod";
 import { useAgentName, useAgentNames, usePreferences } from "../features/settings/store";
+import { useAppUpdater } from "../features/settings/updater";
 import { useBackupTimer, useBackup } from "../features/settings/backup";
 import { useReadingPosition, rememberPosition } from "../features/settings/position";
 import { WelcomeSettings } from "../features/settings/settings-dialog";
@@ -147,6 +148,17 @@ export function App({
       void initializeAgentPermissions();
     }
   }, []);
+  const autoUpdate = usePreferences((s) => s.prefs.auto_update);
+  useEffect(() => {
+    void useAppUpdater.getState().initVersion();
+  }, []);
+  useEffect(() => {
+    if (!autoUpdate) return;
+    const timer = window.setTimeout(() => {
+      void useAppUpdater.getState().checkAndStageUpdate(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [autoUpdate]);
   useEffect(() => {
     if (work?.id) {
       void useForgeStore.getState().loadViews(work.id);

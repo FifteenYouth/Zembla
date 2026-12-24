@@ -12,6 +12,10 @@ export const commands = {
 	 *  与 Rust 侧一致。
 	 */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
+	appGetVersion: (options?: InvokeOptions) => __TAURI_INVOKE<string>("app_get_version", undefined, options),
+	appCheckUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<AppUpdateInfo_Serialize>("app_check_update", undefined, options),
+	appDownloadUpdate: (version: string, assetName: string, downloadUrl: string, blake3: string, size: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("app_download_update", { version, assetName, downloadUrl, blake3, size }, options),
+	appApplyUpdateNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_apply_update_now", undefined, options),
 	settingsGetPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<DesktopPreferences_Serialize>("settings_get_preferences", undefined, options),
 	settingsSavePreferences: (input: DesktopPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_save_preferences", { input }, options),
 	settingsOpenAgentRequestLogs: (options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_open_agent_request_logs", undefined, options),
@@ -991,6 +995,36 @@ export type AppError_Serialize = {
 	detail: string | null,
 };
 
+export type AppUpdateInfo = AppUpdateInfo_Serialize | AppUpdateInfo_Deserialize;
+
+export type AppUpdateInfo_Deserialize = {
+	current_version: string,
+	latest_version: string,
+	has_update: boolean,
+	release_url: string,
+	notes: string,
+	asset_name?: string | null,
+	download_url?: string | null,
+	blake3?: string | null,
+	size?: number | null,
+	verified_manifest: boolean,
+	staged: boolean,
+};
+
+export type AppUpdateInfo_Serialize = {
+	current_version: string,
+	latest_version: string,
+	has_update: boolean,
+	release_url: string,
+	notes: string,
+	asset_name: string | null,
+	download_url: string | null,
+	blake3: string | null,
+	size: number | null,
+	verified_manifest: boolean,
+	staged: boolean,
+};
+
 export type BookLengthDto = "short" | "novella" | "long";
 
 export type BookMetaDto = {
@@ -1036,6 +1070,7 @@ export type DesktopPreferences_Deserialize = {
 	backup_minutes?: number,
 	shell?: boolean,
 	agent_request_logs?: boolean,
+	auto_update?: boolean,
 };
 
 export type DesktopPreferences_Serialize = {
@@ -1057,6 +1092,7 @@ export type DesktopPreferences_Serialize = {
 	backup_minutes: number,
 	shell: boolean,
 	agent_request_logs: boolean,
+	auto_update: boolean,
 };
 
 export type EffortOverride = {

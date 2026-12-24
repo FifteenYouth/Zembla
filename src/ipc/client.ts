@@ -1362,6 +1362,7 @@ const desktopSchema = z.object({
   backup_minutes: z.int().min(0).max(360),
   shell: z.boolean(),
   agent_request_logs: z.boolean().default(false),
+  auto_update: z.boolean().default(true),
 });
 export type DesktopPreferences = z.infer<typeof desktopSchema>;
 export const getDesktopPreferences = async () =>
@@ -1369,6 +1370,33 @@ export const getDesktopPreferences = async () =>
 export const openAgentRequestLogs = () => call(() => commands.settingsOpenAgentRequestLogs());
 export const saveDesktopPreferences = (value: DesktopPreferences) =>
   call(() => commands.settingsSavePreferences(desktopSchema.parse(value)));
+
+const appUpdateInfoSchema = z.object({
+  current_version: z.string(),
+  latest_version: z.string(),
+  has_update: z.boolean(),
+  release_url: z.string(),
+  notes: z.string(),
+  asset_name: z.string().nullable(),
+  download_url: z.string().nullable(),
+  blake3: z.string().nullable(),
+  size: z.number().int().nonnegative().nullable(),
+  verified_manifest: z.boolean(),
+  staged: z.boolean(),
+});
+export type AppUpdateInfo = z.infer<typeof appUpdateInfoSchema>;
+export const appGetVersion = () => call(() => commands.appGetVersion());
+export const appCheckUpdate = async () =>
+  appUpdateInfoSchema.parse(await call(() => commands.appCheckUpdate()));
+export const appDownloadUpdate = (
+  version: string,
+  assetName: string,
+  downloadUrl: string,
+  blake3: string,
+  size: number,
+) =>
+  call(() => commands.appDownloadUpdate(version, assetName, downloadUrl, blake3, size));
+export const appApplyUpdateNow = () => call(() => commands.appApplyUpdateNow());
 const positionSchema = z.object({
   file: z.string().min(1),
   outline: z.boolean(),

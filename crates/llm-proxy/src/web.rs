@@ -11,7 +11,11 @@ use std::{
 };
 
 const MAX_WEB_PAYLOAD: usize = 2 * 1024 * 1024;
-const USER_AGENT: &str = "Zembla/0.1 (+https://github.com/FifteenYouth/Zembla)";
+const USER_AGENT: &str = concat!(
+    "Zembla/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/FifteenYouth/Zembla)"
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

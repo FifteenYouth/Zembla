@@ -8,6 +8,7 @@ mod compatible;
 mod credentials;
 mod diagnostics;
 pub mod error;
+pub mod updater;
 pub mod web;
 
 pub use compatible::{
@@ -17,6 +18,12 @@ pub use compatible::{
 pub use credentials::{clear_key, clear_search_key, has_key, save_key};
 pub use diagnostics::{CompletionTrace, completion_error_kind};
 pub use error::{Error, Result};
+pub use updater::{
+    DEFAULT_RELEASE_API_URL, MANIFEST_ASSET_NAME, ReleaseManifest, StagedUpdate, UpdateCheckResult,
+    check_latest_update, check_latest_update_from, download_and_verify_update, hash_file_blake3,
+    is_newer_version, normalize_version, parse_semver, validate_github_url,
+    validate_installer_name,
+};
 pub use web::{
     WebFetchOutput, WebSearchConfig, WebSearchItem, WebSearchOutput, WebSearchProvider,
     has_provider_web_search_key, save_provider_web_search_key, validate_custom_endpoint, web_fetch,

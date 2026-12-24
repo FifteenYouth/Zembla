@@ -95,6 +95,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::Path;
 
+fn default_auto_update() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(default)]
 pub struct DesktopPreferences {
@@ -116,6 +120,8 @@ pub struct DesktopPreferences {
     pub backup_minutes: u32,
     pub shell: bool,
     pub agent_request_logs: bool,
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -139,6 +145,7 @@ impl Default for DesktopPreferences {
             backup_minutes: 0,
             shell: false,
             agent_request_logs: false,
+            auto_update: true,
         }
     }
 }
@@ -171,6 +178,188 @@ pub(super) fn agent_request_log_base(app: &AppHandle) -> Result<std::path::PathB
     app.path()
         .local_data_dir()
         .map_err(|_| AppError::new(ErrorCode::Io, "无法找到本机模型请求日志目录。"))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_get_version() -> Result<String, AppError> {
+    Ok(env!("CARGO_PKG_VERSION").to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub notes: String,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub blake3: Option<String>,
+    pub size: Option<u32>,
+    pub verified_manifest: bool,
+    pub staged: bool,
+}
+
+pub(crate) fn launch_staged_update(
+    staged: &zembla_llm_proxy::StagedUpdate,
+    restart: bool,
+) -> Result<(), AppError> {
+    let current_exe = std::env::current_exe().map_err(|err| {
+        AppError::new(ErrorCode::Io, "无法确定当前程序位置。").with_detail(err.to_string())
+    })?;
+    let exe_lower = current_exe.to_string_lossy().to_ascii_lowercase();
+    if cfg!(debug_assertions)
+        || exe_lower.contains(r"build\rust\debug")
+        || exe_lower.contains(r"target\debug")
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "开发构建不支持静默覆盖安装，请使用正式安装版。",
+        ));
+    }
+    let (actual_hash, actual_size) = zembla_llm_proxy::hash_file_blake3(&staged.installer_path)?;
+    if actual_size != staged.size || actual_hash != staged.blake3 {
+        return Err(AppError::new(
+            ErrorCode::Io,
+            "已下载的更新包校验失败，已取消安装。",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let install_dir = current_exe
+            .parent()
+            .ok_or_else(|| AppError::new(ErrorCode::Io, "无法确定当前安装目录。"))?;
+        let script = concat!(
+            "$pidToWait = [int]$env:ZEMBLA_UPDATER_PID; ",
+            "Wait-Process -Id $pidToWait -ErrorAction SilentlyContinue; ",
+            "Start-Sleep -Milliseconds 400; ",
+            "Start-Process -FilePath $env:ZEMBLA_UPDATER_EXE ",
+            "-ArgumentList @('/S', \"/D=$($env:ZEMBLA_UPDATER_DIR)\") ",
+            "-Wait -WindowStyle Hidden; ",
+            "if ($env:ZEMBLA_UPDATER_RESTART -and (Test-Path $env:ZEMBLA_UPDATER_RESTART)) { ",
+            "Start-Process -FilePath $env:ZEMBLA_UPDATER_RESTART }"
+        );
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("ZEMBLA_UPDATER_PID", std::process::id().to_string())
+            .env("ZEMBLA_UPDATER_EXE", &staged.installer_path)
+            .env("ZEMBLA_UPDATER_DIR", install_dir);
+        if restart {
+            cmd.env("ZEMBLA_UPDATER_RESTART", &current_exe);
+        }
+        cmd.spawn().map_err(|err| {
+            AppError::new(ErrorCode::Io, "无法启动静默更新安装程序。").with_detail(err.to_string())
+        })?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (staged, restart, current_exe);
+        Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "当前系统暂不支持静默覆盖安装。",
+        ))
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_check_update(
+    services: State<'_, WorkServices>,
+) -> Result<AppUpdateInfo, AppError> {
+    let checked = zembla_llm_proxy::check_latest_update(env!("CARGO_PKG_VERSION")).await?;
+    let staged = services
+        .staged_update
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|s| s.version.clone()))
+        .is_some_and(|v| v == checked.latest_version);
+    let size = checked.size.and_then(|value| u32::try_from(value).ok());
+    Ok(AppUpdateInfo {
+        current_version: checked.current_version,
+        latest_version: checked.latest_version,
+        has_update: checked.has_update,
+        release_url: checked.release_url,
+        notes: checked.notes,
+        asset_name: checked.asset_name,
+        download_url: checked.download_url,
+        blake3: checked.blake3,
+        size,
+        verified_manifest: checked.verified_manifest,
+        staged,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_download_update(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+    version: String,
+    asset_name: String,
+    download_url: String,
+    blake3: String,
+    size: u32,
+) -> Result<bool, AppError> {
+    let updates_root = app
+        .path()
+        .local_data_dir()
+        .map_err(|_| AppError::new(ErrorCode::Io, "无法定位本机更新缓存目录。"))?
+        .join("Zembla")
+        .join("updates");
+    let staged = zembla_llm_proxy::download_and_verify_update(
+        &download_url,
+        &updates_root,
+        &asset_name,
+        &version,
+        &blake3,
+        u64::from(size),
+    )
+    .await?;
+    let mut guard = services
+        .staged_update
+        .lock()
+        .map_err(|_| super::agent::busy())?;
+    *guard = Some(staged);
+    Ok(true)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_apply_update_now(
+    app: AppHandle,
+    services: State<'_, WorkServices>,
+) -> Result<(), AppError> {
+    let staged = services
+        .staged_update
+        .lock()
+        .map_err(|_| super::agent::busy())?
+        .take()
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, "当前没有已就绪的更新包。"))?;
+    if let Err(err) = launch_staged_update(&staged, true) {
+        if let Ok(mut guard) = services.staged_update.lock() {
+            *guard = Some(staged);
+        }
+        return Err(err);
+    }
+    services
+        .allow_close
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.close();
+    }
+    Ok(())
 }
 
 #[tauri::command]

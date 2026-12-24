@@ -15,7 +15,11 @@ regex.workspace = true
 thiserror.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
+blake3.workspace = true
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -205,6 +205,10 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             commands::system::ping,
+            commands::system::app_get_version,
+            commands::system::app_check_update,
+            commands::system::app_download_update,
+            commands::system::app_apply_update_now,
             commands::system::settings_get_preferences,
             commands::system::settings_save_preferences,
             commands::system::settings_open_agent_request_logs,

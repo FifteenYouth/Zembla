@@ -1,8 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState, type ReactNode } from "react";
-import { FolderOpen, RotateCcw } from "lucide-react";
+import { ExternalLink, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import { defaults, fonts, usePreferences } from "./store";
+import { useAppUpdater } from "./updater";
+import { useEditorStore } from "../editor/store";
 import { openAgentRequestLogs, type DesktopPreferences } from "../../ipc/client";
 import { openSettingsDialogEvent, actionClass } from "./settings-controls";
 import { BackupActions } from "./backup-actions";
@@ -34,7 +37,16 @@ function Toggle({
   title,
   hint,
 }: {
-  field: "reopen" | "remember" | "source" | "indent" | "focus" | "typewriter" | "shell" | "agent_request_logs";
+  field:
+    | "reopen"
+    | "remember"
+    | "source"
+    | "indent"
+    | "focus"
+    | "typewriter"
+    | "shell"
+    | "agent_request_logs"
+    | "auto_update";
   title: string;
   hint?: string;
 }) {
@@ -139,7 +151,7 @@ function Directory({ backup = false }: { backup?: boolean }) {
   );
 }
 const keys = {
-  general: ["reopen", "remember", "parent_dir"],
+  general: ["reopen", "remember", "parent_dir", "auto_update"],
   editor: [
     "font",
     "font_size",
@@ -189,12 +201,75 @@ function PreferencePage({ page, children }: { page: Page; children: ReactNode })
     </>
   );
 }
+function UpdateRow() {
+  const { currentVersion, status, latestVersion, releaseUrl, error, applying, checkAndStageUpdate, applyUpdateNow } =
+    useAppUpdater();
+  const busy = status === "checking" || status === "downloading" || applying;
+  const hint =
+    error ||
+    (status === "checking"
+      ? t.updateChecking
+      : status === "up_to_date"
+        ? t.updateUpToDate
+        : status === "downloading"
+          ? t.updateDownloading(latestVersion)
+          : status === "ready"
+            ? t.updateReady(latestVersion)
+            : status === "manual"
+              ? t.updateManual(latestVersion)
+              : currentVersion
+                ? t.appVersion(currentVersion)
+                : t.appVersionPending);
+  return (
+    <Row title={t.updateTitle} hint={hint}>
+      <div className="flex flex-wrap items-center gap-2">
+        {status === "ready" && (
+          <button
+            type="button"
+            disabled={applying}
+            className={actionClass}
+            onClick={() => {
+              void applyUpdateNow(async () => {
+                const editor = useEditorStore.getState();
+                return editor.dirty ? editor.saveCurrent("manual") : true;
+              });
+            }}
+          >
+            {applying ? t.updateApplying : t.updateApplyNow}
+          </button>
+        )}
+        {status === "manual" && releaseUrl && (
+          <button
+            type="button"
+            className={actionClass}
+            onClick={() => void openUrl(releaseUrl).catch(() => undefined)}
+          >
+            <ExternalLink size={14} />
+            {t.updateOpenRelease}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          className={actionClass}
+          onClick={() => void checkAndStageUpdate(false)}
+        >
+          <RefreshCw size={14} className={busy ? "motion-safe:animate-spin" : undefined} />
+          {t.updateCheck}
+        </button>
+      </div>
+    </Row>
+  );
+}
+
 export function GeneralPage() {
   return (
     <PreferencePage page="general">
       <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
       <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
       <Directory />
+      <Toggle field="auto_update" title={t.autoUpdate} hint={t.autoUpdateHint} />
+      <UpdateRow />
     </PreferencePage>
   );
 }

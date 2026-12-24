@@ -38,6 +38,7 @@ pub struct WorkServices {
     pub(crate) agent_commands: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     pub(crate) agent_log_slots: Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) agent_requests: Arc<Mutex<HashMap<String, zembla_llm_proxy::CancelToken>>>,
+    pub(crate) staged_update: Mutex<Option<zembla_llm_proxy::StagedUpdate>>,
     pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
     pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,
