@@ -65,6 +65,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: check
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -86,7 +88,31 @@ jobs:
       - name: 打包安装程序
         run: pnpm build
 
+      - name: 生成静默更新清单 latest.json
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "Build/rust/release/bundle/nsis/Zembla_*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "未找到 NSIS 安装包" }
+          cargo run -p zembla --bin release-manifest -- $installer.FullName "Build/rust/release/bundle/nsis/latest.json"
+
       - uses: actions/upload-artifact@v4
         with:
           name: zembla-installer
-          path: Build/rust/release/bundle/nsis/*.exe
+          path: |
+            Build/rust/release/bundle/nsis/*.exe
+            Build/rust/release/bundle/nsis/latest.json
+
+      - name: 发布 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $installer = Get-ChildItem "Build/rust/release/bundle/nsis/Zembla_*.exe" | Select-Object -First 1
+          $manifest = "Build/rust/release/bundle/nsis/latest.json"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $installer.FullName $manifest --clobber
+          } else {
+            gh release create $tag $installer.FullName $manifest --title "Zembla $tag" --generate-notes
+          }

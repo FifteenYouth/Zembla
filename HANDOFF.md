@@ -7,6 +7,8 @@
 
 ## 本轮交接要点
 
+- **版本检查与后台静默更新（1.0.0）**。新增 [updater.rs](crates/llm-proxy/src/updater.rs) 独占 GitHub Releases 检查、`latest.json` 清单校验与 BLAKE3 流式下载（严格限制 HTTPS + 官方域名 + 稳定三段版本号）。前端 [updater.ts](src/features/settings/updater.ts) 在启动 5 秒后按 `DesktopPreferences.auto_update`（默认开）静默检查并暂存到 `%LOCALAPPDATA%\Zembla\updates\<version>\`；退出应用或点击「设置 → 通用 → 立即静默更新并重启」时复验 BLAKE3 后以 `/S /D=<安装目录>` 静默覆盖安装，全程保留 `%APPDATA%\Zembla\settings.json` 与作品 `.zembla/project.db`。CI 在 `v*` 标签下自动通过 [release-manifest.rs](src-tauri/src/bin/release-manifest.rs) 生成 `latest.json` 并发布 GitHub Release（当前 **126 个 IPC 命令**）。
+
 - **会话用量台账、流式累计测速与队列交互（PR #7）**。SQLite 升级至 **schema v8**（新增 [0008_conversation_usage.sql](crates/storage/migrations/0008_conversation_usage.sql) 共 14 张表），按 `(conversation_id, request_id)` 持久化纯数字用量与缓存命中账本；`begin_usage` 初始化异常时降级跳过并记录告警，绝不阻断正常对话。`llm-proxy` 统一请求 `stream_options.include_usage` 并支持 400/422 精确回退与多厂商缓存/推理 token 兼容；实时速率改为累计输出 / 活跃生成用时，会话汇总收敛展示在 [ContextWindowPopover](src/features/agent/context-window-popover.tsx)（取消输入框上方重复的常驻用量条），单轮消息保留「本轮用量」。生成中默认改为「加入队列」，支持逐条升格为「立即追加」。权限模式经 Rust `settings.json`（`settings_get_agent_permissions` / `settings_set_agent_permission`）按本机隔离持久化，不使用 `localStorage`。
 - **Papyrus 多层委派与关系图（PR #8）**。工具体系扩展至 **41 项**（Folio 开放 18 项，IPC 命令共 **122 个**）：`delegate_agents` 支持 1–4 并行子任务、最多 3 层嵌套、每轮 12 项与每作品 3 路模型并发池（`ModelPool`）。Preference 新增 `AgentMap` 关系图，侧栏新增 `PapyrusPanel` 支持查看、停止分支、编辑补充要求/步数/继续委派开关及复用空闲节点重派任务。全部文案收口至 [zh-CN.ts](src/i18n/zh-CN.ts)，IPC 统一走 [client.ts](src/ipc/client.ts)，定向任务通过结构化 `directedTask` 传递（不往聊天历史塞 `/papyrus <uuid>`），严格审批展示可读目标路径而非裸 JSON，存储更新使用 `json_patch(COALESCE(harness_settings, '{}'), ?2)` 并限制 512 KiB。
 - **上下文窗口统计与本机请求日志**。实时速度来自一秒内实际收到的正文/可见思考文本，500ms 采样并统一展示在底部「上下文窗口」按钮与详情弹窗中（无计划时不渲染空的规划卡片）；流结束优先使用 `completion_tokens` 和首末有效输出间隔，无可靠间隔则用总用时。缓存兼容 `prompt_tokens_details.cached_tokens` 与 DeepSeek 命中/未命中字段，按输入 token 加权累计，缺失值不补 0%。生成中与缺失 `prompt_tokens` 时保留上一轮校准值避免环形图跳变，`delegate_research` / `delegate_guide` 子代理指标不混入主会话统计。设置「隐私与权限」中的「保存模型请求日志」默认关闭，开启后将凭据脱敏 JSON 写入本机 `%LOCALAPPDATA%\Zembla\agent-request-logs`。
@@ -132,7 +134,7 @@ Cargo 使用项目内 `Build/rust/`。请勿再将 `CARGO_TARGET_DIR` 指向 `ta
 
 1. **数据库与事件预留**：`0001_init.sql` 中的 `proposals` 表（`work_snapshots` 与 `annotations` 已在 P2 接入）及 `events.rs` 中的 `work:validated`、`index:progress` 尚未接入界面流程；主界面暂无独立全库历史快照时间线页面。
 2. **兼容旧模块**：`src/features/tree/`（除复用的 `ActivityRailView`）、`src/features/preference/PreferencePanel.tsx` 与 `tree_*`/`hierarchy_*` 13 个命令保留以维持旧层级测试与兼容，当前主应用 `Preference` 已采用 [WorkPreferenceView.tsx](src/features/preference/WorkPreferenceView.tsx)。
-3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10）、会话用量台账与本机权限持久化、Papyrus 多层委派（共 **41 项工具**、**122 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
+3. **后续演进（宏观调度与生态扩展）**：Harness P0–P3、多轮长对话全阶段加固（Q1–Q10）、会话用量台账与本机权限持久化、Papyrus 多层委派、版本检查与静默更新（`1.0.0`，共 **41 项工具**、**126 个 IPC 命令**）、输入框附件与多模态资料链路、全书指南/助手个性化双体系以及 Forge 可扩展工作台核心链路已全部落地。下一步将继续推进 `Folio` 跨区宏观调度能力与第三方渲染插件生态。真实大模型服务商与 Windows 桌面端完整流程仍在持续联调中。
 
 ---
 

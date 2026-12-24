@@ -6327,7 +6327,7 @@ dependencies = [
 
 [[package]]
 name = "zembla"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "zembla-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "caseless",
  "serde",
@@ -6367,13 +6367,15 @@ dependencies = [
 
 [[package]]
 name = "zembla-llm-proxy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
+ "blake3",
  "keyring",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
@@ -6381,7 +6383,7 @@ dependencies = [
 
 [[package]]
 name = "zembla-snapshot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "serde",
@@ -6398,7 +6400,7 @@ dependencies = [
 
 [[package]]
 name = "zembla-storage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",

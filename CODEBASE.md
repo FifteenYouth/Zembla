@@ -28,7 +28,7 @@ d:\Codes\Zembla\
 │   ├── ipc/                     # tauri-specta 生成绑定 bindings.ts（禁手改）与 client.ts
 │   ├── ui/theme.css             # 六套浅/深全局配色令牌与编辑器 CSS
 │   └── i18n/zh-CN.ts            # 统一简体中文文案词典
-├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 122 命令注册、WorkServices、CSP/Capabilities）
+├── src-tauri/                   # Tauri 2 桌面宿主（main.rs、lib.rs 126 命令注册、WorkServices、CSP/Capabilities）
 ├── crates/
 │   ├── core/                    # 纯领域规则（WorkPath、命名、清单、Forge 视图规范、Skill 元数据/解析、Agent 个性档案、frontmatter、大纲、双链、字数，无 I/O）
 │   ├── storage/                 # 唯一允许读写作品磁盘与 SQLite 的 crate（atomic_write / WorkRoot / watcher / forge / attachment / skills & materials 后端）
@@ -43,12 +43,12 @@ d:\Codes\Zembla\
 
 ---
 
-## 2. 分层架构、入口与 122 个 IPC 命令
+## 2. 分层架构、入口与 126 个 IPC 命令
 
 ```text
 React / Zustand ──► src/ipc/client.ts (Zod) ──► src/ipc/bindings.ts
                                                       │
-src-tauri/src/lib.rs (build_bindings: 122 命令) ◄─────┘
+src-tauri/src/lib.rs (build_bindings: 126 命令) ◄─────┘
         ├──► crates/llm-proxy          (无内部存储依赖)
         ├──► crates/snapshot ──┐
         └──► crates/storage ◄──┘──► crates/core (纯逻辑，零 I/O)
@@ -56,7 +56,7 @@ src-tauri/src/lib.rs (build_bindings: 122 命令) ◄─────┘
 
 - **双进程启动与关窗拦截**：[main.rs](src-tauri/src/main.rs) → [lib.rs](src-tauri/src/lib.rs) 设置 Windows `AppUserModelID` 与任务栏大小图标、注入 `WorkServices`（[state.rs](src-tauri/src/state.rs) 持有 `manager`、`settings`、`watcher`、`agent_changes`、`agent_commands`、`allow_close`），Debug 启动自动导出 [bindings.ts](src/ipc/bindings.ts)。关闭主窗口时若 `allow_close == false`，先拦截并发出 `app:close-requested`（[events.rs](src-tauri/src/events.rs)），等待前端保存未落盘正文（最多 5 秒）后再调 `app_confirm_close` 退出。
 - **权限隔离**：[main.json](src-tauri/capabilities/main.json) 不赋予前端 `tauri-plugin-fs` 权限；[tauri.conf.json](src-tauri/tauri.conf.json) 的 CSP 禁用前端直连外网（仅放行 `frame-src 'self' blob:;` 用于严格沙箱化 `<iframe sandbox="allow-scripts">` 渲染工作台自定义 HTML 视图）。
-- **122 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L331)，分属 `system.rs`（20，含 `settings_open_agent_request_logs`、本机权限持久化 `settings_get_agent_permissions` / `settings_set_agent_permission`、全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（55，含 `agent_search_work_decisions`、`agent_project_memory`、`agent_project_memory_notes`、`agent_papyrus`、`agent_save_effort_override`、`agent_organize_inventory`、`agent_organize_read`、`agent_organize_apply`、`agent_cancel_complete`、`agent_load_session_messages` 与 `agent_manage_session`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
+- **126 个注册命令**：集中注册在 [lib.rs](src-tauri/src/lib.rs#L204-L335)，分属 `system.rs`（24，含版本与静默更新 `app_get_version` / `app_check_update` / `app_download_update` / `app_apply_update_now`、`settings_open_agent_request_logs`、本机权限持久化 `settings_get_agent_permissions` / `settings_set_agent_permission`、全局/单作品助手改名 4 个与个性化/动态记忆档案 4 个）、`agent.rs`（55，含 `agent_search_work_decisions`、`agent_project_memory`、`agent_project_memory_notes`、`agent_papyrus`、`agent_save_effort_override`、`agent_organize_inventory`、`agent_organize_read`、`agent_organize_apply`、`agent_cancel_complete`、`agent_load_session_messages` 与 `agent_manage_session`）、`attachment.rs`（3 个，含 `attachment_import` / `attachment_paste` / `attachment_image_data`）、`skills.rs`（6）、`forge.rs`（6）、`work.rs`（6）、`tree.rs`（13，旧树兼容）、`file.rs`（13，含 `app_confirm_close`）。签名变更时必须运行 `pnpm bindings` 同步并通过 [client.ts](src/ipc/client.ts) 做 Zod 校验和 `AppErrorException` 转换；后端错误映射在 [error.rs](src-tauri/src/error.rs)。
 - **原生事件**（[events.rs](src-tauri/src/events.rs)）：活跃发出 `fs:changed`、`fs:renamed`、`app:close-requested`；`work:validated` 与 `index:progress` 为预留常量。
 
 ---
@@ -81,6 +81,7 @@ src-tauri/src/lib.rs (build_bindings: 122 命令) ◄─────┘
   - [live-inference.ts](src/features/agent/live-inference.ts) 在实际模型调用边界按会话采样并收敛到 [ContextWindowPopover](src/features/agent/context-window-popover.tsx)（不渲染常驻空规划卡，不混入子代理指标，生成中保留 `lastPromptTokens` 校准）；最终统计与缓存规范化来自 [compatible.rs](crates/llm-proxy/src/compatible.rs)。请求日志由 [diagnostics.rs](crates/llm-proxy/src/diagnostics.rs) 只投影已过滤的数据，宿主把 JSON 交给 [request_log.rs](crates/storage/src/request_log.rs) 写入应用配置目录；代理不依赖存储层。
   - **Papyrus 多层委派**：[papyrus.ts](src/features/agent/papyrus.ts)、[delegation.ts](src/features/agent/delegation.ts)、[PapyrusPanel.tsx](src/features/agent/PapyrusPanel.tsx) 与 [AgentMap.tsx](src/features/preference/AgentMap.tsx) 让每个内置与运行时 Agent 在现有角色边界内拆分最多 3 层 / 4 并发同级子任务（经 `agent_papyrus` 持久化在所属会话元数据，`json_patch(COALESCE(...))` 兼容旧行且限制 512 KiB）；统一通过 [client.ts](src/ipc/client.ts) 调用，定向重派走结构化 `directedTask` 参数，不污染对话历史，子代理只读审批展示可读目标。
   - **本机权限与用量账本**：[permissions.ts](src/features/agent/permissions.ts) 经 `settings_get_agent_permissions` / `settings_set_agent_permission` 将权限模式持久化在应用本机 `settings.json`（不进作品目录、不用 `localStorage`）；[usage.rs](crates/storage/src/agent/conversations/usage.rs) 记录纯数字请求/缓存/耗时账本并收敛展示于 [ContextWindowPopover](src/features/agent/context-window-popover.tsx) 与单轮消息脚注，`begin_usage` 异常时降级跳过不阻断对话。
+  - **版本检查与静默更新（1.0.0）**：[updater.rs](crates/llm-proxy/src/updater.rs) 独占 GitHub Releases HTTPS 检查与 `latest.json` + BLAKE3 流式校验下载（拒绝预发布版与非官方域名）；[updater.ts](src/features/settings/updater.ts) 与 `设置 → 通用` 支持后台静默下载、退出时静默 NSIS 覆盖安装或一键重启更新（保留 `%APPDATA%\Zembla` 与全部作品数据库），[release-manifest.rs](src-tauri/src/bin/release-manifest.rs) 在发版时生成清单。
   - [harness.ts](src/features/agent/harness.ts) 驱动最多 20 步 ReAct 循环（单步最多接收 32 个工具调用，按顺序逐项执行、`AbortSignal` 联动 `agent_cancel_complete` 真取消），无固定 24 条截断、按原子消息组安全压缩并支持 400 超长自动降级与 `length` 保留续写，支持多文件 ChangeSet、追问卡 `ask_user`、持久化 `update_plan`、跨区定位 `navigate_to`、只读调研与共享指南子任务 [subagent.ts](src/features/agent/subagent.ts)（`delegate_research` / `runGuideSubagent()`，其中 `delegate_guide` 复用父区三档权限与写前快照，应用后同步广播刷新指南树与 `/` 菜单）、运行时上下文统计 [context.ts](src/features/agent/context.ts) 与状态机压缩 [compaction.ts](src/features/agent/compaction.ts)；[review.ts](src/features/agent/review.ts) 在自动模式下发起无历史/无工具独立审批请求。
   - [agent/store.ts](src/features/agent/store.ts) 通过 `createAgentWorkspace` 按作品、区域和会话管理并发任务，按 48 条自动分批落盘。各会话独立保留流式正文和思考、`plan`、`telemetry`、草稿、审批和停止信号；[agent-sidebar.tsx](src/features/agent/agent-sidebar.tsx) 配合 [tool-process.tsx](src/features/agent/tool-process.tsx) 渲染 `ThinkingBlock`、`StepNote`、`ToolActivity`（去框动态聚合 + 小图标 + 可点路径）、可折叠复制的 `ShellCommandCard`（保留 `bash/pwsh/powershell` 标注）、[ContextWindowPopover](src/features/agent/context-window-popover.tsx)、`CompactionDivider`、`PlanCard`、`ChangeSetPanel`、`TrashConfirmDialog` 与 `UserQuestionCard`。
 - **后端支撑**：[agent.rs](crates/storage/src/agent.rs)、[writing.rs](crates/storage/src/agent/writing.rs)、[materials.rs](crates/storage/src/agent/materials.rs)（PDF/EPUB/DOCX/TXT/HTML/RTF 等文本与图片列举/提取）、[attachment.rs](crates/storage/src/attachment.rs) 与 [commands/attachment.rs](src-tauri/src/commands/attachment.rs)（私有附件导入、旧版上传识别、图片校验/缩放/重编码 data URL）、[annotations.rs](crates/storage/src/annotations.rs)、[search.rs](crates/storage/src/agent/search.rs)、[shell.rs](crates/storage/src/agent/shell.rs)、[conversations.rs](crates/storage/src/agent/conversations.rs)（含 `reasoning`、`tool_event`、`compaction.kept_recent_count`、`plan` 与 `attachments` 持久化）以及 [crates/llm-proxy](crates/llm-proxy/src/lib.rs)（`StreamDelta` 文本与思考流式代理/遥测、`CancelToken` 真取消、瞬时重试/空闲超时/`length` 保留、OpenAI 兼容 `image_url` 多模态内容段校验与透传、[web.rs](crates/llm-proxy/src/web.rs) 安全外网搜索与网页正文抓取、Windows 凭据管理）；前端 [attachments.ts](src/features/agent/attachments.ts) 负责摘录装配、近 2 轮 / 8 MiB 预算内图片解析与多模态消息构造。
