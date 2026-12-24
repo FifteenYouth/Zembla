@@ -7,6 +7,8 @@
 
 ## 本轮交接要点
 
+- **分区文件删除、独立会话统计底栏与轮末用量回执（PR #9）**。新增统一 `delete_file` 工具，覆盖正文、大纲、设定、资料、指南与工作台等可写分区（含领域子 Agent 与指南委派，只读研究子任务与 Preference 不开放），旧 `propose_trash_file` 仅保留正文历史会话兼容；后端经 Windows `FILE_STANDARD_INFO` 单硬链接检查、精确大小写与基线哈希校验后先存原字节快照再移入系统回收站（拒绝目录、固定指南、跨区与硬/软链接）。会话输入框下方新增独立三列统计底栏 [session-usage-bar.tsx](src/features/agent/session-usage-bar.tsx)（生成速度、缓存命中、总 token（M））。逐轮用量回执 [usage-display.ts](src/features/agent/usage-display.ts) 移至助手回复结束与下一条普通用户消息之间（含末轮），`continue_turn` 由后端 `Update::ContinueTurn` 严格派生落盘并在跨分页加载时归属原轮次。
+
 - **版本检查与后台静默更新（1.0.0）**。新增 [updater.rs](crates/llm-proxy/src/updater.rs) 独占 GitHub Releases 检查、`latest.json` 清单校验与 BLAKE3 流式下载（严格限制 HTTPS + 官方域名 + 稳定三段版本号）。前端 [updater.ts](src/features/settings/updater.ts) 在启动 5 秒后按 `DesktopPreferences.auto_update`（默认开）静默检查并暂存到 `%LOCALAPPDATA%\Zembla\updates\<version>\`；退出应用或点击「设置 → 通用 → 立即静默更新并重启」时复验 BLAKE3 后以 `/S /D=<安装目录>` 静默覆盖安装，全程保留 `%APPDATA%\Zembla\settings.json` 与作品 `.zembla/project.db`。CI 在 `v*` 标签下自动通过 [release-manifest.rs](src-tauri/src/bin/release-manifest.rs) 生成 `latest.json` 并发布 GitHub Release（当前 **126 个 IPC 命令**）。
 
 - **会话用量台账、流式累计测速与队列交互（PR #7）**。SQLite 升级至 **schema v8**（新增 [0008_conversation_usage.sql](crates/storage/migrations/0008_conversation_usage.sql) 共 14 张表），按 `(conversation_id, request_id)` 持久化纯数字用量与缓存命中账本；`begin_usage` 初始化异常时降级跳过并记录告警，绝不阻断正常对话。`llm-proxy` 统一请求 `stream_options.include_usage` 并支持 400/422 精确回退与多厂商缓存/推理 token 兼容；实时速率改为累计输出 / 活跃生成用时，会话汇总收敛展示在 [ContextWindowPopover](src/features/agent/context-window-popover.tsx)（取消输入框上方重复的常驻用量条），单轮消息保留「本轮用量」。生成中默认改为「加入队列」，支持逐条升格为「立即追加」。权限模式经 Rust `settings.json`（`settings_get_agent_permissions` / `settings_set_agent_permission`）按本机隔离持久化，不使用 `localStorage`。
