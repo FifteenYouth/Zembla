@@ -29,6 +29,7 @@ import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import type { InferenceEvent } from "./live-inference";
 import { compactConversation } from "./compaction";
 import { suggestOrganization, type Organization } from "./organize";
+import { closePapyrus, removePapyrusSession } from "./papyrus";
 import { parseSlashCommand } from "./skills-context";
 import {
   buildCompactedHistoryPayload,
@@ -76,6 +77,12 @@ export interface PendingUserQuestion {
   respond: (answer: UserQuestionAnswer) => void;
 }
 
+export interface DirectedPapyrusTask {
+  id: string;
+  name: string;
+  text: string;
+}
+
 interface FollowUp {
   id: string;
   text: string;
@@ -87,6 +94,7 @@ interface FollowUp {
   onNavigate: ((path: string, line?: number) => Promise<NavigateResult>) | undefined;
   attachments: MessageAttachment[];
   mode: "steer" | "queue";
+  directedTask?: DirectedPapyrusTask | undefined;
 }
 
 interface AgentState {
@@ -156,6 +164,7 @@ interface AgentState {
     attachments?: MessageAttachment[],
     mode?: FollowUp["mode"] | "resume",
     queued?: FollowUp,
+    directedTask?: DirectedPapyrusTask,
   ) => Promise<boolean>;
   decide: (changeId?: string, apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
   decideAll: (apply?: (proposal: AgentChange) => Promise<void>) => Promise<void>;
@@ -697,12 +706,14 @@ function createAgentSessionStore(
         requestedAttachments = [],
         mode,
         queued,
+        directedTask,
       ) => {
         if (mode && mode !== "resume" && get().running && !get().compacting && text.trim()) {
           const submitMode = mode === "steer" && !get().steerable ? "queue" : mode;
           const item: FollowUp = {
             id: crypto.randomUUID(), mode: submitMode, text, activePath, preferences, permission, apply, onNavigate,
             context: getEditorContextSnapshot(), attachments: requestedAttachments,
+            ...(directedTask ? { directedTask } : {}),
           };
           set({ queue: [...get().queue, item], draft: "",
             attachments: get().attachments.filter((attachment) => !requestedAttachments.includes(attachment)) });
@@ -863,7 +874,12 @@ function createAgentSessionStore(
             let finalReasoning: string | undefined;
             let skipPlanNotice = false;
             const completedAutoChanges = new Set<string>();
+            const activeDirected = directedTask ?? queued?.directedTask;
             const reply = await runHarness({
+              directedTask: activeDirected
+                ? { id: activeDirected.id, text: activeDirected.text }
+                : undefined,
+              sessionId: saved.summary.id,
               workId,
               area,
               permission,
@@ -912,7 +928,7 @@ function createAgentSessionStore(
               autoCompactThreshold: activeAdvanced?.auto_compact_threshold ?? null,
               isCurrent,
               signal: controller.signal,
-              onApply: (proposal, approval) => apply(proposal, approval, controller.signal),
+              onApply: (proposal, approval, childSignal) => apply(proposal, approval, childSignal ?? controller.signal),
               onPlan: async (plan) => {
                 const previousPlan = get().plan;
                 const target = plan.title ?? t.planTitle;
@@ -953,13 +969,16 @@ function createAgentSessionStore(
               onStepLimitReached: () => {
                 if (isCurrent()) set({ canContinue: true });
               },
-              onApproval: (tool, target, fallback) =>
+              onApproval: (tool, target, fallback, operationSignal) =>
                 new Promise<boolean>((resolve) => {
                   if (!isCurrent() || controller.signal.aborted || interrupt.signal.aborted) {
                     resolve(false);
                     return;
                   }
+                  if (operationSignal?.aborted) { resolve(false); return; }
+                  const abort = () => decide(false);
                   const decide = (allow: boolean) => {
+                    operationSignal?.removeEventListener("abort", abort);
                     if (get().approvalRequest?.decide !== decide) return;
                     set({ approvalRequest: null });
                     resolve(allow);
@@ -969,6 +988,7 @@ function createAgentSessionStore(
                     streaming: "",
                     streamingReasoning: "",
                   });
+                  operationSignal?.addEventListener("abort", abort, { once: true });
                 }),
               onAskUser: (request) =>
                 new Promise<UserQuestionAnswer>((resolve) => {
@@ -1347,6 +1367,7 @@ function createAgentAreaStore(workId: string, area: WorkspaceArea) {
               active: active === conversation ? createConversation() : active,
               history: history.filter((item) => item !== conversation),
             }));
+            if (summary) removePapyrusSession(workId, summary.id);
             conversation.store.getState().reset();
           }
           if (refreshAgain) void get().refresh();
@@ -1386,6 +1407,7 @@ export function createAgentWorkspace(workId: string) {
     },
     reset() {
       for (const store of areas.values()) store.getState().reset();
+      closePapyrus(workId);
     },
   };
 }

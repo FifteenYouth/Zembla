@@ -1,3 +1,6 @@
+import { AgentMap } from "./AgentMap";
+import type { Child } from "../agent/papyrus";
+import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { BookMarked, Check, Lock, Sparkles } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { zhCN } from "../../i18n/zh-CN";
@@ -297,11 +300,13 @@ function WorkPreferenceForm({
 
 export function WorkPreferenceView({
   workId,
+  onOpenAgent,
   readOnly,
   onTitleUpdated,
   onOpenTutorial,
 }: {
   workId: string;
+  onOpenAgent: (area: WorkspaceArea, node?: Child)=>void;
   readOnly: boolean;
   onTitleUpdated: (title: string) => void;
   onOpenTutorial: (skillId?: string) => void;
@@ -315,7 +320,8 @@ export function WorkPreferenceView({
 
   if ((loading && !tree) || !tree) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center px-8 py-12">
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-8">
+        <AgentMap workId={workId} open={onOpenAgent}/>
         <p className="text-[13px] text-ink-soft">{error || ts.loading}</p>
       </div>
     );
@@ -328,6 +334,7 @@ export function WorkPreferenceView({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8 md:px-10">
+      <AgentMap workId={workId} open={onOpenAgent}/>
       <WorkPreferenceForm
         key={formKey}
         workId={workId}

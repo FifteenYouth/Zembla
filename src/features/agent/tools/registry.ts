@@ -267,6 +267,14 @@ export const toolArgs = {
       end_line: z.number().int().min(1).optional(),
     })
     .strict(),
+  delegate_agents: z.object({
+    tasks: z.array(z.object({
+      name: z.string().trim().min(1).max(60),
+      task: z.string().trim().min(2).max(1200),
+      max_steps: z.number().int().min(1).max(10).optional(),
+      agent_id: z.string().uuid().optional(),
+    }).strict()).min(1).max(4),
+  }).strict(),
   delegate_research: z
     .object({
       goal: z.string().trim().min(2).max(500),
@@ -557,12 +565,16 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     description:
       "Extract paginated plain text from a reference file in the materials folder (.pdf, .epub, .docx, .txt, .md, .csv, .tsv, .log, .json, .html, .htm, .xml, .rtf).",
   },
+  delegate_agents: {
+    name: "delegate_agents", risk: "workspace_write", areas: "all",
+    description: "Split 1–4 named independent subtasks in parallel within the current role boundary (children may delegate again and return stable agent_id). Prefer delegate_research for a single read-only lookup and delegate_guide for 指南/ Skills. Pass agent_id only to reuse your own idle child.",
+  },
   delegate_research: {
     name: "delegate_research",
     risk: "read_only",
     areas: "all",
     description:
-      "Delegate a multi-file read-only cross-checking or continuity research task to a bounded subagent with its own context window, returning concise cited findings.",
+      "Delegate a single multi-file read-only cross-checking or continuity research task to a bounded subagent with its own context window, returning concise cited findings (for parallel independent tasks use delegate_agents).",
   },
   delegate_guide: {
     name: "delegate_guide",

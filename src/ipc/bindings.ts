@@ -65,6 +65,7 @@ export const commands = {
 	agentSearchWorkDecisions: (workId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_search_work_decisions", { workId, query }, options),
 	agentProjectMemory: (workId: string, passage: string | null, maxChars: number, includeDecisions: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_project_memory", { workId, passage, maxChars, includeDecisions }, options),
 	agentProjectMemoryNotes: (workId: string, remove: ProjectMemoryNote | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectMemoryNote[]>("agent_project_memory_notes", { workId, remove }, options),
+	agentPapyrus: (workId: string, input: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_papyrus", { workId, input }, options),
 	agentGetWorkOverview: (workId: string, area: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentWorkOverview_Serialize>("agent_get_work_overview", { workId, area }, options),
 	agentSearchEntries: (workId: string, area: string, query: string | null, category: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentEntrySearchResult_Serialize>("agent_search_entries", { workId, area, query, category, limit }, options),
 	agentFindBacklinks: (workId: string, area: string, target: string, maxResults: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentBacklinkResult_Serialize>("agent_find_backlinks", { workId, area, target, maxResults }, options),

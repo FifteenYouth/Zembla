@@ -1561,3 +1561,22 @@ export const forgeSaveSource = async (
 export const forgeTrashView = async (workId: string, viewId: string) => {
   await call(() => commands.forgeTrashView(workId, viewId));
 };
+
+const papyrusRecordsSchema = z.array(
+  z.object({
+    area: z.enum(["manuscript", "outline", "entry", "material", "board", "guide", "preference"]),
+    session: z.string(),
+    nodes: z.array(z.unknown()),
+  }),
+);
+export const agentLoadPapyrus = async (workId: string) =>
+  papyrusRecordsSchema.parse(JSON.parse(await call(() => commands.agentPapyrus(workId, null))));
+export const agentSavePapyrus = (
+  workId: string,
+  area: string,
+  session: string,
+  nodes: unknown[],
+) =>
+  call(() => commands.agentPapyrus(workId, JSON.stringify({ area, session, nodes }))).then(
+    () => undefined,
+  );

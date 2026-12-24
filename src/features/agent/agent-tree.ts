@@ -5,6 +5,7 @@ import {
   normalizeAgentId,
   type AgentId,
 } from "../settings/store";
+import { zhCN } from "../../i18n/zh-CN";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 
 export type AgentRoleTier = "coordinator" | "domain" | "meta";
@@ -118,5 +119,6 @@ export function formatAgentTreeSummary(names: Record<AgentId, string> = getEffec
   lines.push(
     `- ${names.guide} (guide)：挂载为所有助手的共享子 Agent——${AGENT_TREE.guide.summary}`,
   );
+  lines.push(zhCN.agent.papyrus.treeSummaryNote);
   return lines.join("\n");
 }

@@ -1,3 +1,4 @@
+import { handoffPapyrus, type Child } from "../features/agent/papyrus";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { initializeAgentPermissions, useAgentPermissions } from "../features/agent/permissions";
 import { FolderClosed, IndentIncrease, MessageCircle, PanelLeft, Save } from "lucide-react";
@@ -494,12 +495,15 @@ export function App({
     selectSkillNode(skillId ?? GUIDE_COLLECTION_VIEW_ID);
   }
 
-  async function openAgentFromPreference(area: WorkspaceArea) {
+  async function openAgentFromPreference(area: WorkspaceArea, node?: Child) {
     if (area === "preference") {
-      await onSelectFolder("home");
-    } else if (await onSelectFolder(area)) {
+      if (!await onSelectFolder("home")) return;
+      if (node) setHomePanel("chat");
+    } else {
+      if (!await onSelectFolder(area)) return;
       setAgentView({ area, panel: "chat" });
     }
+    if (work && node) handoffPapyrus(work.id, node);
   }
 
   async function jumpToPreference() {
@@ -706,7 +710,7 @@ export function App({
             workId={work.id}
             selected={selectedFolder}
             onSelect={onSelectFolder}
-            onOpenAgent={(area) => void openAgentFromPreference(area)}
+            onOpenAgent={(area,node) => void openAgentFromPreference(area,node)}
             onJumpToPreference={() => void jumpToPreference()}
             activePath={selectedPath}
             visible={sidebarVisible}
@@ -926,6 +930,7 @@ export function App({
                 />
               ) : selectedFolder === "preference" ? (
                 <WorkPreferenceView
+                  onOpenAgent={(area,node)=>void openAgentFromPreference(area,node)}
                   workId={work.id}
                   readOnly={work.read_only || closing}
                   onTitleUpdated={(nextTitle) => {
@@ -968,6 +973,7 @@ export function App({
                 area={agentArea}
                 folders={folderState.folders}
                 onOpenReference={onOpenFile}
+                onOpenChild={(node) => void openAgentFromPreference(node.area,node)}
                 onNavigate={navigateToTarget}
                 panel={agentPanel}
                 expanded={agentExpanded}

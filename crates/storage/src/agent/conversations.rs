@@ -967,7 +967,7 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                 preferences.effort = effort;
                 preferences.native_effort = true;
                 tx.execute(
-                    "UPDATE conversations SET harness_settings = ?2 WHERE id = ?1",
+                    "UPDATE conversations SET harness_settings = json_patch(COALESCE(harness_settings, '{}'), ?2) WHERE id = ?1",
                     params![id, serde_json::to_string(&preferences)?],
                 )?;
             }

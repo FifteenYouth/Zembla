@@ -1,3 +1,6 @@
+import { useState, useEffect } from "react";
+import { busyChild, openPapyrus, usePapyrus, type Child } from "../agent/papyrus";
+import { ChildBranches } from "../agent/PapyrusPanel";
 import { Bot, Boxes, ChevronRight, Feather, GitBranch, Library, ListTree } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import { useEffectiveAgentNames } from "../settings/store";
@@ -13,13 +16,26 @@ const team = [
   ["guide", Boxes],
 ] as const;
 
-export function PreferenceSidebar({ onOpenAgent }: { onOpenAgent: (area: WorkspaceArea) => void }) {
+export function PreferenceSidebar({ workId, readOnly, onOpenAgent }: { workId:string; readOnly:boolean; onOpenAgent: (area: WorkspaceArea, node?:Child) => void }) {
+  const {nodes, error, ready} = usePapyrus(workId);
+  const [selected,setSelected] = useState<string|null>(null);
+  useEffect(() => { void openPapyrus(workId); },[workId]);
+  const branch = (area: WorkspaceArea) => <ChildBranches work={workId}
+    nodes={nodes.filter((n)=>n.area===area || (area==="entry" && n.area==="material"))}
+    access={{readOnly,openOwner:(node)=>onOpenAgent(node.area,node)}} openId={selected} select={setSelected}/>;
+
   const names = useEffectiveAgentNames();
   return (
     <nav aria-label={t.agentTree}>
       <h2 className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-ink-faint">
         {t.agentTree}
       </h2>
+      <p className="mb-2 px-2 text-[12px] text-ink-soft" aria-label={t.agentCountLabel}>
+        {ready
+          ? t.agentCountSummary(nodes.length, nodes.filter(busyChild).length)
+          : t.agentCountPending}
+      </p>
+      {error && <p role="alert" className="px-2 text-[12px] text-danger">{error}</p>}
       <button
         type="button"
         onClick={() => onOpenAgent("preference")}
@@ -31,6 +47,7 @@ export function PreferenceSidebar({ onOpenAgent }: { onOpenAgent: (area: Workspa
         </span>
         <span className="mt-1 block text-[12px] leading-5 text-ink-soft">{t.agentDuties.preference}</span>
       </button>
+      {branch("preference")}
       <ul className="ml-4 border-l border-line pt-1">
         {team.map(([area, Icon]) => (
           <li key={area} className="relative pl-3 before:absolute before:top-5 before:left-0 before:w-3 before:border-t before:border-line">
@@ -49,6 +66,7 @@ export function PreferenceSidebar({ onOpenAgent }: { onOpenAgent: (area: Workspa
                 {t.agentDuties[area]}
               </span>
             </button>
+            {branch(area)}
           </li>
         ))}
       </ul>
