@@ -139,10 +139,33 @@ it.each(["delegate_research", "delegate_guide"] as const)(
     expect(names).toContain("delegate_agents");
     expect(names).not.toContain("run_command");
     expect(names.includes("propose_patch")).toBe(!research);
+    expect(names.includes("delete_file")).toBe(!research);
     expect(String(ipc.agentComplete.mock.calls[3]?.[0])).toContain("cannot call");
     expect(ipc.agentProposeChange).not.toHaveBeenCalled();
   },
 );
+
+it("a domain child can request a scoped deletion; a research child cannot", async () => {
+  const options = config();
+  const path = "大纲/废案.md";
+  const hash = "1".repeat(64);
+  ipc.agentReadFile.mockResolvedValue({ text: "旧稿", hash, read_only: false });
+  ipc.agentProposeChange.mockResolvedValue({ id: "trash", kind: "trash", path, before: "旧稿", after: null });
+  ipc.agentComplete
+    .mockResolvedValueOnce(tool("delegate_research", { goal: "只读核查" }))
+    .mockResolvedValueOnce(tool("delete_file", { path, base_hash: hash }))
+    .mockResolvedValueOnce(msg("只读"))
+    .mockResolvedValueOnce(batch("整理大纲", "删除已确认的废案"))
+    .mockResolvedValueOnce(tool("read_file", { path }))
+    .mockResolvedValueOnce(tool("delete_file", { path, base_hash: hash }))
+    .mockResolvedValueOnce(msg("等待确认"))
+    .mockResolvedValueOnce(msg("请确认删除"));
+  await runHarness({ ...options, permission: "strict" });
+  expect(ipc.agentProposeChange).toHaveBeenCalledExactlyOnceWith("harness-work", "outline", { kind: "trash", path, base_hash: hash });
+  expect(options.onApply).not.toHaveBeenCalled();
+  expect(options.onProposal).toHaveBeenCalledTimes(1);
+  expect(String(ipc.agentComplete.mock.calls[2]?.[0])).toContain("cannot call");
+});
 
 it("stopping a child while strict approval is still pending cannot later write the proposal", async () => {
   const options = config();

@@ -175,6 +175,9 @@ pub struct MessageAttachment {
 
 #[derive(Serialize, Deserialize)]
 pub struct Message {
+    /// Stored, not model input. Only the ContinueTurn action can set this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_turn: bool,
     pub role: Role,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -790,7 +793,7 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
             query_conversation_row(&tx, area, id)?;
         let continuing = matches!(update, Update::ContinueTurn { .. });
         match update {
-            Update::Append { messages } | Update::ContinueTurn { messages } => {
+            Update::Append { mut messages } | Update::ContinueTurn { mut messages } => {
                 if messages.is_empty() || messages.len() > MAX_APPEND_BATCH {
                     return Err(Error::InvalidPath("会话消息数量无效。".into()));
                 }
@@ -878,16 +881,11 @@ pub fn update(db: &WorkDb, area: Area, id: &str, update: Update) -> Result<Conve
                     let mut stmt = tx.prepare(
                         "INSERT INTO conversation_messages (conversation_id, seq, role, has_compaction, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     )?;
-                    for (offset, message) in messages.iter().enumerate() {
+                    for (offset, message) in messages.iter_mut().enumerate() {
                         let seq = base_seq + i64::try_from(offset).unwrap_or(i64::MAX);
-                        // This flag belongs only to stored history, not to model input.
-                        let payload = if continuing && matches!(message.role, Role::User) {
-                            let mut value = serde_json::to_value(message)?;
-                            value["continue_turn"] = serde_json::Value::Bool(true);
-                            serde_json::to_string(&value)?
-                        } else {
-                            serde_json::to_string(message)?
-                        };
+                        // Derive this flag from the action, never trust a caller's payload.
+                        message.continue_turn = continuing && matches!(message.role, Role::User);
+                        let payload = serde_json::to_string(message)?;
                         stmt.execute(params![
                             id,
                             seq,
@@ -1049,6 +1047,7 @@ mod tests {
                     role: Role::Notice,
                     content: "计划".into(),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: None,
@@ -1358,6 +1357,7 @@ mod tests {
                     role: Role::User,
                     content: "续写 第一章".into(),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: None,
@@ -1476,6 +1476,7 @@ mod tests {
                         role: Role::Notice,
                         content: "旧版纯文本记录".into(),
                         reasoning: None,
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -1486,6 +1487,7 @@ mod tests {
                         role: Role::Notice,
                         content: "run_command · ls 正文".into(),
                         reasoning: None,
+                        continue_turn: false,
                         model_context: None,
                         tool_event: Some(ToolEvent {
                             tool: "run_command".into(),
@@ -1535,6 +1537,7 @@ mod tests {
                         role: Role::User,
                         content: "非法".into(),
                         reasoning: None,
+                        continue_turn: false,
                         model_context: None,
                         tool_event: Some(ToolEvent {
                             tool: "read_file".into(),
@@ -1579,6 +1582,7 @@ mod tests {
                     role: Role::Notice,
                     content: "已压缩 8 条早期对话（约 12.4k → 1.8k tokens）".into(),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     plan: None,
@@ -1615,6 +1619,7 @@ mod tests {
                         role: Role::Assistant,
                         content: "非法压缩字段".into(),
                         reasoning: None,
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         plan: None,
@@ -1651,6 +1656,7 @@ mod tests {
             role,
             content,
             reasoning,
+            continue_turn: false,
             model_context: None,
             tool_event: None,
             compaction: None,
@@ -1736,6 +1742,7 @@ mod tests {
                         role: Role::Notice,
                         content: "思考".into(),
                         reasoning: Some("先读取章节再核对设定。".into()),
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -1746,6 +1753,7 @@ mod tests {
                         role: Role::Assistant,
                         content: "已完成核对。".into(),
                         reasoning: Some("核对完毕，整理回复。".into()),
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -1777,6 +1785,7 @@ mod tests {
                         role: Role::User,
                         content: "非法".into(),
                         reasoning: Some("不允许".into()),
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -1804,6 +1813,7 @@ mod tests {
             role: Role::User,
             content: "看看附件".into(),
             reasoning: None,
+            continue_turn: false,
             model_context: None,
             tool_event: None,
             compaction: None,
@@ -1862,6 +1872,7 @@ mod tests {
             role: Role::User,
             content: "看看资料".into(),
             reasoning: None,
+            continue_turn: false,
             model_context: None,
             tool_event: None,
             compaction: None,
@@ -1912,6 +1923,7 @@ mod tests {
             role: Role::Notice,
             content: format!("步骤 {idx}"),
             reasoning: None,
+            continue_turn: false,
             model_context: None,
             tool_event: None,
             compaction: None,
@@ -1989,6 +2001,7 @@ mod tests {
                     role: Role::Notice,
                     content: "已更新计划：第二章润色计划".into(),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: None,
@@ -2010,6 +2023,7 @@ mod tests {
                         role: Role::Assistant,
                         content: "非法挂计划".into(),
                         reasoning: None,
+                        continue_turn: false,
                         model_context: None,
                         tool_event: None,
                         compaction: None,
@@ -2043,6 +2057,7 @@ mod tests {
                     role: if i == 0 { role } else { Role::Notice },
                     content: format!("记录 {i}"),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: None,
@@ -2087,6 +2102,7 @@ mod tests {
                     role: Role::Notice,
                     content: "已压缩早期对话".into(),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: Some(CompactionRecord {
@@ -2109,6 +2125,7 @@ mod tests {
                     },
                     content: format!("消息 #{idx}"),
                     reasoning: None,
+                    continue_turn: false,
                     model_context: None,
                     tool_event: None,
                     compaction: None,

@@ -89,6 +89,7 @@ function toolBucket(tool: string): SummaryBucket {
     case "propose_create_file":
     case "propose_rename_or_move":
     case "propose_create_directory":
+    case "delete_file":
     case "propose_trash_file":
     case "propose_restore_snapshot":
       return "write";
@@ -178,6 +179,7 @@ function ToolIcon({ tool, className }: { tool: string; className: string }) {
       return <FolderPlus {...props} />;
     case "propose_rename_or_move":
       return <FolderInput {...props} />;
+    case "delete_file":
     case "propose_trash_file":
       return <Trash2 {...props} />;
     case "list_snapshots":

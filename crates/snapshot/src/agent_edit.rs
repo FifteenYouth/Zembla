@@ -181,10 +181,11 @@ pub fn apply_agent_trash(
     root: &WorkRoot,
     db: &WorkDb,
     manifest: &Manifest,
+    area: agent::conversations::Area,
     path: &WorkPath,
     base: &str,
 ) -> Result<()> {
-    let original = agent::verify_trash(root, manifest, path, base)?;
+    let original = agent::verify_trash(root, manifest, area, path, base)?;
     let file_id = agent::document_id(root, db, manifest, path)?;
     create_snapshot(
         db,
@@ -194,10 +195,11 @@ pub fn apply_agent_trash(
         None,
         Some(base),
     )?;
-    Ok(agent::trash_manuscript(
+    Ok(agent::trash_document_in_area(
         root,
         db,
         manifest,
+        area,
         path,
         original.bytes,
     )?)
@@ -350,16 +352,83 @@ mod tests {
         let old_hash = agent::read_markdown(&root, &manifest, &path).unwrap().hash;
         let current = b"\xEF\xBB\xBFcurrent\r\n";
         root.write(&path, current).unwrap();
-        assert!(apply_agent_trash(&root, &db, &manifest, &path, &old_hash).is_err());
+        assert!(
+            apply_agent_trash(
+                &root,
+                &db,
+                &manifest,
+                agent::conversations::Area::Manuscript,
+                &path,
+                &old_hash
+            )
+            .is_err()
+        );
         assert_eq!(root.read(&path).unwrap(), current);
         let file_id = agent::document_id(&root, &db, &manifest, &path).unwrap();
         let hash = agent::read_markdown(&root, &manifest, &path).unwrap().hash;
-        apply_agent_trash(&root, &db, &manifest, &path, &hash).unwrap();
+        apply_agent_trash(
+            &root,
+            &db,
+            &manifest,
+            agent::conversations::Area::Manuscript,
+            &path,
+            &hash,
+        )
+        .unwrap();
         assert!(!root.exists_exact_case(&path).unwrap());
         let records = list_snapshots(&db, &file_id).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, SnapshotSource::Agent);
         assert_eq!(load_snapshot_bytes(&db, &records[0].id).unwrap(), current);
+    }
+
+    #[test]
+    fn scoped_delete_moves_each_writable_document_to_recycle_with_exact_snapshot() {
+        use agent::conversations::Area;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = create_work(tmp.path(), "多区回收测试", vec![]).unwrap();
+        let root = WorkRoot::new(&dir).unwrap();
+        let manifest =
+            serde_json::from_slice(&root.read(&WorkPath::new("zembla.json").unwrap()).unwrap())
+                .unwrap();
+        let db = WorkDb::open_in_memory().unwrap();
+        let original = b"\xEF\xBB\xBFfirst\r\n";
+        for (area, name) in [
+            (Area::Outline, "大纲/旧案.md"),
+            (Area::Entry, "设定/旧人物.md"),
+            (Area::Material, "资料/旧笔记.md"),
+            (Area::Guide, "指南/大纲/旧专项/SKILL.md"),
+            (Area::Board, "工作台/旧视图.forge.json"),
+        ] {
+            let path = WorkPath::new(name).unwrap();
+            root.create_dir_all(&WorkPath::new(name.rsplit_once('/').unwrap().0).unwrap())
+                .unwrap();
+            root.write(&path, original).unwrap();
+            let file_id = agent::document_id(&root, &db, &manifest, &path).unwrap();
+            let base = agent::verify_trash(
+                &root,
+                &manifest,
+                area,
+                &path,
+                &blake3::hash(original).to_hex(),
+            )
+            .unwrap()
+            .hash;
+            assert!(
+                apply_agent_trash(&root, &db, &manifest, Area::Preference, &path, &base).is_err()
+            );
+            apply_agent_trash(&root, &db, &manifest, area, &path, &base).unwrap();
+            assert!(!root.exists_exact_case(&path).unwrap());
+            assert!(
+                !zembla_storage::index::list_active_files(&db)
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.path == path)
+            );
+            let records = list_snapshots(&db, &file_id).unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(load_snapshot_bytes(&db, &records[0].id).unwrap(), original);
+        }
     }
 
     #[test]

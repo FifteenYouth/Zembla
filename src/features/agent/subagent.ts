@@ -66,6 +66,7 @@ const GUIDE_SUBAGENT_TOOLS = [
   "propose_create_file",
   "propose_create_directory",
   "propose_rename_or_move",
+  "delete_file",
 ] as const satisfies readonly ToolName[];
 
 type ResearchToolName = (typeof READ_ONLY_RESEARCH_TOOLS)[number];
@@ -148,7 +149,7 @@ export interface WorkerHooks {
   } | undefined;
 }
 
-const scopedWrites = ["propose_edit", "propose_patch", "propose_create_file"] as const;
+const scopedWrites = ["propose_edit", "propose_patch", "propose_create_file", "delete_file"] as const;
 function stepTools(names: readonly ToolName[], worker?: WorkerHooks) {
   return buildToolSchemas(worker?.run.canDelegate() ? [...names, "delegate_agents"] : names);
 }
@@ -204,6 +205,7 @@ function buildGuideSubagentPrompt(
     "- 只能读取或提议修改「指南/」目录下的文件，绝不改动正文、大纲、设定或资料内容。",
     "- 若目标 `SKILL.md` 尚未落盘（`on_disk: false`），直接用 `propose_create_file` 创建完整文件（系统会自动补全所需嵌套目录），不要先空建目录。",
     "- 若目标 `SKILL.md` 已落盘（`on_disk: true`），必须先用 `read_file` 或 `read_guide` 读取最新内容与 `base_hash`，再使用 `propose_patch`（优先）或 `propose_edit` / `propose_frontmatter_edit` 提交修改。",
+    "- 只有作者明确要求删除具体的非固定指南文件时，才可在读取其最新 base_hash 后调用 delete_file；保留回收站和快照，不删除目录、固定根或分区指南。",
     "- 完成读取、创建或提议修改后，立即用简明中文向调用方汇报涉及的指南路径与实际状态（`applied` 或 `pending_user_approval`）。",
   ];
   if (userProfile.trim()) {
@@ -504,6 +506,11 @@ export async function runResearchSubagent({
           if (call.function.name === "propose_create_file") {
             const { name, directory, content } = toolArgs.propose_create_file.parse(a);
             result = await domain.propose("propose_create_file", { kind: "create", name, directory: directory ?? null, content }, documents);
+          } else if (call.function.name === "delete_file") {
+            const { path, base_hash } = toolArgs.delete_file.parse(a);
+            result = documents.get(path)?.hash !== base_hash
+              ? { error: "Read the latest document first." }
+              : await domain.propose("delete_file", { kind: "trash", path, base_hash }, documents);
           } else {
             const req = call.function.name === "propose_edit"
               ? {kind: "edit" as const, ...toolArgs.propose_edit.parse(a)}
@@ -669,6 +676,13 @@ export async function runGuideSubagent({
           return { error: "Read the latest editable guide document first." };
         }
         return await proposeGuideChange(name, { kind: "edit", path, base_hash, content }, documents);
+      }
+      case "delete_file": {
+        const { path, base_hash } = toolArgs.delete_file.parse(args);
+        if (documents.get(path)?.hash !== base_hash) {
+          return { error: "Read the latest guide document first." };
+        }
+        return await proposeGuideChange(name, { kind: "trash", path, base_hash }, documents);
       }
       case "propose_frontmatter_edit": {
         const { path, base_hash, set, remove } = toolArgs.propose_frontmatter_edit.parse(args);

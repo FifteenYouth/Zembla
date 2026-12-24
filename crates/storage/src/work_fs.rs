@@ -98,6 +98,31 @@ impl WorkRoot {
         Ok(bytes)
     }
 
+    /// Agent recycle operations are limited to ordinary files with a single
+    /// hard link. A hard-linked file may also have a name outside this work.
+    pub(crate) fn read_recyclable_file(
+        &self,
+        path: &WorkPath,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
+        if !self.exists_exact_case(path)? {
+            return Err(Error::InvalidPath(
+                "文件路径已变化，请重新列出作品文件。".into(),
+            ));
+        }
+        let (dirs, name) = split(path);
+        let chain = self.walk(&dirs, false)?;
+        let target = chain.path.join(name);
+        if !fs::symlink_metadata(&target)?.is_file() {
+            return Err(Error::InvalidPath("只允许回收单个普通文件。".into()));
+        }
+        let file = open_file_nofollow(&target)?;
+        require_single_link_file(&file)?;
+        let mut bytes = Vec::with_capacity(max_bytes.min(4096));
+        file.take(max_bytes as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Read at most one bounded window from the end, without following links.
     /// Drop a leading partial line if complete lines follow. For a single long
     /// UTF-8 paragraph keep the suffix starting at a code point boundary.
@@ -480,6 +505,7 @@ mod sys {
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+    const FILE_STANDARD_INFO_CLASS: i32 = 1;
     /// IsReparseTagNameSurrogate：符号链接、junction 等指向别处的重解析点。
     const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
 
@@ -487,6 +513,15 @@ mod sys {
     struct FileAttributeTagInfo {
         attributes: u32,
         reparse_tag: u32,
+    }
+
+    #[repr(C)]
+    struct FileStandardInfo {
+        allocation_size: i64,
+        end_of_file: i64,
+        number_of_links: u32,
+        delete_pending: u8,
+        directory: u8,
     }
 
     #[link(name = "kernel32")]
@@ -528,6 +563,23 @@ mod sys {
             is_dir: info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             is_surrogate: reparse && info.reparse_tag & NAME_SURROGATE_BIT != 0,
         })
+    }
+
+    pub fn link_count(file: &fs::File) -> io::Result<u32> {
+        let mut details: FileStandardInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is valid and the buffer matches FILE_STANDARD_INFO.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FILE_STANDARD_INFO_CLASS,
+                (&mut details as *mut FileStandardInfo).cast(),
+                std::mem::size_of::<FileStandardInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(details.number_of_links)
     }
 
     /// 句柄对应对象的真实（长）文件名，用于识别 8.3 短名等别名。
@@ -636,6 +688,26 @@ fn open_file_nofollow(path: &Path) -> Result<fs::File> {
         return Err(Error::InvalidPath("目标位置是一个文件夹".into()));
     }
     Ok(file)
+}
+
+fn require_single_link_file(file: &fs::File) -> Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(Error::InvalidPath("只允许回收单个普通文件。".into()));
+    }
+    #[cfg(windows)]
+    let links = u64::from(sys::link_count(file)?);
+    #[cfg(unix)]
+    let links = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink()
+    };
+    #[cfg(not(any(windows, unix)))]
+    let links = 0;
+    if links != 1 {
+        return Err(Error::InvalidPath("不能回收具有其他硬链接的文件。".into()));
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]

@@ -1076,7 +1076,7 @@ describe("一级目录导航", () => {
       .mockResolvedValueOnce(reply)
       .mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }))
       .mockResolvedValueOnce(
-        agentToolReply("propose_trash_file", { path: firstDraft, base_hash: hash }),
+        agentToolReply("delete_file", { path: firstDraft, base_hash: hash }),
       )
       .mockResolvedValueOnce(reply);
     mocks.agentReadFile.mockResolvedValue({ text: "旧稿", hash, read_only: false });
@@ -1141,6 +1141,37 @@ describe("一级目录导航", () => {
     });
   });
 
+  it("Arc 可删除大纲文件，取消确认不回收，确认后传递正确分区和路径", async () => {
+    const path = "大纲/_大纲.md";
+    const hash = "3".repeat(64);
+    mockAgentConversation();
+    mocks.agentComplete.mockResolvedValueOnce(agentToolReply("read_file", { path }))
+      .mockResolvedValueOnce(agentToolReply("delete_file", { path, base_hash: hash }))
+      .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "请确认删除。" }));
+    mocks.agentReadFile.mockResolvedValue({ text: "旧大纲", hash, read_only: false });
+    mocks.agentProposeChange.mockResolvedValue({ id: "outline-trash", kind: "trash", path, before: "旧大纲", after: null });
+    mocks.agentApplyChange.mockResolvedValue(path);
+    await click("Vague");
+    await click("Arc");
+    await click("新对话");
+    await sendAgentMessage("删除旧大纲");
+    await click("允许一次");
+    await click("允许一次");
+    expect(mocks.agentProposeChange).toHaveBeenCalledExactlyOnceWith("1", "outline", { kind: "trash", path, base_hash: hash });
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
+    const dialog = container.querySelector<HTMLDialogElement>("aside#writing-assistant dialog");
+    if (!dialog) throw new Error("找不到确认删除界面");
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    await click("核对删除范围");
+    expect(dialog.textContent).toContain(path);
+    await click("返回提议");
+    expect(mocks.agentApplyChange).not.toHaveBeenCalled();
+    await click("核对删除范围");
+    await click("确认移入回收站");
+    expect(mocks.agentApplyChange).toHaveBeenCalledExactlyOnceWith("1", "outline", "outline-trash", { kind: "trash", confirmed_path: path });
+  });
+
   it.each(["自动模式", "完全模式"])("%s 修改后会持续保持，切区与后续发送均不恢复严格模式，直至手动切换", async (mode) => {
     const hash = "a".repeat(64);
     const approval = JSON.stringify({
@@ -1151,7 +1182,7 @@ describe("一级目录导航", () => {
     mocks.agentComplete.mockResolvedValueOnce(agentToolReply("read_file", { path: firstDraft }));
     if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
     mocks.agentComplete.mockResolvedValueOnce(
-      agentToolReply("propose_trash_file", { path: firstDraft, base_hash: hash }),
+      agentToolReply("delete_file", { path: firstDraft, base_hash: hash }),
     );
     if (mode === "自动模式") mocks.agentComplete.mockResolvedValueOnce(approval);
     mocks.agentComplete.mockResolvedValueOnce(
@@ -1395,7 +1426,16 @@ describe("一级目录导航", () => {
     const sessions = ["甲卷","乙卷"].map((title,i)=>({
       summary:{id:"restart-"+i,title,updated_at:"2026-12-21"},
       preferences:{endpoint:deepSeek.endpoint,model:"demo",effort:"default" as const},
-      messages:[{role:"user" as const,content:"此前的正文"}],usage:u(i?300:700),round_usage:{"0":u(i?300:700)}
+      messages: [
+        {role:"user" as const,content:"此前的正文"},
+        {role:"assistant" as const,content:"第一轮已答"},
+        {role:"user" as const,content:"排队的后记"},
+        {role:"user" as const,content:"继续此前的后记", continue_turn: true},
+        {role:"assistant" as const,content:"后记已答"},
+      ],
+      usage:u(i?300:700),
+      round_usage:{"0":{...u(i?100:500),requests:1,settled:1,reported:1},
+        "2":{...u(200),requests:2,settled:2,reported:1}},
     }));
     mocks.agentListSessions.mockResolvedValue(sessions.map(x=>x.summary));
     mocks.agentLoadSession.mockImplementation((_w,_a,id)=>Promise.resolve(sessions.find(s=>s.summary.id===id)));
@@ -1415,8 +1455,23 @@ describe("一级目录导航", () => {
     await actAndFlush(()=>root.render(<App/>)); await click("打开作品");
     await click("Quill"); await open("甲卷");
     expect(container.querySelector('button[aria-label="权限模式 · 完全模式"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="会话用量"]')).toBeNull();
-    expect(container.textContent).toContain("本轮用量 至少 700 token");
+    const bar = container.querySelector('dl[aria-label="会话用量"]')!;
+    expect(bar.closest("form")).toBeNull();
+    expect(bar.previousElementSibling?.tagName).toBe("FORM");
+    expect([...bar.querySelectorAll("dt")].map(n=>n.textContent)).toEqual(["生成速度","缓存命中","总 token"]);
+    expect(bar.querySelector('[data-testid="session-rate"]')?.textContent).toBe("30.0 tok/s");
+    expect(bar.querySelector('[data-testid="session-cache"]')?.textContent).toBe("60%");
+    expect(bar.querySelector('[data-testid="session-total"]')?.textContent).toBe("≥ 0.0007 M");
+    expect(bar.querySelector('[data-testid="session-total"]')?.parentElement?.title).toContain("至少 700 token");
+    const receipts = [...container.querySelectorAll('[role="log"] [aria-label="本轮用量"]')];
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]?.closest("article")).toBeNull();
+    expect(receipts[0]?.textContent).toBe("本轮用量 500 token");
+    expect(receipts[0]?.previousElementSibling?.textContent).toContain("第一轮已答");
+    expect(receipts[0]?.nextElementSibling?.textContent).toContain("排队的后记");
+    expect(receipts[1]?.textContent).toContain("本轮用量 至少 200 token");
+    expect(receipts[1]?.previousElementSibling?.textContent).toContain("后记已答");
+    expect(receipts[1]?.nextElementSibling).toBeNull();
     const openPopover = async () => {
       const btn = container.querySelector<HTMLButtonElement>('button[aria-label^="上下文窗口使用率"]');
       expect(btn).toBeTruthy();
@@ -1428,6 +1483,8 @@ describe("一级目录导航", () => {
     expect(container.querySelector('[data-testid="session-usage-summary"]')?.textContent).toContain("至少 700 token");
     await click("返回会话历史"); await open("乙卷");
     expect(container.querySelector('button[aria-label="权限模式 · 自动模式"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="session-total"]')?.textContent).toBe("≥ 0.0003 M");
+    expect(container.textContent).not.toContain("本轮用量 500 token");
     await openPopover();
     expect(container.querySelector('[data-testid="session-usage-summary"]')?.textContent).toContain("至少 300 token");
     expect(container.textContent).not.toContain("至少 700 token");
@@ -3146,7 +3203,7 @@ describe("一级目录导航", () => {
     };
     const speedValue = () => container.querySelector('[data-testid="context-speed-value"]')?.textContent;
     const cacheValue = () => container.querySelector('[data-testid="context-cache-value"]')?.textContent;
-    const liveBadge = () => container.querySelector('[data-testid="live-tok-per-sec"]')?.textContent;
+    const liveBadge = () => container.querySelector('[data-testid="session-rate"]')?.textContent;
     const choose = async (title:string) => {
       const button = Array.from(container.querySelectorAll<HTMLButtonElement>('#writing-assistant li button'))
         .find(node=>node.querySelector("span[title]")?.getAttribute("title")===title);
@@ -3172,7 +3229,7 @@ describe("一级目录导航", () => {
 
     await click("返回会话历史");
     await choose("乙会话");
-    expect(liveBadge()).toBeUndefined();
+    expect(liveBadge()).toBe("—");
     await openContextPopover();
     expect(speedValue()).toBe("—");
     await sendAgentMessage("续写乙");
@@ -3187,11 +3244,14 @@ describe("一级目录导航", () => {
     await actAndFlush(()=>requests[1]?.resolve(done(0)));
     await openContextPopover();
     expect(cacheValue()).toBe("0%");
+    expect(container.querySelector('[data-testid="session-cache"]')?.textContent).toBe("0%");
+    expect(container.querySelector('[data-testid="session-total"]')?.textContent).toBe("0.000225 M");
     expect(speedValue()).toBe("150.0");
     await click("返回会话历史");
     await choose("甲会话");
     await openContextPopover();
     expect(cacheValue()).toBe("80%");
+    expect(container.querySelector('[data-testid="session-cache"]')?.textContent).toBe("80%");
   });
 
   it("显示上下文窗口环形指示器与详情弹窗，并支持手动立即压缩生成分割摘要卡片", async () => {

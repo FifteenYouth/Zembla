@@ -109,6 +109,19 @@ pub(super) fn round_totals(
     from: u32,
     to: u32,
 ) -> Result<BTreeMap<u32, UsageTotals>> {
+    if from >= to {
+        return Ok(BTreeMap::new());
+    }
+    // A page can start with an assistant reply (or a continuation). Preserve
+    // the owning turn even if its original question is on the preceding page.
+    let from = conn
+        .query_row(
+            "SELECT MAX(seq) FROM conversation_messages WHERE conversation_id=?1 AND seq<=?2
+         AND role='user' AND COALESCE(json_extract(payload,'$.continue_turn'),0)=0",
+            params![id, from],
+            |row| row.get::<_, Option<u32>>(0),
+        )?
+        .unwrap_or(from);
     let mut stmt=conn.prepare(&format!("SELECT {TOTALS},turn_seq FROM conversation_usage WHERE conversation_id=?1 AND turn_seq>=?2 AND turn_seq<?3 GROUP BY turn_seq"))?;
     let rows = stmt.query_map(params![id, from, to], |r| Ok((r.get(10)?, totals(r)?)))?;
     let mut result: BTreeMap<_, _> = rows.collect::<std::result::Result<_, _>>()?;
@@ -133,6 +146,47 @@ mod tests {
     fn message(text: &str) -> Message {
         serde_json::from_value(serde_json::json!({"role":"user","content":text})).unwrap()
     }
+    #[test]
+    fn assistant_only_page_keeps_the_correct_turn_and_append_starts_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = WorkDb::open(&dir.path().join("project.db")).unwrap();
+        let area = Area::Outline;
+        let id = create(&db, area, prefs()).unwrap().summary.id;
+        let mut reply = message("答案");
+        reply.role = Role::Assistant;
+        let mut next = message("下一轮");
+        // This is derived by SQLite's append handler, not chosen by the caller.
+        next.continue_turn = true;
+        update(
+            &db,
+            area,
+            &id,
+            Update::Append {
+                messages: vec![message("第一轮"), reply, next],
+            },
+        )
+        .unwrap();
+        begin_usage(&db, area, &id, 0, "first").unwrap();
+        finish_usage(
+            &db,
+            &id,
+            "first",
+            Counters {
+                total_tokens: Some(1_234),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let page = load_older(&db, area, &id, 2, 1).unwrap();
+        assert_eq!(page.oldest_seq, 1);
+        assert!(matches!(page.messages[0].role, Role::Assistant));
+        assert_eq!(page.round_usage.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(page.round_usage[&0].tokens, 1_234);
+        let session = load(&db, area, &id).unwrap();
+        assert!(!session.messages[2].continue_turn);
+        assert_eq!(session.round_usage[&2].requests, 0);
+    }
+
     #[test]
     fn persistent_counts_steering_missing_reports_compaction_retries_and_isolation() {
         let dir = tempfile::tempdir().unwrap();
@@ -240,6 +294,15 @@ mod tests {
         assert_eq!(loaded.round_usage[&2].reported, 0);
         let page = load_older(&db, area, &id, 1, 1).unwrap();
         assert_eq!(page.round_usage[&0].tokens, 450);
+        let mid_turn = load_older(&db, area, &id, 2, 1).unwrap();
+        assert_eq!(mid_turn.oldest_seq, 1);
+        assert!(mid_turn.messages[0].continue_turn);
+        assert_eq!(
+            mid_turn.round_usage.keys().copied().collect::<Vec<_>>(),
+            [0]
+        );
+        assert_eq!(mid_turn.round_usage[&0].tokens, 450);
+        assert!(!loaded.messages[2].continue_turn);
         assert_eq!(
             load(&db, area, &other).unwrap().usage,
             UsageTotals::default()

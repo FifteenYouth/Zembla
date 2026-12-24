@@ -766,6 +766,7 @@ function summarizeToolSuccess(name: ToolName, result: unknown): string | undefin
     case "propose_rename_or_move":
     case "propose_create_directory":
     case "propose_restore_snapshot":
+    case "delete_file":
     case "propose_trash_file":
       if (data.status === "pending_user_approval") return t.toolPendingBadge;
       if (data.status === "applied") return t.toolAppliedBadge;
@@ -1121,6 +1122,9 @@ export async function runHarness({
     "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",
     truncated ? "Some earlier conversation was omitted due to size limits. Do not assume missing context is known; ask the author or inspect relevant source documents." : "",
     memoryRules(availableTools.some((tool) => tool.function.name === "record_project_passage")),
+    availableTools.some((tool) => tool.function.name === "delete_file")
+      ? "仅在作者明确要求删除具体受管文件时调用 delete_file。先 read_file 取得准确路径和最新 base_hash；该操作按当前权限模式确认后保留快照并移入系统回收站。不得借命令行绕过确认、文件类型或当前分区的限制。"
+      : "",
     personalizationBlock,
     skillPromptBlock,
     activePlanBlock,
@@ -1452,7 +1456,7 @@ export async function runHarness({
         if (currentDoc) {
           docsMap.set(proposal.path, { ...currentDoc, text: proposal.after });
         }
-      } else if (proposal.kind === "rename") {
+      } else if (proposal.kind === "rename" || proposal.kind === "trash") {
         docsMap.delete(proposal.path);
       }
       if (targetArea === "guide" && typeof window !== "undefined") {
@@ -2028,8 +2032,9 @@ export async function runHarness({
         if (active()) return await delegation.guide(parsed.instruction, parsed.target_branch, parsed.max_steps);
         return;
       }
+      case "delete_file":
       case "propose_trash_file": {
-        const { path, base_hash } = toolArgs.propose_trash_file.parse(args);
+        const { path, base_hash } = toolArgs.delete_file.parse(args);
         meta.target = path;
         if (documents.get(path)?.hash !== base_hash)
           return { error: "Read the latest document first." };
@@ -2302,7 +2307,11 @@ export async function runHarness({
         messages.push({ role: "tool", tool_call_id: call.id, content: "Skipped due to new user instructions." });
         continue;
       }
-      const name = availableTools.find((tool) => tool.function.name === call.function.name)
+      // Older manuscript histories may still request the former name. Do not
+      // advertise a duplicate schema or broaden that legacy alias to other areas.
+      const callName = manuscript && call.function.name === "propose_trash_file"
+        ? "delete_file" : call.function.name;
+      const name = availableTools.find((tool) => tool.function.name === callName)
         ?.function.name;
       const meta: ToolCallMeta = {};
       let result: unknown;

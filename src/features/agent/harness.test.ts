@@ -174,7 +174,7 @@ it("正文助手可读取大纲作为上下文，但不为它生成修改提议"
   expect(commands.agentProposeChange).not.toHaveBeenCalled();
 });
 
-it("拒绝参数截断、无基准的修改和其他区域的删除工具", async () => {
+it("拒绝参数截断、无基准的修改和非正文区域的旧删除别名", async () => {
   commands.agentComplete
     .mockResolvedValueOnce(tool("read_file", '{"path":'))
     .mockResolvedValueOnce(
@@ -211,6 +211,31 @@ it("拒绝参数截断、无基准的修改和其他区域的删除工具", asyn
     preferences,
     expect.any(Function),
   );
+});
+
+it("大纲删除工具要求读到最新哈希，严格模式提交可回收提议而非立即执行", async () => {
+  const target = "大纲/废案.md";
+  const proposal = { id: "trash", kind: "trash", path: target, before: "废案", after: null };
+  commands.agentComplete
+    .mockResolvedValueOnce(tool("delete_file", JSON.stringify({ path: target, base_hash: hash })))
+    .mockResolvedValueOnce(tool("read_file", JSON.stringify({ path: target })))
+    .mockResolvedValueOnce(tool("delete_file", JSON.stringify({ path: target, base_hash: "0".repeat(64) })))
+    .mockResolvedValueOnce(tool("delete_file", JSON.stringify({ path: target, base_hash: hash })))
+    .mockResolvedValueOnce(JSON.stringify({ role: "assistant", content: "等待确认" }));
+  commands.agentReadFile.mockResolvedValue({ text: "废案", hash, read_only: false });
+  commands.agentProposeChange.mockResolvedValue(proposal);
+  const onProposal = vi.fn();
+  const onApproval = vi.fn().mockResolvedValue(true);
+  await runHarness({ workId: "work", area: "outline", permission: "strict", preferences,
+    activePath: null, history: [{ role: "user", content: "请删除大纲里的废案。" }], isCurrent: () => true,
+    onApproval, onApply: commands.agentApplyChange, onProposal, onText: vi.fn(), onNotice: vi.fn(),
+  });
+  const req = { kind: "trash", path: target, base_hash: hash };
+  expect(commands.agentProposeChange).toHaveBeenCalledExactlyOnceWith("work", "outline", req);
+  expect(onProposal).toHaveBeenCalledWith(proposal, req, "outline", undefined);
+  expect(commands.agentApplyChange).not.toHaveBeenCalled();
+  expect(onApproval.mock.calls.map((call) => String(call[0]))).toEqual(["read_file", "delete_file"]);
+  expect(commands.agentComplete.mock.calls[0]?.[0]).toContain('"name":"delete_file"');
 });
 
 it("DeepSeek 推理会话将上轮上下文送回端点，并单独提供可见回复", async () => {
@@ -1007,6 +1032,11 @@ it("P2 工具与快照检查点批注计划导航联动验证", async () => {
   expect(boardToolNames.has("propose_create_directory")).toBe(true);
   expect(boardToolNames.has("propose_frontmatter_edit")).toBe(false);
   expect(boardToolNames.has("propose_trash_file")).toBe(false);
+  expect(boardToolNames.has("delete_file")).toBe(true);
+  expect(prefNames.has("delete_file")).toBe(false);
+  for (const areaKey of ["manuscript", "outline", "entry", "material", "guide"] as const) {
+    expect(toolsForArea(areaKey).some((item) => item.function.name === "delete_file")).toBe(true);
+  }
 
   const onPlan = vi.fn();
   const onNavigate = vi.fn().mockResolvedValue({ opened: true, area: "manuscript" });

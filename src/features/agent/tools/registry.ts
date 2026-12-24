@@ -174,6 +174,8 @@ export const toolArgs = {
       base_hash: hashSchema,
     })
     .strict(),
+  delete_file: z.object({ path: pathSchema, base_hash: hashSchema }).strict(),
+  // Kept for messages from older sessions; only delete_file is advertised.
   propose_trash_file: z.object({ path: pathSchema, base_hash: hashSchema }).strict(),
   list_snapshots: z
     .object({
@@ -461,10 +463,17 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     description:
       "Propose creating a new subdirectory inside the active area's folder (e.g. a new entry category folder or chapter group folder).",
   },
+  delete_file: {
+    name: "delete_file",
+    risk: "destructive",
+    areas: writableAreas,
+    description:
+      "Delete one managed text file in your writable area by moving it to the system Recycle Bin, with a recoverable snapshot. Only use for an explicit author deletion request. Read the exact path and reuse its latest base_hash. Never delete directories or fixed root/branch guides; respect the current permission mode.",
+  },
   propose_trash_file: {
     name: "propose_trash_file",
     risk: "destructive",
-    areas: ["manuscript"],
+    areas: [],
     description:
       "Propose moving one manuscript Markdown file to the system Recycle Bin. Only use for a deletion the user requested. Read the file first and reuse its exact base_hash.",
   },

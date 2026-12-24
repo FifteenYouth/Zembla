@@ -2022,9 +2022,9 @@ pub async fn agent_propose_change(
             AgentChangeRequest::Trash {
                 path: file,
                 base_hash,
-            } if area == conversations::Area::Manuscript => {
+            } => {
                 let file = path(file)?;
-                let doc = agent::verify_trash(&root, manifest, &file, &base_hash)?;
+                let doc = agent::verify_trash(&root, manifest, area, &file, &base_hash)?;
                 (
                     file,
                     PendingAction::Trash { base_hash },
@@ -2034,12 +2034,6 @@ pub async fn agent_propose_change(
                     None,
                     None,
                 )
-            }
-            _ => {
-                return Err(AppError::new(
-                    ErrorCode::InvalidPath,
-                    "当前区域不能执行该文稿变更或回收操作。",
-                ));
             }
         };
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).to_string();
@@ -2154,8 +2148,15 @@ pub async fn agent_apply_change(
             (PendingAction::Trash { base_hash }, AgentApproval::Trash { confirmed_path })
                 if confirmed_path == file.as_str() =>
             {
-                zembla_snapshot::apply_agent_trash(&root, db, manifest, file, base_hash)
-                    .map_err(snapshot_error)?;
+                zembla_snapshot::apply_agent_trash(
+                    &root,
+                    db,
+                    manifest,
+                    target_area,
+                    file,
+                    base_hash,
+                )
+                .map_err(snapshot_error)?;
                 file.clone()
             }
             _ => {

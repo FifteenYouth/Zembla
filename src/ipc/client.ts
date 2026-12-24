@@ -473,6 +473,7 @@ const messageAttachmentSchema = z.object({
   excerpt: z.string().nullable().optional(),
 });
 const agentMessageSchema = z.object({
+  continue_turn: z.boolean().optional(),
   role: z.enum(["user", "assistant", "notice"]),
   content: z.string(),
   reasoning: z.string().nullable().optional(),
