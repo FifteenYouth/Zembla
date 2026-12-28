@@ -148,7 +148,12 @@ function summarizeToolActivity(
 }
 
 function ToolIcon({ tool, className }: { tool: string; className: string }) {
-  const props = { size: 13, strokeWidth: 1.65, className: `shrink-0 ${className}`, "aria-hidden": true as const };
+  const props = {
+    size: 13,
+    strokeWidth: 1.65,
+    className: `shrink-0 ${className}`,
+    "aria-hidden": true as const,
+  };
   switch (tool) {
     case "read_file":
     case "read_guide":
@@ -230,8 +235,8 @@ export function ThinkingBlock({
   references: ReferenceView;
 }) {
   return (
-    <details open={streaming || defaultOpen} className="group/think">
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12px] font-medium text-ink-soft transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+    <details open={streaming || defaultOpen} className="agent-think group/think">
+      <summary>
         {streaming ? (
           <LoaderCircle
             size={13}
@@ -247,7 +252,7 @@ export function ThinkingBlock({
         )}
         <span>{streaming ? t.thinkingActive : t.thinking}</span>
       </summary>
-      <div className="mt-1.5 ml-[6px] border-l border-line/80 pl-3 text-[12.5px] leading-[1.6] text-ink-soft">
+      <div className="agent-think-body">
         <MessageMarkdown content={content} references={references} />
       </div>
     </details>
@@ -272,7 +277,7 @@ function ToolTarget({
           type="button"
           title={resolved.path}
           onClick={() => void references.onOpen(resolved.path)}
-          className="cursor-pointer font-mono text-[12px] wrap-anywhere text-ink underline decoration-ink-faint/65 decoration-dashed underline-offset-[3px] transition-colors hover:text-accent hover:decoration-accent"
+          className="cursor-pointer font-mono text-[12px] wrap-anywhere text-ink underline decoration-ink-faint/60 decoration-dashed underline-offset-[3px] transition-colors hover:text-accent hover:decoration-accent"
         >
           {candidate}
         </button>
@@ -329,8 +334,8 @@ function ShellCommandCard({
   }
 
   return (
-    <details open={defaultOpen || isError} className="group/shell">
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12.5px] text-ink-soft transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+    <details open={defaultOpen || isError} className="agent-shell group/shell">
+      <summary>
         <ChevronDown
           size={13}
           className="shrink-0 text-ink-faint transition-transform group-open/shell:rotate-180"
@@ -348,39 +353,22 @@ function ShellCommandCard({
         <span className="shrink-0 text-ink-faint" aria-hidden="true">
           ·
         </span>
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink"
-          title={shell.command}
-        >
+        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink" title={shell.command}>
           {commandHeadline}
         </span>
         <span
-          className={`shrink-0 rounded-sm border px-1.5 py-0.25 font-mono text-[10.5px] font-medium group-open/shell:hidden ${
-            isError
-              ? "border-danger/35 bg-danger/10 text-danger"
-              : "border-line bg-bg-subtle text-ink-soft"
-          }`}
+          className={`agent-pill group-open/shell:hidden ${isError ? "agent-pill-danger" : ""}`}
         >
           {shell.label}
         </span>
       </summary>
-      <div
-        className={`mt-1.5 overflow-hidden rounded-lg border ${
-          isError ? "border-danger/55 bg-danger/5" : "border-line bg-bg-subtle/45"
-        }`}
-      >
-        <div
-          className={`flex items-center gap-2 px-3 py-1.5 text-[11.5px] ${
-            hasOutput ? (isError ? "border-b border-danger/25" : "border-b border-line/80") : ""
-          }`}
-        >
+      <div className="agent-shell-box" data-error={isError ? "true" : undefined}>
+        <div className="agent-shell-head">
           <span
             className={`size-2 shrink-0 rounded-full ${isError ? "bg-danger" : "bg-ok"}`}
             aria-hidden="true"
           />
-          <span className="shrink-0 rounded-sm bg-bg-muted px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink">
-            {shell.label}
-          </span>
+          <span className="agent-pill font-mono">{shell.label}</span>
           {shell.cwd && shell.cwd !== "." && (
             <span
               className="max-w-[30%] shrink-0 truncate font-mono text-[11px] text-ink-soft"
@@ -389,24 +377,16 @@ function ShellCommandCard({
               {shell.cwd}
             </span>
           )}
-          <code
-            className="min-w-0 flex-1 font-mono text-[12px] break-words whitespace-pre-wrap text-ink"
-          >
+          <code className="min-w-0 flex-1 font-mono text-[12px] break-words whitespace-pre-wrap text-ink">
             {shell.command}
           </code>
-          <span
-            className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[10.5px] font-medium ${
-              isError ? "bg-danger/15 text-danger" : "text-ink-faint"
-            }`}
-          >
-            {statusLabel}
-          </span>
+          <span className={`agent-pill ${isError ? "agent-pill-danger" : ""}`}>{statusLabel}</span>
           <button
             type="button"
             onClick={() => void handleCopy()}
             aria-label={copied ? t.copiedCommand : t.copyCommand}
             title={copied ? t.copiedCommand : t.copyCommand}
-            className="inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-ink-soft transition-colors hover:bg-bg-muted hover:text-ink"
+            className="agent-btn-ghost agent-btn-sm"
           >
             {copied ? (
               <Check size={11} className="text-ok" aria-hidden="true" />
@@ -417,18 +397,14 @@ function ShellCommandCard({
           </button>
         </div>
         {hasOutput && (
-          <div
-            className={`max-h-44 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-5 ${
-              isError ? "bg-danger/5" : "bg-bg/75"
-            }`}
-          >
+          <div className="agent-shell-out">
             {shell.stdout && (
               <pre className="break-words whitespace-pre-wrap text-ink">{shell.stdout}</pre>
             )}
             {shell.stderr && (
               <pre
                 className={`break-words whitespace-pre-wrap text-danger ${
-                  shell.stdout ? "mt-1.5 border-t border-danger/20 pt-1.5" : ""
+                  shell.stdout ? "mt-2 border-t border-danger/20 pt-2" : ""
                 }`}
               >
                 {shell.stderr}
@@ -466,21 +442,17 @@ function ToolEventRow({
   const isError = event.status === "error";
   if (isError) {
     return (
-      <div className="rounded-md border border-danger/50 bg-danger/5 px-2.5 py-2 text-danger">
-        <div className="flex items-start gap-1.5 text-[12px] font-medium">
+      <div className="agent-alert">
+        <div className="flex items-start gap-1.5 font-medium">
           <AlertCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 wrap-anywhere">
             {verb}
             {event.target ? ` · ${event.target}` : ""}
           </span>
-          <span className="shrink-0 rounded-sm bg-danger/15 px-1.5 py-0.5 text-[10px]">
-            {t.toolErrorBadge}
-          </span>
+          <span className="agent-pill agent-pill-danger">{t.toolErrorBadge}</span>
         </div>
         {event.summary && (
-          <p className="mt-1 pl-[19px] text-[11.5px] wrap-anywhere text-danger/90">
-            {event.summary}
-          </p>
+          <p className="mt-1 pl-[19px] text-[11.5px] wrap-anywhere opacity-90">{event.summary}</p>
         )}
       </div>
     );
@@ -489,14 +461,10 @@ function ToolEventRow({
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 py-0.5 text-[12.5px] text-ink-soft">
       <ToolIcon tool={event.tool} className="text-ink-faint" />
       {event.tool === "delegate_research" && (
-        <span className="rounded-sm bg-accent-soft px-1.5 py-0.25 text-[10.5px] font-medium text-accent">
-          {t.subagentBadge}
-        </span>
+        <span className="agent-pill agent-pill-accent">{t.subagentBadge}</span>
       )}
       {event.tool === "delegate_guide" && (
-        <span className="rounded-sm bg-accent-soft px-1.5 py-0.25 text-[10.5px] font-medium text-accent">
-          {guideName}
-        </span>
+        <span className="agent-pill agent-pill-accent">{guideName}</span>
       )}
       <span className="font-medium text-ink-soft">{verb}</span>
       {event.target && (
@@ -507,7 +475,7 @@ function ToolEventRow({
           <ToolTarget target={event.target} references={references} />
         </>
       )}
-      {event.summary && <span className="text-[11px] text-ink-faint">· {event.summary}</span>}
+      {event.summary && <span className="text-[11.5px] text-ink-faint">· {event.summary}</span>}
     </div>
   );
 }
@@ -529,8 +497,8 @@ export function ToolActivity({
   const headline = summarizeToolActivity(entries, activeTool, guideName);
   const failedCount = entries.filter((entry) => entry.tool_event?.status === "error").length;
   return (
-    <details open={expanded || failedCount > 0} className="group/activity">
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12.5px] font-medium text-ink-soft transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+    <details open={expanded || failedCount > 0} className="agent-tools group/activity">
+      <summary>
         {activeTool ? (
           <LoaderCircle
             size={13}
@@ -544,14 +512,12 @@ export function ToolActivity({
             aria-hidden="true"
           />
         )}
-        <span className="min-w-0 flex-1 truncate">{headline}</span>
+        <span className="min-w-0 truncate">{headline}</span>
         {failedCount > 0 && (
-          <span className="shrink-0 rounded-sm bg-danger/10 px-1.5 py-0.5 text-[10.5px] font-medium text-danger">
-            {t.toolActivityFailedCount(failedCount)}
-          </span>
+          <span className="agent-pill agent-pill-danger">{t.toolActivityFailedCount(failedCount)}</span>
         )}
       </summary>
-      <ol className="mt-1.5 ml-[6px] space-y-1.5 border-l border-line/85 pl-3.5 text-[12.5px] leading-5">
+      <ol className="agent-tools-list">
         {entries.map((entry, index) => (
           <li key={index} className="wrap-anywhere">
             {entry.tool_event ? (
@@ -594,7 +560,7 @@ export function StepNote({
     Object.values(t.applied).some((label) => content.includes(label));
   if (isSystemStatus) {
     return (
-      <p className="ml-[6px] border-l border-line/80 pl-3 text-[12px] leading-5 wrap-anywhere text-ink-soft">
+      <p className="ml-2.5 border-l-[1.5px] border-line pl-3 text-[12px] leading-5 wrap-anywhere text-ink-soft">
         {content}
       </p>
     );

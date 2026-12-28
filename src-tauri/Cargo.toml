@@ -33,7 +33,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tracing-appender.workspace = true
 
 # tauri-specta 固定在 rc.29：它精确依赖 specta =2.0.0-rc.28 与
 # specta-typescript 0.0.15，升级时必须三者一起动，见 docs/plan/02 第 5 节。

@@ -2,10 +2,12 @@ import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 
-interface MenuAction {
+export interface MenuAction {
   label: string;
   Icon: LucideIcon;
   section?: string;
+  divider?: boolean;
+  shortcut?: string;
   command?: string;
   description?: string;
   disabled?: boolean;
@@ -24,7 +26,7 @@ export function FileAreaContextMenu({
 }: {
   x: number;
   y: number;
-  trigger: HTMLElement;
+  trigger?: HTMLElement | null;
   above?: boolean;
   label: string;
   actions: readonly MenuAction[];
@@ -47,14 +49,16 @@ export function FileAreaContextMenu({
   useEffect(() => {
     function dismissOutside(event: PointerEvent) {
       if (!(event.target instanceof Node) || menuRef.current?.contains(event.target)) return;
-      if (above && trigger.contains(event.target)) return;
+      if (above && trigger?.contains(event.target)) return;
       onClose();
     }
     document.addEventListener("pointerdown", dismissOutside, true);
+    window.addEventListener("blur", onClose);
     window.addEventListener("resize", onClose);
     window.addEventListener("scroll", onClose, true);
     return () => {
       document.removeEventListener("pointerdown", dismissOutside, true);
+      window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
       window.removeEventListener("scroll", onClose, true);
     };
@@ -62,7 +66,7 @@ export function FileAreaContextMenu({
 
   function closeAndRestoreFocus() {
     onClose();
-    trigger.focus({ preventScroll: true });
+    trigger?.focus({ preventScroll: true });
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -76,6 +80,7 @@ export function FileAreaContextMenu({
     const items = Array.from(
       event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:enabled"),
     );
+    if (!items.length) return;
     const current = items.findIndex((item) => item === document.activeElement);
     let next: number;
     switch (event.key) {
@@ -98,6 +103,8 @@ export function FileAreaContextMenu({
     items[next]?.focus();
   }
 
+  const wide = actions.some((item) => item.section || item.description);
+
   return createPortal(
     <div
       ref={menuRef}
@@ -108,34 +115,39 @@ export function FileAreaContextMenu({
         event.stopPropagation();
       }}
       onKeyDown={handleKeyDown}
-      className={`fixed z-40 min-w-[168px] rounded-[8px] border border-line bg-bg p-1 text-[12.5px] text-ink shadow-pop ${actions.some((item) => item.section) ? "w-[min(27rem,calc(100vw-16px))]" : ""}`}
+      className={`studio-popover studio-context-menu ${wide ? "studio-context-menu-wide" : ""}`}
     >
-      {actions.map(({ label, Icon, section, command, description, disabled, destructive, run }, index) => (
-        <div key={label} role="none">
-          {section && (
-            <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-ink-faint">
-              {section}
-            </div>
-          )}
-          {destructive && index > 0 && <div role="separator" className="mx-1 my-1 h-px bg-line" />}
-          <button
-            type="button"
-            role="menuitem"
-            disabled={disabled}
-            tabIndex={-1}
-            onClick={() => {
-              closeAndRestoreFocus();
-              run();
-            }}
-            className={`flex min-h-8 w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left enabled:hover:bg-bg-muted focus-visible:bg-bg-muted disabled:opacity-50 ${destructive ? "text-danger" : ""}`}
-          >
-            <Icon size={14} strokeWidth={1.5} aria-hidden="true" />
-            <span className="shrink-0">{label}</span>
-            {command && <span className="text-ink-soft">/{command}</span>}
-            {description && <span className="ml-auto text-right text-[11.5px] text-ink-soft">{description}</span>}
-          </button>
-        </div>
-      ))}
+      {actions.map(
+        (
+          { label: itemLabel, Icon, section, divider, shortcut, command, description, disabled, destructive, run },
+          index,
+        ) => (
+          <div key={`${itemLabel}:${index}`} role="none">
+            {section && <div className="studio-context-section">{section}</div>}
+            {(divider || (destructive && index > 0 && !section)) && (
+              <div role="separator" className="studio-context-sep" />
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={disabled}
+              tabIndex={-1}
+              data-destructive={destructive ? "true" : undefined}
+              onClick={() => {
+                closeAndRestoreFocus();
+                run();
+              }}
+              className="studio-context-item"
+            >
+              <Icon size={14} strokeWidth={1.65} aria-hidden="true" className="shrink-0" />
+              <span className="shrink-0">{itemLabel}</span>
+              {command && <span className="studio-context-cmd">/{command}</span>}
+              {description && <span className="studio-context-desc">{description}</span>}
+              {shortcut && !description && <kbd className="studio-context-kbd">{shortcut}</kbd>}
+            </button>
+          </div>
+        ),
+      )}
     </div>,
     document.body,
   );

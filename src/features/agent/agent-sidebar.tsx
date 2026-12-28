@@ -1,12 +1,14 @@
+import {createPortal} from "react-dom";
 import { usePapyrusView, usePapyrusHandoff, type Child } from "./papyrus";
 import { PapyrusPanel } from "./PapyrusPanel";
 import {
-  ArrowLeft,
+  History, SquarePen,
   ArrowUp,
   Quote,
   Check,
   ChevronDown,
   Circle,
+  Copy,
   GitFork,
   FileText,
   FolderInput,
@@ -23,6 +25,7 @@ import {
   Paperclip,
   ShieldCheck,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -32,7 +35,6 @@ import { zhCN } from "../../i18n/zh-CN";
 import {
   agentProjectMemoryNotes,
   getAgentSettings,
-  saveEffortOverride,
   attachmentImport,
   skillTreeGet,
   type AgentApproval,
@@ -52,26 +54,25 @@ import {
   reasoningProvider,
   resolveEffort,
 } from "./reasoning-effort";
-import { skillsChangedEvent } from "../skills/store";
+import { skillsChangedEvent } from "./skills-context";
 import { useAgentName } from "../settings/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { FileAreaContextMenu } from "../workspace/file-area-context-menu";
 import { isWorkFileDrag, takeWorkFile } from "../workspace/file-drag";
 import type { EditorContextSnapshot } from "../editor/store";
 import {
-  addReference, imageExtension, mentionSelectionEvent, pastedFiles, pasteFile,
+  addReference, imageExtension, mentionSelectionEvent, mentionWorkFileEvent, pastedFiles, pasteFile,
   referenceLabel, selectedReference, workReference,
 } from "./composer-attachments";
 import { AttachmentThumbnail } from "./attachment-thumbnail";
 import { ComposerOptions } from "./composer-options";
-import { SessionHistory } from "./session-history";
+import { SessionHistory, SessionNavigator } from "./session-history";
 import {
   computeContextBreakdown,
   findArchivedCompactionCutoff,
   formatCompactTokens,
   sliceAfterLatestCompaction,
 } from "./context";
-import { SessionUsageBar } from "./session-usage-bar";
 import { turnUsageFooters, usageText } from "./usage-display";
 import { ContextWindowPopover } from "./context-window-popover";
 import type {
@@ -98,10 +99,8 @@ import { MAX_MESSAGE_ATTACHMENTS } from "./attachments";
 
 const t = zhCN.agent;
 export const agentPrefillEvent = "zembla-agent-prefill";
-const button =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line px-2.5 text-[12px] hover:bg-bg-muted disabled:opacity-50";
 const iconButton =
-  "grid size-8 shrink-0 place-items-center rounded-sm text-ink-soft hover:bg-bg-muted hover:text-ink";
+  "grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-soft transition-colors hover:bg-row-hover hover:text-ink";
 const emptySkills: ScopedSkillItem[] = [];
 const ATTACHMENT_FILTERS = [
   {
@@ -115,7 +114,7 @@ const ATTACHMENT_FILTERS = [
 ];
 type Panel = "history" | "chat";
 
-function AssistantWelcome({
+function ConversationStarters({
   area,
   title,
   showActions,
@@ -128,46 +127,15 @@ function AssistantWelcome({
   onStart: () => void;
   onOrganize: () => void;
 }) {
-  const actionClass =
-    "rounded-lg border border-line bg-bg-subtle px-3.5 py-3 text-left text-[13px] leading-5 transition-colors hover:border-accent/50 hover:text-accent";
-  return (
-    <div className="@container/welcome mx-auto max-w-2xl px-1 py-6">
-      <h3 className="font-serif text-[21px] leading-snug">{t.greeting(title)}</h3>
-      <p className="mt-2 text-[14px] leading-6 text-ink-soft">{t.introductions[area]}</p>
-      {showActions && (
-        <div className="mt-5 grid gap-3 @lg/welcome:grid-cols-2">
-          {area === "preference" ? (
-            <>
-              <button type="button" onClick={onStart} className={actionClass}>
-                <span className="flex items-center gap-2 font-semibold">
-                  <Lightbulb size={16} className="text-accent" aria-hidden="true" />
-                  {t.inspirationName}
-                </span>
-                <span className="mt-1.5 block text-ink-soft">{t.inspirationHint}</span>
-              </button>
-              <button type="button" onClick={onOrganize} className={actionClass}>
-                <span className="flex items-center gap-2 font-semibold">
-                  <FolderInput size={16} className="text-accent" aria-hidden="true" />
-                  {t.slash.organizeName}
-                </span>
-                <span className="mt-1.5 block text-ink-soft">
-                  <code className="mr-2 text-accent">/organize</code>
-                  {t.slash.organizeDesc}
-                </span>
-              </button>
-            </>
-          ) : (
-            <button type="button" onClick={onStart} className={`${actionClass} col-span-full`}>
-              {t.prompts[area]}
-            </button>
-          )}
-        </div>
-      )}
-      <p className="mt-4 text-[12px] leading-5 text-ink-soft">
-        {area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
-      </p>
-    </div>
-  );
+  return <div className="chat-start">
+    <h3><SquarePen aria-hidden="true" size={19}/>{title}</h3>
+    <p>{t.introductions[area]}</p>
+    {showActions&&<div>
+      <button type="button" onClick={onStart}><Lightbulb size={14}/>{area==="preference"?t.inspirationName:t.prompts[area]}</button>
+      {area==="preference"&&<button type="button" onClick={onOrganize}><FolderInput size={14}/>{t.slash.organizeName}</button>}
+    </div>}
+    <small>{area==="manuscript"?t.manuscriptDataScope:t.dataScope}</small>
+  </div>;
 }
 
 export function AgentSidebar({
@@ -186,7 +154,11 @@ export function AgentSidebar({
   onClose,
   expanded = false,
   onToggleExpanded,
+  companion,sessionNav,workTitle,
+  onSettings,
 }: {
+  onSettings:()=>void;sessionNav:HTMLElement|null;workTitle:string;
+  companion?:(paths:string[],review:()=>void)=>React.ReactNode;
   workId: string;
   area: WorkspaceArea;
   folders: WorkFolder[] | null;
@@ -316,6 +288,19 @@ export function AgentSidebar({
     window.addEventListener(mentionSelectionEvent, onMention);
     return () => window.removeEventListener(mentionSelectionEvent, onMention);
   }, [area, busy, canAppend, directory, importingAttachments, loadingSession, onPanelChange, readOnly]);
+  const importWorkFileRef = useRef<(path: string) => Promise<void>>(async () => {});
+  useEffect(() => {
+    function onMentionFile(event: Event) {
+      const detail = (event as CustomEvent<{ area?: WorkspaceArea; path?: string }>).detail;
+      if (!detail?.path || readOnly) return;
+      if (detail.area && detail.area !== area) return;
+      if ((busy && !canAppend) || loadingSession || importingAttachments) directory.getState().start();
+      onPanelChange("chat");
+      void importWorkFileRef.current(detail.path);
+    }
+    window.addEventListener(mentionWorkFileEvent, onMentionFile);
+    return () => window.removeEventListener(mentionWorkFileEvent, onMentionFile);
+  }, [area, busy, canAppend, directory, importingAttachments, loadingSession, onPanelChange, readOnly]);
   const hasProposals = sessionProposals.length > 0;
   const fallback = approvalRequest?.fallback;
   const change = fallback?.change;
@@ -330,8 +315,14 @@ export function AgentSidebar({
     panel: typeof panel;
     onNavigate: typeof onNavigate;
   } | null>(null);
-  const fillWorkspace = expanded && !onToggleExpanded;
-  const sessionTitle = summary?.title ?? (pendingTitle || (fillWorkspace ? title : t.fresh));
+
+  const sessionTitle = summary?.title ?? (pendingTitle || title);
+  useEffect(()=>{
+    if(!expanded||readOnly)return;
+    function start(){directory.getState().start();onPanelChange("chat")}
+    window.addEventListener("zembla-new-session",start);
+    return ()=>window.removeEventListener("zembla-new-session",start);
+  },[directory,expanded,readOnly,onPanelChange]);
 
 
   useEffect(() => () => workspace.reset(), [workspace]);
@@ -408,9 +399,10 @@ export function AgentSidebar({
     followOutput.current = true;
   }, [active, panel]);
   useEffect(() => {
+    if(!expanded) return;
     if (panel === "history" || (panel === "chat" && readOnly)) headerButton.current?.focus();
     else if (panel === "chat") composer.current?.focus();
-  }, [active, panel, readOnly]);
+  }, [active, panel, readOnly, expanded]);
   useEffect(() => {
     const area = output.current;
     if (area && (approvalRequest || followOutput.current)) area.scrollTop = area.scrollHeight;
@@ -555,6 +547,7 @@ export function AgentSidebar({
   }
 
   const attachmentDisabled = (busy && !canAppend) || readOnly || loadingSession || importingAttachments;
+  importWorkFileRef.current = (workPath: string) => importAttachments(undefined, workPath);
   async function importAttachments(files?: File[], workPath?: string) {
     if (attachmentDisabled || store.getState().importingAttachments) return;
     store.setState({ importingAttachments: true, attachmentError: "" });
@@ -685,6 +678,18 @@ export function AgentSidebar({
   }
 
   return (
+    <>
+      {expanded && sessionNav && createPortal(
+        <SessionNavigator
+          directory={directory}
+          workTitle={workTitle}
+          readOnly={readOnly}
+          historyOpen={panel === "history"}
+          onRead={readSession}
+          onPanelChange={onPanelChange}
+        />,
+        sessionNav,
+      )}
     <aside
       id="writing-assistant"
       aria-label={title}
@@ -702,28 +707,28 @@ export function AgentSidebar({
         event.preventDefault();
         onClose();
       }}
-      className={`min-h-0 flex-col bg-bg text-ink ${expanded ? "min-w-0 flex-1" : "w-[clamp(320px,31vw,420px)] shrink-0 border-l border-line"} ${visible ? "flex" : "hidden"}`}
+      className={`studio-chat min-w-0 min-h-0 flex-1 flex-col text-ink ${visible ? "flex" : "hidden"}`}
     >
-      <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-line bg-panel/60 px-3">
+      <header className="flex min-h-10 shrink-0 items-center gap-1 px-3">
         {panel === "chat" && (
           <button
-            ref={fillWorkspace ? headerButton : undefined}
+            ref={headerButton}
             type="button"
             aria-label={t.backToHistory}
             title={t.backToHistory}
             className={iconButton}
             onClick={() => onPanelChange("history")}
           >
-            <ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />
+            <History size={15} strokeWidth={1.65} aria-hidden="true" />
           </button>
         )}
         <h2
-          className="min-w-0 flex-1 truncate pl-1 font-serif text-[16px] font-semibold"
+          className="min-w-0 flex-1 truncate pl-1 text-[12.5px] font-medium text-ink"
           title={panel === "chat" ? sessionTitle : title}
         >
           {panel === "chat" ? sessionTitle : title}
         </h2>
-        {fillWorkspace && panel === "history" && (
+        {panel === "history" && (
           <button
             ref={headerButton}
             type="button"
@@ -732,11 +737,16 @@ export function AgentSidebar({
             className={iconButton}
             onClick={() => readSession(active)}
           >
-            <MessageSquare size={16} strokeWidth={1.6} aria-hidden="true" />
+            <MessageSquare size={15} strokeWidth={1.65} aria-hidden="true" />
+          </button>
+        )}
+        {panel === "chat" && !readOnly && (
+          <button type="button" className={iconButton} aria-label={t.fresh} title={t.fresh} onClick={()=>directory.getState().start()}>
+            <Plus size={15}/>
           </button>
         )}
         {panel === "chat" && (
-          <button type="button" className={button} aria-expanded={decisionsOpen}
+          <button type="button" className="agent-decisions-btn" aria-expanded={decisionsOpen}
             onClick={() => {
               if (!decisionsOpen) {
                 void store.getState().refreshDecisions();
@@ -747,7 +757,7 @@ export function AgentSidebar({
         )}
         <button type="button" title={t.papyrus.title} aria-label={t.papyrus.title} aria-expanded={papyrusOpen}
           className={iconButton} onClick={() => usePapyrusView.setState({work:workId,open:!papyrusOpen})}>
-          <GitFork size={16} aria-hidden="true"/>
+          <GitFork size={15} aria-hidden="true"/>
         </button>
         {onToggleExpanded && (
           <button
@@ -758,22 +768,10 @@ export function AgentSidebar({
             onClick={onToggleExpanded}
           >
             {expanded ? (
-              <Minimize2 size={16} strokeWidth={1.6} aria-hidden="true" />
+              <Minimize2 size={15} strokeWidth={1.65} aria-hidden="true" />
             ) : (
-              <Maximize2 size={16} strokeWidth={1.6} aria-hidden="true" />
+              <Maximize2 size={15} strokeWidth={1.65} aria-hidden="true" />
             )}
-          </button>
-        )}
-        {!fillWorkspace && (
-          <button
-            ref={headerButton}
-            type="button"
-            aria-label={t.close(title)}
-            title={t.close(title)}
-            className={iconButton}
-            onClick={onClose}
-          >
-            <X size={16} strokeWidth={1.6} aria-hidden="true" />
           </button>
         )}
       </header>
@@ -790,56 +788,60 @@ export function AgentSidebar({
           })
         } />}
       {panel === "chat" && decisionsOpen && (
-        <section aria-label={t.decisionsTitle} className="shrink-0 max-h-64 overflow-y-auto border-b border-line p-3 text-[12px]">
-          <p className="mb-2 text-ink-soft">{t.decisionsIntro}</p>
-          {!session && <p className="text-ink-soft">{t.decisionsNeedsSession}</p>}
-          {session && <>
-            <ul className="space-y-2">{(session.decisions ?? []).map((decision) => (
-              <li key={decision.id} className="rounded border border-line p-2">
-                <p className="whitespace-pre-wrap">{decision.content}</p>
-                {!readOnly && <div className="mt-1 flex gap-2">
-                  <button type="button" disabled={busy} className={button} onClick={() => { setEditingDecision(decision.id); setDecisionDraft(decision.content); }}>{t.decisionsEdit}</button>
-                  <button type="button" disabled={busy} className={button} onClick={() => void store.getState().removeDecision(decision.id)}>{t.decisionsRemove}</button>
-                </div>}
-              </li>
-            ))}</ul>
-            {!readOnly && <div className="mt-2 space-y-2">
-              <textarea aria-label={t.decisionsPlaceholder} placeholder={t.decisionsPlaceholder} maxLength={1000} value={decisionDraft} onChange={(event) => setDecisionDraft(event.target.value)} className="w-full rounded border border-line bg-bg p-2" />
-              <button type="button" className={button} disabled={busy || !decisionDraft.trim()} onClick={() => { void store.getState().saveDecision(decisionDraft, editingDecision).then((saved) => { if (saved) { setDecisionDraft(""); setEditingDecision(undefined); } }); }}>{editingDecision ? t.decisionsUpdate : t.decisionsSave}</button>
-              {editingDecision && <button type="button" className={button} onClick={() => { setDecisionDraft(""); setEditingDecision(undefined); }}>{t.decisionsCancel}</button>}
-            </div>}
-          </>}
-          <div className="mt-3 border-t border-line/70 pt-3">
-            <h3 className="font-semibold text-ink">{t.passageSectionTitle}</h3>
-            <p className="mt-1 mb-2 text-ink-soft">{t.passageSectionIntro}</p>
-            {memoryNotesError && <p className="mb-2 text-danger">{memoryNotesError}</p>}
-            {memoryNotes.length === 0 ? (
-              <p className="text-ink-soft">{t.passageEmpty}</p>
-            ) : (
-              <ul className="space-y-2">
-                {memoryNotes.map((note, index) => (
-                  <li key={`${note.path}:${note.start_line}-${note.end_line}:${index}`} className="rounded border border-line p-2">
-                    <p className="font-medium text-ink">{note.summary}</p>
-                    <p className="mt-1 text-ink-soft">“{note.quote}”</p>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-ink-faint">
-                      <span className="truncate font-mono" title={`${note.path}:L${note.start_line}-${note.end_line}`}>
-                        {`${note.path}:L${note.start_line}-${note.end_line}`}
-                      </span>
-                      {!readOnly && (
-                        <button
-                          type="button"
-                          disabled={memoryNotesBusy}
-                          className={button}
-                          onClick={() => void loadMemoryNotes(note)}
-                        >
-                          {t.passageRemove}
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
+        <section aria-label={t.decisionsTitle} className="agent-drawer">
+          <div className="agent-drawer-inner">
+            <p className="text-[12px] text-ink-soft">{t.decisionsIntro}</p>
+            {!session && <p className="text-[12px] text-ink-faint">{t.decisionsNeedsSession}</p>}
+            {session && <>
+              <ul className="space-y-2">{(session.decisions ?? []).map((decision) => (
+                <li key={decision.id} className="agent-drawer-card">
+                  <p className="whitespace-pre-wrap text-[12.5px] text-ink">{decision.content}</p>
+                  {!readOnly && <div className="mt-2 flex gap-2">
+                    <button type="button" disabled={busy} className="agent-btn agent-btn-sm" onClick={() => { setEditingDecision(decision.id); setDecisionDraft(decision.content); }}>{t.decisionsEdit}</button>
+                    <button type="button" disabled={busy} className="agent-btn-ghost agent-btn-sm text-danger" onClick={() => void store.getState().removeDecision(decision.id)}>{t.decisionsRemove}</button>
+                  </div>}
+                </li>
+              ))}</ul>
+              {!readOnly && <div className="space-y-2">
+                <textarea aria-label={t.decisionsPlaceholder} placeholder={t.decisionsPlaceholder} maxLength={1000} value={decisionDraft} onChange={(event) => setDecisionDraft(event.target.value)} className="agent-field" />
+                <div className="flex gap-2">
+                  <button type="button" className="agent-btn-primary agent-btn-sm" disabled={busy || !decisionDraft.trim()} onClick={() => { void store.getState().saveDecision(decisionDraft, editingDecision).then((saved) => { if (saved) { setDecisionDraft(""); setEditingDecision(undefined); } }); }}>{editingDecision ? t.decisionsUpdate : t.decisionsSave}</button>
+                  {editingDecision && <button type="button" className="agent-btn agent-btn-sm" onClick={() => { setDecisionDraft(""); setEditingDecision(undefined); }}>{t.decisionsCancel}</button>}
+                </div>
+              </div>}
+            </>}
+            <div className="border-t border-line pt-3">
+              <h3 className="text-[12.5px] font-semibold text-ink">{t.passageSectionTitle}</h3>
+              <p className="mt-1 mb-2 text-[11.5px] text-ink-soft">{t.passageSectionIntro}</p>
+              {memoryNotesError && <p className="agent-alert mb-2">{memoryNotesError}</p>}
+              {memoryNotes.length === 0 ? (
+                <p className="text-[12px] text-ink-faint">{t.passageEmpty}</p>
+              ) : (
+                <ul className="space-y-2">
+                  {memoryNotes.map((note, index) => (
+                    <li key={`${note.path}:${note.start_line}-${note.end_line}:${index}`} className="agent-drawer-card">
+                      <p className="font-medium text-ink">{note.summary}</p>
+                      <p className="mt-1 text-[12px] text-ink-soft">“{note.quote}”</p>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-ink-faint">
+                        <span className="truncate font-mono" title={`${note.path}:L${note.start_line}-${note.end_line}`}>
+                          {`${note.path}:L${note.start_line}-${note.end_line}`}
+                        </span>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            disabled={memoryNotesBusy}
+                            className="agent-btn-ghost agent-btn-sm text-danger"
+                            onClick={() => void loadMemoryNotes(note)}
+                          >
+                            {t.passageRemove}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         </section>
       )}
@@ -866,7 +868,7 @@ export function AgentSidebar({
               const area = event.currentTarget;
               followOutput.current = area.scrollHeight - area.clientHeight - area.scrollTop < 48;
             }}
-            className="selectable min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5"
+            className="chat-feed selectable min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
             <div role="log" aria-label={t.output} aria-busy={busy} className="space-y-5">
               {session?.has_more && (session.oldest_seq ?? 0) > 0 && (
@@ -875,7 +877,7 @@ export function AgentSidebar({
                     type="button"
                     disabled={busy || loadingOlder}
                     onClick={() => void store.getState().loadOlder()}
-                    className="rounded-full border border-line bg-bg-subtle px-3 py-1 text-[11.5px] text-ink-soft hover:border-accent/40 hover:text-ink disabled:opacity-50"
+                    className="agent-pill-btn disabled:opacity-50"
                   >
                     {loadingOlder
                       ? t.loadingOlderMessages
@@ -884,7 +886,7 @@ export function AgentSidebar({
                 </div>
               )}
               {!messages.length && !busy && !loadingSession && (
-                <AssistantWelcome
+                <ConversationStarters
                   area={area}
                   title={title}
                   showActions={!readOnly && !message && (ready || area === "preference")}
@@ -941,31 +943,33 @@ export function AgentSidebar({
               <section
                 aria-label={t.pendingApproval}
                 aria-live="polite"
-                className="rounded-lg border border-line bg-bg-subtle p-3"
+                className={`agent-card ${change?.kind === "trash" ? "agent-card-danger" : "agent-card-accent"}`}
               >
-                <h3 className="flex items-center gap-2 text-[13px] font-semibold">
-                  <ShieldCheck size={15} className="text-accent" aria-hidden="true" />
-                  {(approvalRequest.tool === "update_agent_memory" || approvalRequest.tool === "propose_work_decision" || approvalRequest.tool === "record_project_passage")
-                    ? t.tools[approvalRequest.tool]
-                    : change
-                      ? t.proposal[change.kind]
-                      : t.tools[approvalRequest.tool]}
+                <div className="agent-card-head">
+                  <h3 className="agent-card-title">
+                    <ShieldCheck
+                      size={15}
+                      className={change?.kind === "trash" ? "text-danger" : "text-accent"}
+                      aria-hidden="true"
+                    />
+                    {(approvalRequest.tool === "update_agent_memory" || approvalRequest.tool === "propose_work_decision" || approvalRequest.tool === "record_project_passage")
+                      ? t.tools[approvalRequest.tool]
+                      : change
+                        ? t.proposal[change.kind]
+                        : t.tools[approvalRequest.tool]}
+                  </h3>
                   {fallback && (
-                    <span className="ml-auto shrink-0 text-[11px] text-accent">
-                      {t.reviewNeeded}
-                    </span>
+                    <span className="agent-pill agent-pill-accent">{t.reviewNeeded}</span>
                   )}
-                </h3>
-                <p className="mt-2 rounded-sm bg-bg px-2 py-1.5 font-mono text-[12px] wrap-anywhere">
-                  {approvalRequest.target}
-                </p>
+                </div>
+                <p className="agent-target-pill">{approvalRequest.target}</p>
                 {fallback && fallback.reason !== approvalHint && (
-                  <p className="mt-2 border-l-2 border-accent/60 pl-2 text-[13px] leading-5 wrap-anywhere">
+                  <p className="mt-2.5 border-l-2 border-accent/60 pl-2.5 text-[12.5px] leading-5 wrap-anywhere text-ink">
                     {fallback.reason}
                   </p>
                 )}
                 {change && (
-                  <div className="mt-3 space-y-2">
+                  <div className="mt-2.5 space-y-2">
                     <ChangePreview
                       proposal={change}
                       creationLabel={
@@ -978,13 +982,13 @@ export function AgentSidebar({
                     />
                   </div>
                 )}
-                <p className="mt-2 text-[12px] leading-5 text-ink-soft">
+                <p className="mt-2.5 text-[12px] leading-5 text-ink-soft">
                   {approvalHint}
                 </p>
-                <div className="mt-3 flex justify-end gap-2">
+                <div className="agent-card-actions">
                   <button
                     type="button"
-                    className={button}
+                    className="agent-btn"
                     onClick={() => approvalRequest.decide(false)}
                   >
                     {t.deny}
@@ -992,7 +996,7 @@ export function AgentSidebar({
                   <button
                     type="button"
                     disabled={readOnly && approvalRequest.tool !== "update_agent_memory"}
-                    className={`h-8 rounded-sm px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50 ${change?.kind === "trash" ? "bg-danger" : "bg-accent"}`}
+                    className={change?.kind === "trash" ? "agent-btn-danger" : "agent-btn-primary"}
                     onClick={() => approvalRequest.decide(true)}
                   >
                     {approvalRequest.tool === "propose_work_decision"
@@ -1015,6 +1019,7 @@ export function AgentSidebar({
                 disabled={readOnly}
               />
             )}
+            {hasProposals && <div data-review/>}
             {sessionProposals.length === 1 && sessionProposals[0] && (
               <Proposal
                 key={sessionProposals[0].id}
@@ -1064,15 +1069,16 @@ export function AgentSidebar({
               </p>
             )}
             {error && (
-              <p
-                role="alert"
-                className="rounded-sm bg-danger/5 px-3 py-2 text-[12px] wrap-anywhere text-danger"
-              >
+              <p role="alert" className="agent-alert">
                 {error}
               </p>
             )}
             {loadingSession && error && (
-              <button type="button" className={button} onClick={() => void store.getState().load()}>
+              <button
+                type="button"
+                className="agent-btn"
+                onClick={() => void store.getState().load()}
+              >
                 {t.retryHistory}
               </button>
             )}
@@ -1084,12 +1090,12 @@ export function AgentSidebar({
               !approvalRequest &&
               !userQuestion &&
               !hasProposals && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/45 px-3 py-2 text-[12px]">
-                  <span className="text-ink">{t.continueBannerTitle}</span>
+                <div className="agent-banner">
+                  <span>{t.continueBannerTitle}</span>
                   <button
                     type="button"
                     onClick={() => submitPrompt(t.continuePrompt, [], "resume")}
-                    className="shrink-0 rounded-sm bg-accent px-2.5 py-1 font-medium text-white hover:opacity-90"
+                    className="agent-btn-primary agent-btn-sm"
                   >
                     {t.continueButton}
                   </button>
@@ -1099,7 +1105,7 @@ export function AgentSidebar({
 
           <form
             key={`composer:${viewKey}`}
-            className="shrink-0 space-y-2 border-t border-line bg-bg-subtle/55 px-3 pt-3 pb-2"
+            className="studio-composer shrink-0 space-y-2"
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;
@@ -1116,7 +1122,7 @@ export function AgentSidebar({
             }}
           >
             {queue.length > 0 && (
-              <section aria-label={t.queued(queue.length)} className="space-y-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-[12px]">
+              <section aria-label={t.queued(queue.length)} className="agent-queue space-y-1">
                 <div className="flex items-center justify-between px-1 font-medium text-ink-soft">
                   <span>{queuePaused ? t.queuePaused : t.queued(queue.length)}</span>
                   {!busy && !hasProposals && !readOnly && (
@@ -1126,17 +1132,17 @@ export function AgentSidebar({
                 <ol className="max-h-28 overflow-auto">
                   {queue.map((item, index) => (
                     <li key={item.id} className="flex items-center gap-2 px-1 py-0.5">
-                      <span className="shrink-0 text-ink-soft">{item.mode === "steer" ? t.steer : index + 1}</span>
+                      <span className="shrink-0 text-ink-faint">{item.mode === "steer" ? t.steer : index + 1}</span>
                       <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
                       {item.attachments.length > 0 && <Paperclip size={13} />}
                       {item.mode === "queue" && canAppend && steerable && !pendingModel && !queuePaused && !readOnly && (
                         <button type="button" title={t.steerHint} aria-label={t.steerItemLabel(item.text)}
-                          className="rounded p-1 text-accent hover:bg-accent-soft" onClick={() => store.getState().promoteQueued(item)}>
-                          <ArrowUp size={14} />
+                          className="rounded-md p-1 text-accent hover:bg-accent-soft" onClick={() => store.getState().promoteQueued(item)}>
+                          <ArrowUp size={13} />
                         </button>
                       )}
                       <button type="button" aria-label={t.removeQueued} title={t.removeQueued}
-                        className="rounded p-1 text-ink-soft hover:bg-bg-muted hover:text-danger" disabled={processing.includes(item)}
+                        className="rounded-md p-1 text-ink-soft hover:bg-row-hover hover:text-danger" disabled={processing.includes(item)}
                         onClick={() => store.getState().removeQueued(item)}><X size={13} /></button>
                     </li>
                   ))}
@@ -1150,7 +1156,7 @@ export function AgentSidebar({
                   ? t.readOnlyHistory
                   : preferences && !selected
                     ? t.endpointChanged
-                    : configError || (providers.length ? t.setup : t.noModels)}
+                    : <button type="button" className="configure-model" onClick={onSettings}>{configError || (providers.length ? t.setup : t.noModels)}</button>}
               </p>
             )}
             {hasProposals && (
@@ -1159,7 +1165,7 @@ export function AgentSidebar({
               </p>
             )}
             <div
-              className="relative rounded-lg border border-line bg-bg transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/10"
+              className="composer-card relative rounded-2xl border border-line bg-bg transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/10"
               onDragOver={(event) => {
                 if (!isWorkFileDrag(event.dataTransfer) && !event.dataTransfer.types.includes("Files")) return;
                 event.preventDefault();
@@ -1190,11 +1196,9 @@ export function AgentSidebar({
                 <div
                   role="listbox"
                   aria-label={t.slash.menuLabel}
-                  className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-56 overflow-y-auto rounded-lg border border-line bg-bg p-1 shadow-pop"
+                  className="agent-popover inset-x-0 max-h-56 overflow-y-auto p-1.5"
                 >
-                  <div className="px-2 py-1 text-[11px] font-medium text-ink-faint">
-                    {t.slash.menuLabel}
-                  </div>
+                  <div className="agent-popover-group-title">{t.slash.menuLabel}</div>
                   {filteredSlashEntries.map((item, idx) => {
                     const selectedItem = idx === safeSlashIdx;
                     return (
@@ -1207,18 +1211,14 @@ export function AgentSidebar({
                           event.preventDefault();
                           applySlashCompletion(item.command);
                         }}
-                        className={`flex w-full flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors ${
-                          selectedItem ? "bg-accent-soft text-accent" : "text-ink hover:bg-bg-subtle"
-                        }`}
+                        className="agent-popover-option flex-col items-stretch gap-0.5 py-1.5"
                       >
                         <div className="flex items-center justify-between gap-2 text-[12.5px]">
                           <span className="font-medium">
                             <span className="font-mono">/{item.command}</span>
-                            <span className="ml-1.5 text-ink-soft">· {item.name}</span>
+                            <span className="ml-1.5 opacity-75">· {item.name}</span>
                           </span>
-                          <span className="shrink-0 rounded-sm border border-line bg-bg px-1.5 py-0.5 text-[10.5px] text-ink-soft">
-                            {item.badge}
-                          </span>
+                          <span className="agent-pill">{item.badge}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[11px] text-ink-soft">
                           <span className="truncate">{item.description || item.breadcrumb}</span>
@@ -1352,7 +1352,7 @@ export function AgentSidebar({
                 title={area === "manuscript" ? t.manuscriptDataScope : t.dataScope}
                 className="block min-h-18 max-h-[min(26vh,176px)] w-full resize-none [field-sizing:content] bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-6 text-ink outline-none placeholder:text-ink-soft"
               />
-              <div className="@container/composer relative z-10 flex items-center justify-between gap-1 px-2 pb-2">
+              <div className="composer-tools @container/composer relative z-10 flex items-center justify-between gap-1 px-2 pb-2">
                 <button
                   type="button"
                   aria-label={t.addContext}
@@ -1406,15 +1406,6 @@ export function AgentSidebar({
                   model={model}
                   effort={effort}
                   effortChoices={effortChoices}
-                  profileName={effortProfile?.name ?? zhCN.agent.effortUnknownProvider}
-                  profileNote={directProfile?.note || undefined}
-                  inferred={!!effortProfile && !directProfile}
-                  editableEfforts={editableEfforts}
-                  hasEffortOverride={overrideEfforts !== null}
-                  onEffortOverride={async (levels) => {
-                    await saveEffortOverride(providerId, endpoint, model, levels);
-                    window.dispatchEvent(new Event(agentSettingsChanged));
-                  }}
                   disabled={(busy && !canAppend) || readOnly || loadingSession}
                   onModel={(id, name) => {
                     if (id === providerId && name === model) return;
@@ -1439,6 +1430,7 @@ export function AgentSidebar({
                   }}
                 />
                 <ContextWindowPopover
+                  activePath={activePath}
                   model={model}
                   breakdown={contextBreakdown}
                   telemetry={telemetry}
@@ -1465,27 +1457,21 @@ export function AgentSidebar({
                     aria-label={t.send}
                     title={running ? t.queueHint : t.sendShortcut}
                     disabled={!sendEnabled}
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-colors hover:opacity-90 disabled:bg-bg-muted disabled:text-ink-soft"
+                    className="composer-send"
                   >
                     <ArrowUp size={17} aria-hidden="true" />
                   </button>
                 )}
               </div>
             </div>
-            {activePath && (
-              <span
-                title={activePath}
-                className="flex min-w-0 flex-1 items-center justify-end gap-1.5 pr-1 text-[12px] text-ink-soft"
-              >
-                <FileText size={13} className="shrink-0" aria-hidden="true" />
-                <span className="truncate">{activePath.split("/").at(-1)}</span>
-              </span>
-            )}
           </form>
-          <SessionUsageBar telemetry={telemetry} />
         </>
       )}
     </aside>
+    {companion?.(sessionProposals.map(item=>item.path),()=>{
+      onPanelChange("chat");
+      requestAnimationFrame(()=>document.querySelector("#writing-assistant [data-review]")?.scrollIntoView({block:"center"}));
+    })}</>
   );
 }
 
@@ -1573,7 +1559,7 @@ function Messages({
           <button
             type="button"
             onClick={() => setShowArchived((prev) => !prev)}
-            className="rounded-full border border-line bg-bg-subtle px-3 py-1 text-[11.5px] text-ink-soft hover:border-accent/40 hover:text-ink"
+            className="agent-pill-btn"
           >
             {showArchived ? t.hideArchivedMessages : t.showArchivedMessages(archivedCutoff)}
           </button>
@@ -1615,8 +1601,8 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
   if (!rec) return null;
   const tc = t.contextWindow;
   return (
-    <details className="group my-1 rounded-lg border border-line bg-bg-subtle/60 px-3 py-2 text-[12px]">
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-soft hover:text-ink [&::-webkit-details-marker]:hidden">
+    <details className="agent-compaction group">
+      <summary>
         <span className="h-px flex-1 bg-line" aria-hidden="true" />
         <span className="shrink-0 font-medium text-accent">{tc.dividerTitle}</span>
         <span className="shrink-0 text-[11px] tabular-nums text-ink-soft">
@@ -1636,9 +1622,7 @@ function CompactionDivider({ entry }: { entry: AgentMessage }) {
         />
         <span className="h-px flex-1 bg-line" aria-hidden="true" />
       </summary>
-      <div className="mt-2 rounded-md border border-line/70 bg-bg px-3 py-2 text-[12px] leading-5 whitespace-pre-wrap text-ink-soft">
-        {rec.summary}
-      </div>
+      <div className="agent-compaction-body">{rec.summary}</div>
     </details>
   );
 }
@@ -1654,48 +1638,67 @@ function Message({
   assistantTitle: string;
   references: ReferenceView;
 }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement }>();
   return (
-    <article
-      className={
-        entry.role === "user"
-          ? "ml-auto w-fit max-w-[94%] rounded-lg rounded-br-sm bg-accent-soft px-3.5 py-2.5"
-          : "px-1"
-      }
-    >
-      <h3
-        className={
-          entry.role === "user" ? "sr-only" : "mb-1.5 text-[12px] font-semibold text-accent"
-        }
+    <>
+      <article
+        className={entry.role === "user" ? "chat-bubble" : "px-1"}
+        onContextMenu={(event) => {
+          if (event.shiftKey) return;
+          const selectedText = window.getSelection()?.toString().trim();
+          if (selectedText) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu({ x: event.clientX, y: event.clientY, trigger: event.currentTarget });
+        }}
       >
-        {entry.role === "user" ? t.user : assistantTitle}
-      </h3>
-      {entry.role === "assistant" && entry.reasoning && (
-        <div className="mb-2">
-          <ThinkingBlock content={entry.reasoning} references={references} />
-        </div>
-      )}
-      <div className="text-[14px] leading-6">
-        {entry.role === "user" ? (
-          <p className="wrap-anywhere whitespace-pre-wrap">{entry.content}</p>
-        ) : (
-          <MessageMarkdown content={entry.content} references={references} />
+        <h3 className="sr-only">{entry.role === "user" ? t.user : assistantTitle}</h3>
+        {entry.role === "assistant" && entry.reasoning && (
+          <div className="mb-2.5">
+            <ThinkingBlock content={entry.reasoning} references={references} />
+          </div>
         )}
-      </div>
-      {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (
-        <ul aria-label={t.attachments} className="mt-2 flex flex-wrap items-center gap-2">
-          {entry.attachments.map((item, index) => (
-            <li
-              key={item.path + ":" + index}
-              className={item.kind === "image"
-                ? undefined
-                : "flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line bg-bg/70 px-2 py-1 text-[11.5px] text-ink-soft"}
-            >
-              <AttachmentSummary workId={workId} item={item} />
-            </li>
-          ))}
-        </ul>
+        <div className="text-[14px] leading-7">
+          {entry.role === "user" ? (
+            <p className="wrap-anywhere whitespace-pre-wrap">{entry.content}</p>
+          ) : (
+            <MessageMarkdown content={entry.content} references={references} />
+          )}
+        </div>
+        {entry.role === "user" && entry.attachments && entry.attachments.length > 0 && (
+          <ul aria-label={t.attachments} className="mt-2 flex flex-wrap items-center gap-2">
+            {entry.attachments.map((item, index) => (
+              <li
+                key={item.path + ":" + index}
+                className={
+                  item.kind === "image"
+                    ? undefined
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-line bg-bg/80 px-2 py-1 text-[11.5px] text-ink-soft"
+                }
+              >
+                <AttachmentSummary workId={workId} item={item} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </article>
+      {menu && (
+        <FileAreaContextMenu
+          {...menu}
+          label={t.messageMenu}
+          onClose={() => setMenu(undefined)}
+          actions={[
+            {
+              label: t.copyMessage,
+              Icon: Copy,
+              run: () => {
+                void navigator.clipboard?.writeText(entry.content).catch(() => {});
+              },
+            },
+          ]}
+        />
       )}
-    </article>
+    </>
   );
 }
 
@@ -1813,13 +1816,13 @@ function UserQuestionCard({
     <section
       aria-label={t.questionTitle}
       aria-live="polite"
-      className="space-y-3 rounded-lg border border-accent/40 bg-bg-subtle p-3.5"
+      className="agent-card agent-card-accent space-y-3"
     >
-      <h3 className="flex items-center gap-2 text-[13px] font-semibold">
+      <h3 className="agent-card-title">
         <HelpCircle size={15} className="text-accent" aria-hidden="true" />
         {t.questionTitle}
       </h3>
-      <p className="text-[14px] leading-6 text-ink">{request.question}</p>
+      <p className="text-[13.5px] leading-6 text-ink">{request.question}</p>
       {request.options && request.options.length > 0 && (
         <div className="space-y-1.5">
           {request.options.map((option) => {
@@ -1832,15 +1835,11 @@ function UserQuestionCard({
                 aria-pressed={active}
                 disabled={disabled}
                 onClick={() => toggleOption(option.label)}
-                className={`w-full rounded-sm border px-2.5 py-2 text-left transition-colors ${
-                  active
-                    ? "border-accent bg-accent-soft text-accent"
-                    : "border-line bg-bg text-ink hover:bg-bg-muted"
-                }`}
+                className="agent-option"
               >
-                <span className="block text-[13px] font-medium">{option.label}</span>
+                <span className="block text-[12.5px] font-medium">{option.label}</span>
                 {option.description && (
-                  <span className="mt-0.5 block text-[11px] text-ink-soft">
+                  <span className="mt-0.5 block text-[11.5px] text-ink-soft">
                     {option.description}
                   </span>
                 )}
@@ -1856,13 +1855,13 @@ function UserQuestionCard({
           disabled={disabled}
           onChange={(event) => setDraft({ customText: event.currentTarget.value })}
           placeholder={t.customAnswerPlaceholder}
-          className="w-full rounded-sm border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
+          className="agent-field"
         />
       )}
-      <div className="flex justify-end gap-2">
+      <div className="agent-card-actions">
         <button
           type="button"
-          className={button}
+          className="agent-btn"
           onClick={() => respond({ answered: false, skipped: true })}
         >
           {t.skipQuestion}
@@ -1870,7 +1869,7 @@ function UserQuestionCard({
         <button
           type="button"
           disabled={!canSubmit}
-          className="h-8 rounded-sm bg-accent px-3 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
+          className="agent-btn-primary"
           onClick={() =>
             respond({
               answered: true,
@@ -1894,15 +1893,27 @@ function ChangePreview({
   creationLabel?: string;
 }) {
   if (proposal.diff) {
+    const lines = proposal.diff.split("\n");
     return (
-      <div className="min-w-0">
-        <p className="mb-1 text-[11px] text-ink-soft">{t.diff}</p>
-        <pre
-          tabIndex={0}
-          aria-label={t.diff}
-          className="max-h-48 overflow-auto rounded-sm border border-line bg-bg p-2 font-mono text-[12px] break-words whitespace-pre-wrap"
-        >
-          {proposal.diff}
+      <div className="studio-diff-block">
+        <p className="studio-diff-label">{t.diff}</p>
+        <pre tabIndex={0} aria-label={t.diff} className="studio-diff-pre">
+          {lines.map((line, idx) => {
+            const cls =
+              line.startsWith("@@")
+                ? "studio-diff-hunk"
+                : line.startsWith("+") && !line.startsWith("+++")
+                  ? "studio-diff-add"
+                  : line.startsWith("-") && !line.startsWith("---")
+                    ? "studio-diff-del"
+                    : "";
+            return (
+              <span key={idx} className={`studio-diff-line ${cls}`}>
+                {line}
+                {idx < lines.length - 1 ? "\n" : ""}
+              </span>
+            );
+          })}
         </pre>
       </div>
     );
@@ -1915,13 +1926,9 @@ function ChangePreview({
       ].map(
         ({ label, text }) =>
           text !== null && (
-            <div key={label} className="min-w-0">
-              <p className="mb-1 text-[11px] text-ink-soft">{label}</p>
-              <pre
-                tabIndex={0}
-                aria-label={label}
-                className="max-h-36 overflow-auto rounded-sm border border-line bg-bg p-2 text-[12px] break-words whitespace-pre-wrap"
-              >
+            <div key={label} className="studio-diff-block">
+              <p className="studio-diff-label">{label}</p>
+              <pre tabIndex={0} aria-label={label} className="studio-diff-pre studio-diff-plain">
                 {text || t.emptyDocument}
               </pre>
             </div>
@@ -1946,18 +1953,17 @@ function TrashConfirmDialog({
 }) {
   const titleId = useId();
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="m-auto w-[calc(100%_-_3rem)] max-w-[460px] rounded-[10px] border border-line bg-bg p-6 text-ink shadow-pop backdrop:bg-ink/35"
-    >
-      <h4 id={titleId} className="text-[15px] font-semibold">
-        {t.confirmTrash}
-      </h4>
-      <p className="mt-2 text-[12px] text-ink-soft">{t.trashDescription}</p>
-      <p className="mt-2 rounded-sm bg-bg-subtle px-3 py-2 text-[12px] break-all">{path}</p>
-      <div className="mt-4 flex justify-end gap-2">
-        <button type="button" onClick={() => dialogRef.current?.close()} className={button}>
+    <dialog ref={dialogRef} aria-labelledby={titleId} className="studio-dialog">
+      <div className="studio-dialog-head">
+        <div className="studio-dialog-icon studio-dialog-icon-danger">
+          <Trash2 size={16} aria-hidden="true" />
+        </div>
+        <h4 id={titleId}>{t.confirmTrash}</h4>
+      </div>
+      <p className="studio-dialog-desc">{t.trashDescription}</p>
+      <p className="studio-dialog-box font-mono break-all">{path}</p>
+      <div className="studio-dialog-actions">
+        <button type="button" onClick={() => dialogRef.current?.close()} className="agent-btn">
           {t.cancelTrash}
         </button>
         <button
@@ -1967,7 +1973,7 @@ function TrashConfirmDialog({
             dialogRef.current?.close();
             onConfirm();
           }}
-          className="h-8 rounded-sm bg-danger px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50"
+          className="agent-btn-danger"
         >
           {t.confirmTrash}
         </button>
@@ -1993,27 +1999,25 @@ function Proposal({
   return (
     <section
       aria-label={title}
-      className="space-y-3 rounded-lg border border-line bg-bg-subtle/60 px-3.5 py-3"
+      className={`agent-card ${isTrash ? "agent-card-danger" : "agent-card-accent"}`}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="agent-card-head">
         <div className="min-w-0">
-          <h3 className="font-serif text-[16px] font-semibold">{title}</h3>
-          <p className="mt-1 text-[12px] wrap-anywhere text-ink-soft">
-            {formatProposalPath(proposal)}
-          </p>
+          <h3 className="agent-card-title">{title}</h3>
+          <p className="agent-card-path">{formatProposalPath(proposal)}</p>
         </div>
-        <span className="shrink-0 rounded-full bg-accent-soft px-2 py-1 text-[11px] font-semibold text-accent">
+        <span className={`agent-pill ${isTrash ? "agent-pill-danger" : "agent-pill-accent"}`}>
           {t.pendingApproval}
         </span>
       </div>
       {proposal.recovery_blocked && (
-        <p role="alert" className="text-[12px] text-danger">
-          上次处理可能中断，或文件已发生变化。请先检查文件；这条修改不能直接应用，可查看预览后舍弃并重新生成。
+        <p role="alert" className="agent-alert mt-2.5">
+          {t.recoveryBlocked}
         </p>
       )}
       <ChangePreview proposal={proposal} />
-      <div className="flex justify-end gap-2">
-        <button type="button" disabled={disabled} onClick={() => onDecide()} className={button}>
+      <div className="agent-card-actions">
+        <button type="button" disabled={disabled} onClick={() => onDecide()} className="agent-btn">
           {t.discard}
         </button>
         {isTrash ? (
@@ -2021,7 +2025,7 @@ function Proposal({
             type="button"
             disabled={disabled || readOnly || proposal.recovery_blocked}
             onClick={() => trashDialog.current?.showModal()}
-            className={button}
+            className="agent-btn-danger"
           >
             {t.reviewTrash}
           </button>
@@ -2030,7 +2034,7 @@ function Proposal({
             type="button"
             disabled={disabled || readOnly || proposal.recovery_blocked}
             onClick={() => onDecide({ kind: "write" })}
-            className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
+            className="agent-btn-primary"
           >
             {proposalConfirmLabel(proposal.kind)}
           </button>
@@ -2065,20 +2069,20 @@ function ChangeSetItem({
   const hasPreview = Boolean(proposal.diff || proposal.before !== null || proposal.after !== null);
 
   return (
-    <li className="space-y-2 rounded-md border border-line bg-bg px-3 py-2.5">
+    <li className="agent-changeset-item space-y-2">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <span className="inline-block rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-soft">
+          <span className={`agent-pill ${isTrash ? "agent-pill-danger" : ""}`}>
             {t.proposal[proposal.kind]}
           </span>
-          <p className="mt-1 text-[12px] wrap-anywhere text-ink">{formatProposalPath(proposal)}</p>
+          <p className="agent-card-path">{formatProposalPath(proposal)}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             disabled={disabled}
             onClick={() => onDecide()}
-            className="rounded-sm border border-line px-2 py-1 text-[11px] text-ink-soft hover:bg-bg-muted disabled:opacity-50"
+            className="agent-btn agent-btn-sm"
           >
             {t.discardItem}
           </button>
@@ -2087,7 +2091,7 @@ function ChangeSetItem({
               type="button"
               disabled={disabled || readOnly || proposal.recovery_blocked}
               onClick={() => trashDialog.current?.showModal()}
-              className="rounded-sm border border-danger/40 px-2 py-1 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
+              className="agent-btn-danger agent-btn-sm"
             >
               {t.reviewTrash}
             </button>
@@ -2096,7 +2100,7 @@ function ChangeSetItem({
               type="button"
               disabled={disabled || readOnly || proposal.recovery_blocked}
               onClick={() => onDecide({ kind: "write" })}
-              className="rounded-sm bg-accent px-2 py-1 text-[11px] text-white hover:opacity-90 disabled:opacity-50"
+              className="agent-btn-primary agent-btn-sm"
             >
               {t.applyItem}
             </button>
@@ -2104,11 +2108,13 @@ function ChangeSetItem({
         </div>
       </div>
       {proposal.recovery_blocked && (
-        <p role="alert" className="text-[12px] text-danger">上次处理可能中断，或文件已变化。请检查文件；此修改不能直接应用，可查看预览后舍弃并重新生成。</p>
+        <p role="alert" className="agent-alert">
+          {t.recoveryBlocked}
+        </p>
       )}
       {hasPreview && (
         <details className="text-[12px]">
-          <summary className="cursor-pointer text-[11px] text-ink-soft hover:text-ink">
+          <summary className="cursor-pointer text-[11.5px] font-medium text-ink-soft hover:text-ink">
             {t.diff}
           </summary>
           <div className="mt-2 space-y-2">
@@ -2132,28 +2138,22 @@ function ChangeSetItem({
 function PlanCard({ plan }: { plan: AgentPlan }) {
   const doneCount = plan.steps.filter((step) => step.status === "done").length;
   return (
-    <details
-      open
-      aria-label={plan.title ?? t.planTitle}
-      className="group rounded-lg border border-line bg-bg-subtle/60 text-ink"
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-semibold hover:bg-bg-muted [&::-webkit-details-marker]:hidden">
+    <details open aria-label={plan.title ?? t.planTitle} className="agent-plan group">
+      <summary>
         <ListChecks size={14} className="shrink-0 text-accent" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{plan.title ?? t.planTitle}</span>
-        <span className="shrink-0 rounded-sm bg-bg px-1.5 py-0.5 text-[11px] font-normal text-ink-soft">
-          {t.planProgress(doneCount, plan.steps.length)}
-        </span>
+        <span className="agent-pill tabular-nums">{t.planProgress(doneCount, plan.steps.length)}</span>
         <ChevronDown
           size={13}
-          className="shrink-0 text-ink-soft transition-transform group-open:rotate-180"
+          className="shrink-0 text-ink-faint transition-transform group-open:rotate-180"
           aria-hidden="true"
         />
       </summary>
-      <ul className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-[12px]">
+      <ul className="agent-plan-steps">
         {plan.steps.map((step, index) => (
           <li key={`${index}-${step.title}`} className="flex items-start gap-2">
             {step.status === "done" ? (
-              <Check size={13} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+              <Check size={13} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
             ) : step.status === "in_progress" ? (
               <LoaderCircle
                 size={13}
@@ -2168,7 +2168,7 @@ function PlanCard({ plan }: { plan: AgentPlan }) {
             <span
               className={`min-w-0 flex-1 wrap-anywhere ${
                 step.status === "done" || step.status === "skipped"
-                  ? "text-ink-soft line-through"
+                  ? "text-ink-faint line-through"
                   : step.status === "in_progress"
                     ? "font-medium text-ink"
                     : "text-ink-soft"
@@ -2206,18 +2206,18 @@ function ChangeSetPanel({
   return (
     <section
       aria-label={title}
-      className="space-y-3 rounded-lg border border-line bg-bg-subtle/60 px-3.5 py-3"
+      className={`agent-card ${hasTrash ? "agent-card-danger" : "agent-card-accent"}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-serif text-[16px] font-semibold">{title}</h3>
-        <span className="shrink-0 rounded-full bg-accent-soft px-2 py-1 text-[11px] font-semibold text-accent">
+      <div className="agent-card-head">
+        <h3 className="agent-card-title">{title}</h3>
+        <span className={`agent-pill ${hasTrash ? "agent-pill-danger" : "agent-pill-accent"}`}>
           {t.pendingApproval}
         </span>
       </div>
       {hasTrash && (
-        <p className="text-[12px] text-danger">{t.trashRequiresIndividualConfirm}</p>
+        <p className="mt-2 text-[12px] text-danger">{t.trashRequiresIndividualConfirm}</p>
       )}
-      <ul className="space-y-2">
+      <ul className="agent-changeset-list">
         {proposals.map((item) => (
           <ChangeSetItem
             key={item.id}
@@ -2228,12 +2228,12 @@ function ChangeSetPanel({
           />
         ))}
       </ul>
-      <div className="flex justify-end gap-2">
+      <div className="agent-card-actions">
         <button
           type="button"
           disabled={disabled}
           onClick={() => onDecideAll(false)}
-          className={button}
+          className="agent-btn"
         >
           {t.discardAll}
         </button>
@@ -2242,7 +2242,7 @@ function ChangeSetPanel({
             type="button"
             disabled={disabled || readOnly}
             onClick={() => onDecideAll(true)}
-            className="h-8 rounded-sm bg-accent px-2.5 text-[12px] text-white hover:opacity-90 disabled:opacity-50"
+            className="agent-btn-primary"
           >
             {t.applyAll}
           </button>

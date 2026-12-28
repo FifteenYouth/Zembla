@@ -81,23 +81,19 @@ export function AnnotationsPanel({
     <section
       aria-label={ta.heading}
       data-testid="editor-annotations-panel"
-      className="shrink-0 border-b border-line bg-panel/45 px-6 py-1.5 text-[12px]"
+      className="shrink-0 border-b border-line bg-panel/50 px-6 py-1.5 text-[12px]"
     >
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent"
+          className="inline-flex items-center gap-1.5 font-medium text-ink transition-colors hover:text-accent"
         >
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <MessageSquareText size={13} className="text-accent" />
           <span>{ta.heading}</span>
-          <span
-            className={`rounded-sm px-1.5 py-0.5 text-[11px] ${
-              openCount > 0 ? "bg-accent-soft text-accent" : "bg-bg-muted text-ink-soft"
-            }`}
-          >
+          <span className={`agent-pill ${openCount > 0 ? "agent-pill-accent" : ""}`}>
             {badgeText}
           </span>
         </button>
@@ -105,24 +101,22 @@ export function AnnotationsPanel({
 
       {expanded && (
         <div className="mt-2 max-h-48 space-y-2 overflow-y-auto pb-1">
-          {error && <p className="text-[11.5px] text-danger">{error}</p>}
+          {error && <p className="agent-alert">{error}</p>}
           {items.map((item) => (
             <div
               key={item.id}
-              className={`rounded-sm border border-line/80 bg-bg px-2.5 py-2 ${
-                item.resolved ? "opacity-65" : ""
-              }`}
+              className={`agent-drawer-card ${item.resolved ? "opacity-65" : ""}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="rounded-sm bg-bg-subtle px-1.5 py-0.5 text-[10.5px] text-ink-soft">
+                  <span className="agent-pill">
                     {item.author === "user" ? ta.authorUser : ta.authorAgent}
                   </span>
                   {item.line > 0 && (
                     <button
                       type="button"
                       onClick={() => onJumpToLine(item.line)}
-                      className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent hover:opacity-85"
+                      className="agent-pill agent-pill-accent hover:opacity-85"
                     >
                       {ta.jumpLine(item.line)}
                     </button>
@@ -134,7 +128,7 @@ export function AnnotationsPanel({
                   type="button"
                   disabled={readOnly || busyId === item.id}
                   onClick={() => void toggleResolved(item)}
-                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-line px-2 text-[11px] text-ink-soft hover:bg-bg-muted hover:text-ink disabled:opacity-50"
+                  className="agent-btn agent-btn-sm"
                 >
                   {item.resolved ? <RotateCcw size={11} /> : <CheckCircle2 size={11} />}
                   <span>{item.resolved ? ta.reopen : ta.resolve}</span>

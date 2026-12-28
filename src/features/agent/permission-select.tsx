@@ -46,48 +46,58 @@ export function PermissionSelect({
         aria-controls={open ? id : undefined}
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
-        className={`inline-flex min-h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-[12px] font-semibold transition-colors hover:bg-bg-muted disabled:opacity-55 ${value === "full" ? "bg-danger/5 text-danger" : value === "auto" ? "text-accent" : "text-ink-soft"}`}
+        className={`inline-flex min-w-0 items-center gap-1 text-[11.5px] font-medium transition-colors disabled:opacity-55 ${
+          value === "full"
+            ? "text-danger"
+            : value === "auto"
+              ? "text-accent"
+              : "text-ink-soft hover:text-ink"
+        }`}
       >
-        <ShieldCheck size={15} className="shrink-0" aria-hidden="true" />
+        <ShieldCheck size={13} className="shrink-0" aria-hidden="true" />
         <span className="truncate">{t.permissionOptions[value].label}</span>
-        <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+        <ChevronDown size={11} className="shrink-0" aria-hidden="true" />
       </button>
       {open && !disabled && (
         <div
           id={id}
           role="group"
           aria-label={t.permissions}
-          className="absolute bottom-full right-0 z-20 mb-1.5 max-h-[50vh] w-72 max-w-full overflow-y-auto rounded-lg border border-line bg-bg p-1.5 shadow-pop"
+          className="agent-popover right-0 max-h-[50vh] w-72 max-w-full overflow-y-auto p-1.5"
         >
-          <p className="px-2.5 py-1.5 text-[11px] font-semibold text-ink-soft">{t.permissions}</p>
-          {options.map((option) => (
-            <button
-              key={option}
-              type="button"
-              autoFocus={option === value}
-              aria-pressed={option === value}
-              aria-label={t.permissionOptions[option].label}
-              onClick={() => {
-                onSelect(option);
-                close();
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-bg-muted aria-pressed:bg-accent-soft"
-            >
-              <span className="min-w-0 flex-1">
-                <span
-                  className={`block text-[13px] font-semibold ${option === "full" ? "text-danger" : "text-ink"}`}
-                >
-                  {t.permissionOptions[option].label}
+          <p className="agent-popover-group-title">{t.permissions}</p>
+          <div className="space-y-0.5">
+            {options.map((option) => (
+              <button
+                key={option}
+                type="button"
+                autoFocus={option === value}
+                aria-pressed={option === value}
+                aria-label={t.permissionOptions[option].label}
+                onClick={() => {
+                  onSelect(option);
+                  close();
+                }}
+                className="agent-popover-option items-start py-2"
+              >
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={`block text-[12.5px] font-medium ${
+                      option === "full" ? "text-danger" : "text-ink"
+                    }`}
+                  >
+                    {t.permissionOptions[option].label}
+                  </span>
+                  <span className="mt-0.5 block text-[11.5px] leading-4.5 font-normal text-ink-soft">
+                    {t.permissionOptions[option].detail}
+                  </span>
                 </span>
-                <span className="mt-0.5 block text-[12px] leading-5 text-ink-soft">
-                  {t.permissionOptions[option].detail}
-                </span>
-              </span>
-              {option === value && (
-                <Check size={15} className="shrink-0 text-accent" aria-hidden="true" />
-              )}
-            </button>
-          ))}
+                {option === value && (
+                  <Check size={14} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+                )}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

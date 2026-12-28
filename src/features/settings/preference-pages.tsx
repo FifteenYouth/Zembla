@@ -23,7 +23,7 @@ export function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-line/70 py-3 last:border-0">
+    <div className="preference-row">
       <div className="min-w-36 flex-1">
         <p className="text-[13px] font-medium">{title}</p>
         {hint && <p className="mt-1 text-xs leading-5 break-all text-ink-soft">{hint}</p>}
@@ -172,13 +172,10 @@ function PreferencePage({ page, children }: { page: Page; children: ReactNode })
   const reset = () => update(Object.fromEntries(keys[page].map((key) => [key, defaults[key]])));
   return (
     <>
-      <fieldset
-        disabled={loadFailed}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-4"
-      >
+      <fieldset disabled={loadFailed} className="preference-groups">
         {children}
       </fieldset>
-      <div className="mt-2 flex shrink-0 items-center justify-between gap-3 border-t border-line pt-3">
+      <div className="preference-foot">
         <span role="status" className={"text-xs " + (error ? "text-danger" : "text-ink-soft")}>
           {error || (saving ? t.saving : t.instant)}
         </span>
@@ -202,8 +199,16 @@ function PreferencePage({ page, children }: { page: Page; children: ReactNode })
   );
 }
 function UpdateRow() {
-  const { currentVersion, status, latestVersion, releaseUrl, error, applying, checkAndStageUpdate, applyUpdateNow } =
-    useAppUpdater();
+  const {
+    currentVersion,
+    status,
+    latestVersion,
+    releaseUrl,
+    error,
+    applying,
+    checkAndStageUpdate,
+    applyUpdateNow,
+  } = useAppUpdater();
   const busy = status === "checking" || status === "downloading" || applying;
   const hint =
     error ||
@@ -265,11 +270,15 @@ function UpdateRow() {
 export function GeneralPage() {
   return (
     <PreferencePage page="general">
-      <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
-      <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
-      <Directory />
-      <Toggle field="auto_update" title={t.autoUpdate} hint={t.autoUpdateHint} />
-      <UpdateRow />
+      <div className="preference-group">
+        <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
+        <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
+        <Directory />
+      </div>
+      <div className="preference-group">
+        <Toggle field="auto_update" title={t.autoUpdate} hint={t.autoUpdateHint} />
+        <UpdateRow />
+      </div>
     </PreferencePage>
   );
 }
@@ -293,38 +302,42 @@ export function EditorPage() {
           <p>{t.previewText}</p>
         </div>
       </div>
-      <Row title={t.font} hint={t.fontHint}>
-        <select
-          aria-label={t.font}
-          className={control}
-          value={p.font}
-          onChange={(e) =>
-            void update({ font: e.currentTarget.value as DesktopPreferences["font"] })
-          }
-        >
-          {Object.entries(t.fonts).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </Row>
-      <Range field="font_size" title={t.size} min={14} max={22} unit="px" />
-      <Range
-        field="line_height"
-        title={t.lineHeight}
-        min={130}
-        max={260}
-        step={5}
-        scale={100}
-        unit=""
-      />
-      <Range field="paragraph_gap" title={t.gap} min={0} max={30} scale={10} unit="em" />
-      <Range field="width" title={t.width} min={40} max={100} step={2} unit="ch" />
-      <Toggle field="indent" title={t.indent} />
-      <Toggle field="source" title={t.source} hint={t.sourceHint} />
-      <Toggle field="focus" title={t.focus} />
-      <Toggle field="typewriter" title={t.typewriter} hint={t.typeHint} />
+      <div className="preference-group">
+        <Row title={t.font} hint={t.fontHint}>
+          <select
+            aria-label={t.font}
+            className={control}
+            value={p.font}
+            onChange={(e) =>
+              void update({ font: e.currentTarget.value as DesktopPreferences["font"] })
+            }
+          >
+            {Object.entries(t.fonts).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Row>
+        <Range field="font_size" title={t.size} min={14} max={22} unit="px" />
+        <Range
+          field="line_height"
+          title={t.lineHeight}
+          min={130}
+          max={260}
+          step={5}
+          scale={100}
+          unit=""
+        />
+        <Range field="paragraph_gap" title={t.gap} min={0} max={30} scale={10} unit="em" />
+        <Range field="width" title={t.width} min={40} max={100} step={2} unit="ch" />
+      </div>
+      <div className="preference-group">
+        <Toggle field="indent" title={t.indent} />
+        <Toggle field="source" title={t.source} hint={t.sourceHint} />
+        <Toggle field="focus" title={t.focus} />
+        <Toggle field="typewriter" title={t.typewriter} hint={t.typeHint} />
+      </div>
     </PreferencePage>
   );
 }
@@ -348,13 +361,13 @@ export function ProtectionPage() {
         max={60}
         unit={t.minutes}
       />
-      <h4 className="mt-5 font-serif text-base font-semibold">{t.local}</h4>
+      <h4 className="mt-5 text-[14px] font-semibold text-ink">{t.local}</h4>
       {work ? (
         <BackupActions key={work.path} work={work} />
       ) : (
         <p className="my-3 text-xs text-ink-soft">{t.openFirst}</p>
       )}
-      <h4 className="mt-5 font-serif text-base font-semibold">{t.external}</h4>
+      <h4 className="mt-5 text-[14px] font-semibold text-ink">{t.external}</h4>
       <p className="mt-1 text-xs leading-5 text-ink-soft">{t.backupDetails}</p>
       <Directory backup />
       <Row title={t.backupInterval}>
@@ -379,8 +392,11 @@ export function PrivacyPage() {
   const [logError, setLogError] = useState("");
   async function openLogs() {
     setLogError("");
-    try { await openAgentRequestLogs(); }
-    catch { setLogError(t.requestLogsOpenFailed); }
+    try {
+      await openAgentRequestLogs();
+    } catch {
+      setLogError(t.requestLogsOpenFailed);
+    }
   }
   return (
     <PreferencePage page="privacy">

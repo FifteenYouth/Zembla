@@ -85,7 +85,7 @@ import {
 import {
   toFrontmatterEntries,
 } from "./subagent";
-import { skillsChangedEvent } from "../skills/store";
+import { skillsChangedEvent } from "./skills-context";
 import { toolArgs, toolsForArea, type ToolName, type ToolRisk, toolRegistry } from "./tools/registry";
 import { serializeToolResult } from "./tools/truncate";
 

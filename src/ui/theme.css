@@ -1,28 +1,24 @@
 @import "tailwindcss";
+@import "./studio.css";
+@import "./preferences.css";
 
-/*
- * Zembla 设计令牌。
- *
- * 数值来自 docs/plan/07-界面与视觉.md 第 3 节，改这里之前先改文档。
- * 用 CSS-first 的 @theme，不建 tailwind.config.js。
- */
 @theme {
   /* 注册语义颜色，具体值随根节点和配色缩略图切换。 */
-  --color-bg: #fcf9f3;
-  --color-bg-subtle: #f6f0e6;
-  --color-bg-muted: #ede4d7;
-  --color-line: #e4d9ca;
-  --color-ink: #33291f;
-  --color-ink-soft: #756150;
-  --color-ink-faint: #937d68;
-  --color-accent: #994423;
-  --color-accent-soft: #f5e6d7;
+  --color-bg: #fbfaf7;
+  --color-bg-subtle: #f6f5f1;
+  --color-bg-muted: #edeae4;
+  --color-line: #e5e2db;
+  --color-ink: #221e1a;
+  --color-ink-soft: #575049;
+  --color-ink-faint: #817970;
+  --color-accent: #b45132;
+  --color-accent-soft: #f6e8e1;
   --color-danger: #9e3933;
   --color-ok: #416c50;
-  --color-rail: #efe6d8;
-  --color-rail-line: #e3d5bf;
-  --color-panel: #f7f1e8;
-  --color-row-hover: #f0e6d9;
+  --color-rail: #efece5;
+  --color-rail-line: #e1ded6;
+  --color-panel: #f4f2ec;
+  --color-row-hover: #ebe8e1;
 
   /* 圆角与阴影 */
   --radius-sm: 6px;
@@ -35,143 +31,103 @@
   --text-base: 13px;
 }
 
-/*
- * 字体栈。
- *
- * - 界面文字走人文黑：HarmonyOS Sans SC / MiSans / Noto Sans SC，缺失时回退
- *   Segoe UI Variable 与微软雅黑。中文不再排在拉丁字体之后（中文用雅黑发虚）。
- * - 侧栏标题、活动栏文字、作品名用衬线（--font-serif），只用于这些「铭牌」位置。
- * - --font-mark 是标题栏 Zembla 艺术字，保持原样，不要跟着改。
- * - 不写 -apple-system：本应用只跑 Windows。
- */
 @theme {
   --font-sans:
-    "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI",
-    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  --font-serif: Georgia, "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", serif;
-  /* TODO(待确认): 是否在阶段 11 打包霞鹜文楷常用 3500 字子集到 src-tauri/resources/fonts/ */
-  --font-fallback-serif:
-    "LXGW WenKai", "Songti SC", "STSong", "Noto Serif SC", "SimSun", Georgia, serif;
-  --font-body-serif:
-    "Source Han Serif SC", "Noto Serif CJK SC", "Source Han Serif CN", var(--font-fallback-serif);
-  --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, monospace;
-  --font-mark: "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans SC", "PingFang SC",
+    "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-fallback-serif: var(--font-serif);
+  --font-body-serif: var(--font-serif);
+  --font-mono: "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 }
 
 [data-theme="apricot"] {
   color-scheme: light;
-  --color-bg: #fcf9f3;
-  --color-bg-subtle: #f6f0e6;
-  --color-bg-muted: #ede4d7;
-  --color-line: #e4d9ca;
-  --color-ink: #33291f;
-  --color-ink-soft: #756150;
-  --color-ink-faint: #937d68;
-  --color-accent: #994423;
-  --color-accent-soft: #f5e6d7;
-  --color-danger: #9e3933;
-  --color-ok: #416c50;
-  --color-rail: #efe6d8;
-  --color-rail-line: #e3d5bf;
-  --color-panel: #f7f1e8;
-  --color-row-hover: #f0e6d9;
+  --color-bg: #fbfaf7;
+  --color-panel: #f4f2ec;
+  --color-rail: #efece5;
+  --color-surface: #ffffff;
+  --color-ink: #221e1a;
+  --color-ink-soft: #575049;
+  --color-ink-faint: #887f76;
+  --color-accent: #b95838;
+  --color-danger: #bd3635;
+  --color-ok: #218459;
 }
-
-[data-theme="bamboo"] {
-  color-scheme: light;
-  --color-bg: #f7faf4;
-  --color-bg-subtle: #eff4e9;
-  --color-bg-muted: #e4ebdf;
-  --color-line: #d7e2d2;
-  --color-ink: #20362a;
-  --color-ink-soft: #536857;
-  --color-ink-faint: #758571;
-  --color-accent: #306443;
-  --color-accent-soft: #deecdf;
-  --color-danger: #a43e3d;
-  --color-ok: #376646;
-  --color-rail: #e1ebdf;
-  --color-rail-line: #d3e1d0;
-  --color-panel: #eff4eb;
-  --color-row-hover: #e5eee1;
-}
-
 [data-theme="glacier"] {
   color-scheme: light;
-  --color-bg: #f7f9fc;
-  --color-bg-subtle: #eef3f9;
-  --color-bg-muted: #e4ebf3;
-  --color-line: #d6dfeb;
-  --color-ink: #222f45;
-  --color-ink-soft: #50637b;
-  --color-ink-faint: #718297;
-  --color-accent: #385e92;
-  --color-accent-soft: #e2ebf8;
-  --color-danger: #a33949;
-  --color-ok: #296952;
-  --color-rail: #e1eaf4;
-  --color-rail-line: #d0dce9;
-  --color-panel: #eff3f9;
-  --color-row-hover: #e5ebf4;
+  --color-bg: #ffffff;
+  --color-panel: #f5f5f7;
+  --color-rail: #eff0f3;
+  --color-surface: #ffffff;
+  --color-ink: #1a1b1e;
+  --color-ink-soft: #52555e;
+  --color-ink-faint: #787c85;
+  --color-accent: #0071e3;
+  --color-danger: #bd3635;
+  --color-ok: #218459;
 }
-
+[data-theme="bamboo"] {
+  color-scheme: light;
+  --color-bg: #f8faf9;
+  --color-panel: #eff4f2;
+  --color-rail: #e9efed;
+  --color-surface: #ffffff;
+  --color-ink: #182725;
+  --color-ink-soft: #465c58;
+  --color-ink-faint: #72827f;
+  --color-accent: #127c71;
+  --color-danger: #bd3635;
+  --color-ok: #218459;
+}
 [data-theme="ember"] {
   color-scheme: dark;
-  --color-bg: #292421;
-  --color-bg-subtle: #312b27;
-  --color-bg-muted: #423730;
-  --color-line: #50423a;
-  --color-ink: #f2e6d2;
-  --color-ink-soft: #c8b59f;
-  --color-ink-faint: #a79280;
-  --color-accent: #f2b478;
-  --color-accent-soft: #4b3629;
-  --color-danger: #ff9a91;
-  --color-ok: #a5ca94;
-  --color-rail: #1e1a18;
-  --color-rail-line: #41352f;
-  --color-panel: #241f1d;
-  --color-row-hover: #382f2b;
+  --color-bg: #1b1a18;
+  --color-panel: #161513;
+  --color-rail: #121110;
+  --color-surface: #262522;
+  --color-ink: #ece6dc;
+  --color-ink-soft: #b4aba0;
+  --color-ink-faint: #948c81;
+  --color-accent: #df8358;
+  --color-danger: #ff7873;
+  --color-ok: #61c99e;
 }
-
 [data-theme="lagoon"] {
   color-scheme: dark;
-  --color-bg: #162727;
-  --color-bg-subtle: #1d3231;
-  --color-bg-muted: #29413e;
-  --color-line: #344f4b;
-  --color-ink: #d9ece4;
-  --color-ink-soft: #a5c3b8;
-  --color-ink-faint: #86a49b;
-  --color-accent: #82d4b8;
-  --color-accent-soft: #26473f;
-  --color-danger: #fba894;
-  --color-ok: #9ed8a3;
-  --color-rail: #0f1c1e;
-  --color-rail-line: #2a413f;
-  --color-panel: #122222;
-  --color-row-hover: #233b39;
+  --color-bg: #1d1f22;
+  --color-panel: #17191c;
+  --color-rail: #141619;
+  --color-surface: #282b30;
+  --color-ink: #f2f4f8;
+  --color-ink-soft: #b7bdc7;
+  --color-ink-faint: #929ba7;
+  --color-accent: #65afff;
+  --color-danger: #ff7873;
+  --color-ok: #61c99e;
 }
-
 [data-theme="iris"] {
   color-scheme: dark;
-  --color-bg: #1d2031;
-  --color-bg-subtle: #24283b;
-  --color-bg-muted: #30354b;
-  --color-line: #3a4059;
-  --color-ink: #e8e7f6;
-  --color-ink-soft: #b6bdd6;
-  --color-ink-faint: #939bb8;
-  --color-accent: #b6baff;
-  --color-accent-soft: #343959;
-  --color-danger: #f7a4b4;
-  --color-ok: #96d6be;
-  --color-rail: #141723;
-  --color-rail-line: #30354a;
-  --color-panel: #191c2b;
-  --color-row-hover: #2b3046;
+  --color-bg: #23212b;
+  --color-panel: #1b1922;
+  --color-rail: #17151c;
+  --color-surface: #302d3a;
+  --color-ink: #f4effe;
+  --color-ink-soft: #c1bace;
+  --color-ink-faint: #9a91aa;
+  --color-accent: #be9bff;
+  --color-danger: #ff7873;
+  --color-ok: #61c99e;
 }
 
+[data-theme] {
+  --color-line: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  --color-rail-line: var(--color-line);
+  --color-bg-subtle: color-mix(in srgb, var(--color-ink) 3%, var(--color-bg));
+  --color-bg-muted: color-mix(in srgb, var(--color-ink) 7%, var(--color-bg));
+  --color-row-hover: color-mix(in srgb, var(--color-ink) 5%, transparent);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, var(--color-bg));
+}
 :root:is([data-theme="ember"], [data-theme="lagoon"], [data-theme="iris"]) {
   --color-white: var(--color-rail);
   --shadow-pop: 0 12px 36px rgb(0 0 0 / 35%);
@@ -182,152 +138,32 @@
 }
 
 @layer components {
-  .entry-paper {
-    box-shadow:
-      0 2px 0 -1px var(--color-bg),
-      0 3px 0 -1px var(--color-line);
-  }
-
-  .entry-seal {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    overflow: hidden;
-    border: 1px solid currentColor;
-    border-radius: 5px 4px 6px 4px;
-    outline: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-    outline-offset: -4px;
-    background: var(--color-accent-soft);
-    color: var(--color-accent);
-    font: 600 16px var(--font-serif);
-  }
-
-  .archive-file {
-    --cover: color-mix(in srgb, var(--color-rail) 84%, var(--color-accent));
-    --cover-edge: color-mix(in srgb, var(--color-ink) 18%, var(--cover));
-    --back: color-mix(in srgb, var(--cover) 88%, var(--color-ink-soft));
-    isolation: isolate;
-  }
-
-  .archive-file::before,
-  .archive-tab,
-  .archive-sheet,
-  .archive-cover {
-    position: absolute;
-    border: 1px solid var(--cover-edge);
-    border-radius: 6px;
-  }
-
-  .archive-file::before {
-    content: "";
-    inset: 20px 0 0;
-    background: var(--back);
-    border-top-left-radius: 0;
-  }
-
-  .archive-tab {
-    display: flex;
-    align-items: center;
-    top: 0;
-    left: 0;
-    max-width: 64%;
-    min-width: 37%;
-    height: 23px;
-    padding: 2px 18px 0 14px;
-    border-bottom: 0;
-    border-radius: 7px 12px 0 0;
-    background: var(--back);
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .archive-sheet {
-    inset: 28px 10px 8px;
-    background: var(--color-bg);
-    border-radius: 3px;
-    box-shadow:
-      inset 0 4px var(--color-bg-subtle),
-      inset 0 5px var(--color-line);
-    transform: rotate(-1deg);
-    transition: translate 160ms ease-out;
-  }
-
-  .archive-file:is(:hover, :focus-visible) .archive-sheet {
-    translate: 0 -5px;
-  }
-
-  .archive-cover {
-    inset: 39px 0 0;
-    padding: 15px 52px 15px 17px;
+  .liquid-float {
     background: linear-gradient(
-      160deg,
-      color-mix(in srgb, var(--cover) 78%, var(--color-bg)),
-      var(--cover)
+      155deg,
+      color-mix(in srgb, var(--color-bg) 56%, transparent) 0%,
+      color-mix(in srgb, var(--color-bg) 24%, transparent) 55%,
+      color-mix(in srgb, var(--color-bg) 42%, transparent) 100%
     );
+    backdrop-filter: blur(12px) saturate(190%) brightness(1.03);
+    -webkit-backdrop-filter: blur(12px) saturate(190%) brightness(1.03);
+    border: 0.75px solid color-mix(in srgb, var(--color-ink) 14%, transparent);
     box-shadow:
-      inset 0 2px 0 color-mix(in srgb, var(--color-bg) 36%, transparent),
-      0 3px 5px color-mix(in srgb, var(--color-rail-line) 52%, transparent);
+      0 20px 52px rgb(20 18 15 / 16%),
+      0 3px 10px rgb(20 18 15 / 7%),
+      inset 0 1px 0 rgb(255 255 255 / 72%),
+      inset 1px 0 0 rgb(255 255 255 / 45%);
   }
 
-  .archive-file:is(:hover, :focus-visible) .archive-cover {
-    border-color: var(--color-accent);
-  }
-
-  .archive-tie {
-    position: absolute;
-    top: calc(50% - 19px);
-    right: 24px;
-    width: 3px;
-    height: 38px;
-    border-inline: 1px solid var(--color-accent);
-    transform: rotate(3deg);
-  }
-
-  .archive-tie::before,
-  .archive-tie::after {
-    content: "";
-    position: absolute;
-    left: -7px;
-    width: 15px;
-    height: 15px;
-    border: 1px solid var(--color-accent);
-    border-radius: 50%;
-    background: radial-gradient(
-      circle,
-      var(--color-bg) 0 2px,
-      var(--color-accent) 2px 3px,
-      var(--cover) 3px
-    );
-    box-shadow: 0 1px 1px var(--cover-edge);
-  }
-
-  .archive-tie::before {
-    top: -6px;
-  }
-  .archive-tie::after {
-    bottom: -6px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .archive-sheet {
-      transition: none;
-    }
+  :root:is([data-theme="ember"], [data-theme="lagoon"], [data-theme="iris"]) .liquid-float {
+    box-shadow:
+      0 24px 60px rgb(0 0 0 / 54%),
+      inset 0 1px 0 rgb(255 248 240 / 22%),
+      inset 1px 0 0 rgb(255 248 240 / 10%);
   }
 }
 
 @layer base {
-  :root {
-    /* 标题栏与状态栏尺寸，见 07 第 4 节 */
-    --titlebar-height: 40px;
-    --statusbar-height: 26px;
-    /* 侧边栏尺寸：活动栏固定 76，导航栏可拖拽 200–380 */
-    --rail-width: 86px;
-    --nav-width: 264px;
-    --nav-width-min: 200px;
-    --nav-width-max: 380px;
-  }
-
   html,
   body,
   #root {
@@ -341,8 +177,8 @@
     font-family: var(--font-sans);
     font-size: var(--text-base);
     line-height: 1.5;
-    /* 界面文字字距，见 07 第 2 节 */
-    letter-spacing: 0.01em;
+    letter-spacing: normal;
+    -webkit-font-smoothing: antialiased;
     font-synthesis-weight: none;
     text-rendering: optimizeLegibility;
     /* 无边框窗口下禁用整页文本选择，避免拖拽时选中文字 */
@@ -416,7 +252,7 @@
   .zembla-prose .ProseMirror {
     outline: none;
     min-height: 280px;
-    font-family: var(--editor-font,var(--font-body-serif));
+    font-family: var(--editor-font, var(--font-body-serif));
     font-size: var(--editor-font-size, 17px);
     line-height: var(--editor-line-height, 1.9);
     color: var(--color-ink);
@@ -433,13 +269,13 @@
 
   .zembla-prose .ProseMirror h1 {
     font-family: var(--font-body-serif);
-    font-size: 1.5em;
+    font-size: 1.6em;
     font-weight: 600;
     line-height: 1.35;
-    text-align: center;
-    letter-spacing: 0.04em;
+    text-align: left;
+    letter-spacing: 0.01em;
     color: var(--color-ink);
-    margin: 0.4em 0 1.4em;
+    margin: 0 0 1.04em;
   }
 
   .zembla-prose .ProseMirror h2 {
@@ -462,11 +298,13 @@
     margin: 1.4em 0 0.6em;
   }
 
-  [data-focus-paragraph="true"] .ProseMirror:focus-within:has([data-active-paragraph]) p:not([data-active-paragraph]) {
-    opacity: .52;
+  [data-focus-paragraph="true"]
+    .ProseMirror:focus-within:has([data-active-paragraph])
+    p:not([data-active-paragraph]) {
+    opacity: 0.52;
   }
   .zembla-prose .ProseMirror p {
-    margin: 0 0 var(--editor-gap,0.6em);
+    margin: 0 0 var(--editor-gap, 0.6em);
   }
 
   /* 段首缩进仅作显示效果，不写入文件；只作用于正文直接段落，不缩进列表与引用 */
@@ -603,10 +441,10 @@
     background: var(--color-accent-soft);
   }
 
-  /* 滚动条：10px，暖灰 */
+  /* 滚动条：5px */
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 5px;
+    height: 5px;
   }
 
   ::-webkit-scrollbar-track {

@@ -1,5 +1,10 @@
-import { useEffect, useEffectEvent } from "react";
-import { listWorkFolders, workPosition, type ReadingPosition } from "../../ipc/client";
+import { useEffect } from "react";
+import {
+  listLooseTexts,
+  listWorkFolders,
+  workPosition,
+  type ReadingPosition,
+} from "../../ipc/client";
 import { usePreferences } from "./store";
 import { useEditorStore } from "../editor/store";
 import { zhCN } from "../../i18n/zh-CN";
@@ -65,10 +70,8 @@ export function resumeOffset(source: boolean) {
 export function useReadingPosition(
   id: string | undefined,
   root: string | undefined,
-  selectFolder: (area: "outline" | "manuscript") => Promise<boolean>,
   notify: (message: string) => void,
 ) {
-  const switchTo = useEffectEvent(selectFolder);
   useEffect(() => {
     let live = true;
     previous = "";
@@ -88,18 +91,19 @@ export function useReadingPosition(
       )
         return;
       const folders = await listWorkFolders();
+      const present =
+        folders.some((folder) => folder.files.includes(pos.file)) ||
+        (live && (await listLooseTexts()).includes(pos.file));
       if (
         !live ||
         useEditorStore.getState().activePath ||
         useEditorStore.getState().loadSeq !== initial
       )
         return;
-      const target = pos.outline ? "outline" : "manuscript";
-      if (!folders.some((folder) => folder.id === target && folder.files.includes(pos.file))) {
+      if (!present) {
         notify(zhCN.settings.positionError);
         return;
       }
-      if (pos.outline && !(await switchTo("outline"))) return;
       if (!live || useEditorStore.getState().activePath) return;
       resume = pos;
       editor.setEditorMode(pos.source ? "source" : "edit");

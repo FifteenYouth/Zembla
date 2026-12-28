@@ -30,16 +30,16 @@ export function ConfirmButton({
             setOpen(false);
           }}
           aria-label={title}
-          className="m-auto w-96 max-w-full rounded-lg border border-line bg-bg p-5 text-[13px] text-ink shadow-pop backdrop:bg-ink/35"
+          className="studio-dialog w-96 max-w-full"
         >
-          <p className="mb-5 leading-6 break-all">{prompt}</p>
-          <div className="flex justify-end gap-2">
-            <button type="button" className={actionClass} onClick={() => setOpen(false)}>
-              {zhCN.welcome.cancel}
+          <p className="studio-dialog-desc mt-0 break-all">{prompt}</p>
+          <div className="studio-dialog-actions">
+            <button type="button" className="agent-btn" onClick={() => setOpen(false)}>
+              {zhCN.workActions.cancel}
             </button>
             <button
               type="button"
-              className={actionClass + " text-danger"}
+              className="agent-btn-danger"
               disabled={disabled}
               onClick={() => {
                 setOpen(false);

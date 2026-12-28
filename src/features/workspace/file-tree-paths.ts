@@ -12,10 +12,12 @@ function parentPath(path: string) {
   return path.slice(0, Math.max(0, path.lastIndexOf("/")));
 }
 
-export function groupFileTreeEntries(folder: WorkFolder) {
+export function groupFileTreeEntries(
+  folder: Pick<WorkFolder, "directory" | "files" | "directories">,
+) {
   const children = new Map<string, WorkFileEntry[]>();
   const directories = new Set<string>();
-  const rootPrefix = `${directoryKey(folder.directory)}/`;
+  const rootPrefix = folder.directory ? `${directoryKey(folder.directory)}/` : "";
 
   function addEntry(path: string, isDir: boolean) {
     const key = directoryKey(parentPath(path));
@@ -26,7 +28,7 @@ export function groupFileTreeEntries(folder: WorkFolder) {
 
   function addDirectories(path: string) {
     let key = directoryKey(path);
-    while (key.startsWith(rootPrefix) && !directories.has(key)) {
+    while (key && key.startsWith(rootPrefix) && !directories.has(key)) {
       directories.add(key);
       addEntry(path, true);
       path = parentPath(path);
@@ -46,6 +48,10 @@ export function groupFileTreeEntries(folder: WorkFolder) {
 
 export function childFolders(folder: WorkFolder | undefined, parent: string | null) {
   if (!folder) return [];
-  return groupFileTreeEntries(folder).get(directoryKey(parent ?? folder.directory))
-    ?.filter((item) => item.is_dir).map((item) => item.path) ?? [];
+  return (
+    groupFileTreeEntries(folder)
+      .get(directoryKey(parent ?? folder.directory))
+      ?.filter((item) => item.is_dir)
+      .map((item) => item.path) ?? []
+  );
 }

@@ -11,8 +11,6 @@ export function ReferenceChip({
 }) {
   const Icon = reference.directory ? Folder : FileText;
   const label = reference.path.split("/").at(-1) ?? reference.path;
-  const style =
-    "inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-bg-subtle px-1.5 py-0.5 align-baseline text-[0.88em] leading-[1.4] text-ink";
   const contents = (
     <>
       <Icon size={12} className="shrink-0 text-accent" aria-hidden="true" />
@@ -25,13 +23,13 @@ export function ReferenceChip({
       type="button"
       title={reference.path}
       aria-label={zhCN.agent.openReference(label)}
-      className={`${style} text-left hover:border-accent/50 hover:bg-accent-soft`}
+      className="agent-ref-chip text-left"
       onClick={() => void onOpen(reference.path)}
     >
       {contents}
     </button>
   ) : (
-    <span title={reference.path} className={style}>
+    <span title={reference.path} className="agent-ref-chip">
       {contents}
     </span>
   );

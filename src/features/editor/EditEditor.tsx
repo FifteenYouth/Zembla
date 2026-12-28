@@ -523,7 +523,7 @@ export function EditEditor({
         data-focus-paragraph={prefs.focus}
         style={
           {
-            paddingTop: prefs.typewriter ? "38vh" : hasPropertiesHeader ? "24px" : "44px",
+            paddingTop: prefs.typewriter ? "38vh" : hasPropertiesHeader ? "15px" : "18px",
             paddingBottom: prefs.typewriter ? "48vh" : undefined,
             "--editor-font": fonts[prefs.font],
             "--editor-font-size": prefs.font_size + "px",
@@ -532,7 +532,7 @@ export function EditEditor({
           } as React.CSSProperties
         }
       >
-        <div className="relative mx-auto" style={{ maxWidth: prefs.width + "ch" }}>
+        <div className="relative mx-auto" style={{ maxWidth: (prefs.width / 68) * 650 + "px" }}>
           {!editorReady && transitionSnapshot !== null && (
             <pre
               aria-hidden="true"

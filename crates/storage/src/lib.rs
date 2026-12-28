@@ -26,7 +26,6 @@ pub mod recent;
 pub mod request_log;
 pub mod skills;
 pub mod snapshots;
-pub mod tree;
 pub mod watcher;
 pub mod work;
 pub mod work_folders;

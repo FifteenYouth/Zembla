@@ -265,3 +265,29 @@ fn lists_direct_entry_cards_and_keeps_legacy_markdown_compatible() {
     assert_eq!(root_cards[0].0, old);
     assert!(root_cards[0].1.title.is_none());
 }
+
+#[test]
+fn explorer_lists_only_unassigned_visible_texts() {
+    let tmp = tempdir().unwrap();
+    let path = create_work(tmp.path(), "分区外文稿", vec![]).unwrap();
+    let root = WorkRoot::new(&path).unwrap();
+    root.create_dir(&WorkPath::new("旧稿").unwrap()).unwrap();
+    for name in ["AGENTS.md", "旧稿/雨夜.TXT", "正文/第一章.md", "提纲.json"] {
+        root.write(&WorkPath::new(name).unwrap(), b"text").unwrap();
+    }
+    let settings = SettingsStore::new(tmp.path().join("settings.json"));
+    let mut manager = WorkManager::new();
+    open_work(&mut manager, &path, &settings).unwrap();
+    let session = manager.active().unwrap();
+    let mut paths =
+        zembla_storage::work_folders::list_loose_texts(session.db(), &session.manifest().groups)
+            .unwrap();
+    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(
+        paths,
+        [
+            WorkPath::new("AGENTS.md").unwrap(),
+            WorkPath::new("旧稿/雨夜.TXT").unwrap()
+        ]
+    );
+}

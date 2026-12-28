@@ -40,6 +40,21 @@ fn normalize_directory(directory: &str) -> String {
         .join("/")
 }
 
+/// 只供人工浏览分区外文本，不把它们加入任何助手的可写目录。
+pub fn list_loose_texts(db: &WorkDb, groups: &Groups) -> Result<Vec<WorkPath>> {
+    let roots = content_folders(groups).map(|(_, dir)| comparison_key(&normalize_directory(dir)));
+    Ok(list_active_files(db)?
+        .into_iter()
+        .map(|file| file.path)
+        .filter(|path| {
+            let key = comparison_key(path.as_str());
+            (key.ends_with(".md") || key.ends_with(".txt") || key.ends_with(".markdown"))
+                && !key.split('/').any(|part| part.starts_with('.'))
+                && !roots.iter().any(|root| is_inside(&key, root))
+        })
+        .collect())
+}
+
 /// 返回作品原路径，包括旧作品子目录中的文件。
 pub fn list_folders(root: &WorkRoot, db: &WorkDb, groups: &Groups) -> Result<Vec<FolderFiles>> {
     let hidden = crate::attachment::legacy_uploads(root, db, &groups.materials)?;

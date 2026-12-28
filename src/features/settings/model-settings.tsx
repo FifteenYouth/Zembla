@@ -1,5 +1,5 @@
 import { ConfirmButton } from "./confirm-button";
-import { CheckCircle2, Download, KeyRound, Plus, Server, X } from "lucide-react";
+import { CheckCircle2, Download, KeyRound, Plus, RotateCcw, Server, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -11,12 +11,33 @@ import {
   getAgentSettings,
   saveAgentKey,
   saveAgentSettings,
+  saveEffortOverride,
   testAgentConnection,
   type AgentSettings,
   type AgentSettingsStatus,
 } from "../../ipc/client";
-import { reasoningProvider, reasoningProviders } from "../agent/reasoning-effort";
+import {
+  baseEfforts,
+  editableProviderEfforts,
+  gatewayEffortProfile,
+  reasoningProvider,
+  reasoningProviders,
+  type selectableEfforts,
+} from "../agent/reasoning-effort";
 import { agentSettingsChanged, providerModels } from "../agent/store";
+
+type ExplicitEffort = (typeof selectableEfforts)[number];
+const EFFORT_LABELS: Record<ExplicitEffort, string> = {
+  off: "Off",
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+};
 
 const t = zhCN.settings;
 const tabs = { provider: t.providerTab, models: t.modelsTab, advanced: t.advancedTab };
@@ -103,7 +124,7 @@ export function ModelSettings({ groupId }: { groupId: string }) {
         ) : (
           <>
             <Server size={28} strokeWidth={1.2} className="text-accent" aria-hidden="true" />
-            <h4 className="font-serif text-[19px]">{t.addProvider}</h4>
+            <h4 className="text-[16px] font-semibold">{t.addProvider}</h4>
             <p className="text-ink-soft">{t.emptyProviders}</p>
             <button
               type="button"
@@ -126,7 +147,7 @@ export function ModelSettings({ groupId }: { groupId: string }) {
         className="flex min-h-0 flex-col gap-2 rounded-lg border border-line bg-panel/60 p-2"
       >
         <div className="flex items-center justify-between gap-2 px-1">
-          <h4 className="pl-1 font-serif text-[14px] font-semibold text-ink">{t.providers}</h4>
+          <h4 className="pl-1 text-[13px] font-semibold text-ink">{t.providers}</h4>
           <button
             type="button"
             onClick={addProvider}
@@ -253,6 +274,9 @@ function ProviderSettings({
   const [catalog, setCatalog] = useState<string[] | null>(null);
   const [query, setQuery] = useState("");
   const [manualModel, setManualModel] = useState("");
+  const [expandedModel, setExpandedModel] = useState<string | null>(null);
+  const [savingEffortModel, setSavingEffortModel] = useState<string | null>(null);
+  const [effortError, setEffortError] = useState("");
   const [credential, setCredential] = useState<{ target: string; hasKey: boolean } | null>(null);
   const [working, setWorking] = useState<"manage" | "save" | "key" | "discover" | "test" | null>(
     null,
@@ -476,6 +500,41 @@ function ProviderSettings({
     setError("");
   }
 
+  function removeModel(id: string) {
+    setDraft({
+      ...draft,
+      extra_models: draft.extra_models.filter((value) => value !== id),
+    });
+    if (expandedModel === id) setExpandedModel(null);
+  }
+
+  async function updateModelEffort(modelId: string, levels: ExplicitEffort[] | null) {
+    if (!status || !sameEndpoint || savingEffortModel) return;
+    setSavingEffortModel(modelId);
+    setEffortError("");
+    try {
+      await saveEffortOverride(profileId, status.endpoint, modelId, levels);
+      const nextOverrides = [
+        ...(status.settings.effort_overrides ?? []).filter(
+          (entry) => !(entry.endpoint === status.endpoint && entry.model === modelId),
+        ),
+        ...(levels !== null
+          ? [{ endpoint: status.endpoint, model: modelId, levels }]
+          : []),
+      ];
+      const nextStatus: AgentSettingsStatus = {
+        ...status,
+        settings: { ...status.settings, effort_overrides: nextOverrides },
+      };
+      setStatus(nextStatus);
+      onSave(nextStatus);
+      window.dispatchEvent(new Event(agentSettingsChanged));
+    } catch {
+      setEffortError(t.modelEffortSaveFailed);
+    } finally {
+      setSavingEffortModel(null);
+    }
+  }
   function testConnection() {
     if (!status || changed || (status.key_required && !status.has_key)) return;
     setConnection(null);
@@ -736,34 +795,130 @@ function ProviderSettings({
             {t.addModel}
           </button>
         </div>
-        {draft.extra_models.length > 0 && (
+        {knownModels.length > 0 && (
           <div className="space-y-1.5">
-            <h4 className="text-[12px] font-medium">{t.enabledModels}</h4>
-            <ul className="max-h-32 overflow-auto rounded-sm border border-line bg-bg-subtle">
-              {draft.extra_models.map((id) => (
-                <li
-                  key={id}
-                  className="flex items-center justify-between gap-2 border-b border-line px-2.5 py-1 last:border-b-0"
-                >
-                  <span className="min-w-0 truncate text-[12px]" title={id}>
-                    {id}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`${t.removeModel} ${id}`}
-                    disabled={!!working || id === draft.model}
-                    className="grid size-7 shrink-0 place-items-center rounded-sm hover:bg-bg-muted disabled:opacity-40"
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        extra_models: draft.extra_models.filter((value) => value !== id),
-                      })
-                    }
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
+            <h4 className="text-[12px] font-medium text-ink-soft">{t.enabledModels}</h4>
+            {effortError && (
+              <p role="alert" className="text-[11.5px] text-danger">
+                {effortError}
+              </p>
+            )}
+            <ul className="model-config-list">
+              {knownModels.map((id) => {
+                const isDefault = id === draft.model;
+                const isExtra = draft.extra_models.includes(id);
+                const isExpanded = expandedModel === id;
+                const directProfile = reasoningProvider(draft.provider, endpoint);
+                const effortProfile =
+                  directProfile ??
+                  (draft.provider === "compatible"
+                    ? gatewayEffortProfile(id, draft.name)
+                    : undefined);
+                const autoLevels = baseEfforts(effortProfile).filter(
+                  (level): level is ExplicitEffort => level !== "default",
+                );
+                const editableLevels = editableProviderEfforts(directProfile);
+                const savedOverride =
+                  status && sameEndpoint
+                    ? status.settings.effort_overrides?.find(
+                        (entry) => entry.endpoint === status.endpoint && entry.model === id,
+                      )?.levels ?? null
+                    : null;
+                const activeLevels = savedOverride ?? autoLevels;
+                const canEditEffort = Boolean(status && sameEndpoint && !working);
+                const isSavingThis = savingEffortModel === id;
+
+                return (
+                  <li key={id} className="model-config-item">
+                    <div className="model-config-row">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={id}>
+                        {id}
+                      </span>
+                      {isDefault && <span className="model-badge">{t.modelDefaultBadge}</span>}
+                      {editableLevels.length > 0 && (
+                        <button
+                          type="button"
+                          aria-label={`${t.modelOptionsToggle} ${id}`}
+                          aria-expanded={isExpanded}
+                          title={t.modelEffortHeading}
+                          onClick={() => {
+                            setEffortError("");
+                            setExpandedModel(isExpanded ? null : id);
+                          }}
+                          className={`model-effort-trigger ${isExpanded ? "is-open" : ""}`}
+                        >
+                          <SlidersHorizontal size={12} aria-hidden="true" />
+                          <span>
+                            {savedOverride !== null ? t.modelEffortCustomized : t.modelEffortAuto}
+                          </span>
+                        </button>
+                      )}
+                      {isExtra && (
+                        <button
+                          type="button"
+                          aria-label={`${t.removeModel} ${id}`}
+                          disabled={!!working || isDefault}
+                          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-soft hover:bg-row-hover hover:text-ink disabled:opacity-35"
+                          onClick={() => removeModel(id)}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {isExpanded && editableLevels.length > 0 && (
+                      <div className="model-effort-panel">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-ink">
+                            {t.modelEffortHeading}
+                            <span className="ml-1.5 text-[11px] font-normal text-ink-faint">
+                              ({savedOverride !== null ? t.modelEffortCustomized : t.modelEffortAuto})
+                            </span>
+                          </span>
+                          {savedOverride !== null && (
+                            <button
+                              type="button"
+                              disabled={!canEditEffort || isSavingThis}
+                              onClick={() => void updateModelEffort(id, null)}
+                              className="inline-flex items-center gap-1 text-[11.5px] text-ink-soft hover:text-ink disabled:opacity-45"
+                            >
+                              <RotateCcw size={11} aria-hidden="true" />
+                              {t.modelEffortReset}
+                            </button>
+                          )}
+                        </div>
+                        <div className="model-effort-pills" role="group" aria-label={`${id} ${t.modelEffortHeading}`}>
+                          {editableLevels.map((level) => {
+                            const active = activeLevels.includes(level);
+                            return (
+                              <button
+                                key={level}
+                                type="button"
+                                aria-pressed={active}
+                                disabled={!canEditEffort || isSavingThis}
+                                onClick={() => {
+                                  const next = active
+                                    ? activeLevels.filter((v) => v !== level)
+                                    : editableLevels.filter(
+                                        (v) => v === level || activeLevels.includes(v),
+                                      );
+                                  void updateModelEffort(id, next);
+                                }}
+                                className="model-effort-pill"
+                              >
+                                {EFFORT_LABELS[level]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[11px] leading-4 text-ink-faint">
+                          {canEditEffort ? t.modelEffortHint : t.modelEffortSaveFirst}
+                        </p>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

@@ -7,7 +7,6 @@ import {
   type AgentApproval,
   type AgentChangeRequest,
   type AgentStreamChunk,
-  type AffectedLinkFileInfo,
   type AppError,
   type BookMetaDto,
   type ConflictResolutionChoice,
@@ -17,22 +16,11 @@ import {
   type FileLineEnding,
   type FileOpenResult_Serialize,
   type FileSaveResult,
-  type ImpactPreviewInfo,
   type OrganizeMove,
-  type InsertLevelPreviewInfo_Serialize,
-  type LevelDefInfo,
-  type LevelDefInput,
-  type OutlineTreeNodeInfo_Serialize,
-  type RemoveLevelPreviewInfo_Serialize,
-  type ResourceGroupInfo_Serialize,
-  type ResourceTreeNodeInfo_Serialize,
   type SaveRootSkillDtoInput,
   type SaveSkillNodeDtoInput,
   type SaveTrigger,
-  type TreeMutationResult_Serialize,
-  type TreeNodeStatus,
   type WorkLevelInput,
-  type WorkTreeInfo_Serialize,
 } from "./bindings";
 
 const fileOpenResultSchema = z.object({
@@ -125,13 +113,13 @@ export const setAgentPermission = (
   );
 
 export const ping = (name: string) => call(() => commands.ping(name));
-export const openWork = (path: string) => call(() => commands.workOpen(path));
-export const importWork = (path: string, title: string) =>
-  call(() => commands.workImport(path, title, []));
-export const createWork = (parentDir: string, title: string) =>
-  call(() => commands.workCreate(parentDir, title, []));
+const recentWorkSchema = z.object({id:z.string(),title:z.string(),path:z.string()});
+const workInfoSchema = recentWorkSchema.extend({read_only:z.boolean(),recent_saved:z.boolean()});
+export const openWork = async (path:string) => workInfoSchema.parse(await call(()=>commands.workOpen(path)));
+export const importWork = async (path:string,title:string) => workInfoSchema.parse(await call(()=>commands.workImport(path,title,[])));
+export const createWork = async (parentDir:string,title:string) => z.string().parse(await call(()=>commands.workCreate(parentDir,title,[])));
 export const closeWork = () => call(() => commands.workClose());
-export const recentWorks = () => call(() => commands.workRecent());
+export const recentWorks = async () => recentWorkSchema.array().parse(await call(()=>commands.workRecent()));
 export const trashRecentWork = (id: string, path: string) =>
   call(() => commands.workTrashRecent(id, path));
 const agentAdvancedSchema = z.object({
@@ -1231,6 +1219,8 @@ const workFileEntrySchema = z.object({ path: z.string(), is_dir: z.boolean() });
 export type WorkFolderId = z.infer<typeof workFolderIdSchema>;
 export type WorkFolder = z.infer<typeof workFoldersSchema>[number];
 export type WorkFileEntry = z.infer<typeof workFileEntrySchema>;
+export const listLooseTexts = async () =>
+  z.array(z.string()).parse(await call(() => commands.fileListLooseTexts()));
 export const listWorkFolders = async (): Promise<WorkFolder[]> =>
   workFoldersSchema.parse(await call(() => commands.fileListFolders()));
 export const createWorkDraft = async (folder: WorkFolderId, title: string, parent: string | null) =>
@@ -1251,36 +1241,6 @@ export const previewWorkTrash = async (folder: WorkFolderId, path: string) =>
   z.array(workFileEntrySchema).parse(await call(() => commands.filePreviewTrash(folder, path)));
 export const trashWorkEntry = (folder: WorkFolderId, path: string, confirmed: WorkFileEntry[]) =>
   call(() => commands.fileTrashEntry(folder, path, confirmed));
-
-export const listWorkTree = () => call(() => commands.treeList());
-export const previewTreeImpact = (path: string) => call(() => commands.treePreviewImpact(path));
-export const createTreeNode = (parentPath: string | null, group: string, displayName: string) =>
-  call(() => commands.treeCreateNode(parentPath, group, displayName));
-export const renameTreeNode = (path: string, newDisplayName: string) =>
-  call(() => commands.treeRenameNode(path, newDisplayName));
-export const deleteTreeNode = (path: string) => call(() => commands.treeDeleteNode(path));
-export const reorderTreeNodes = (parentPath: string | null, orderedPaths: string[]) =>
-  call(() => commands.treeReorderNodes(parentPath, orderedPaths));
-export const moveTreeNode = (path: string, targetParentPath: string | null) =>
-  call(() => commands.treeMoveNode(path, targetParentPath));
-
-export const getHierarchyLevels = () => call(() => commands.hierarchyGetLevels());
-export const updateHierarchyLevels = (newLevels: LevelDefInput[]) =>
-  call(() => commands.hierarchyUpdateLevels(newLevels));
-export const previewInsertLevel = (
-  insertIndex: number,
-  newLevel: LevelDefInput,
-  defaultContainerName: string,
-) => call(() => commands.hierarchyPreviewInsertLevel(insertIndex, newLevel, defaultContainerName));
-export const executeInsertLevel = (
-  insertIndex: number,
-  newLevel: LevelDefInput,
-  defaultContainerName: string,
-) => call(() => commands.hierarchyExecuteInsertLevel(insertIndex, newLevel, defaultContainerName));
-export const previewRemoveLevel = (removeIndex: number) =>
-  call(() => commands.hierarchyPreviewRemoveLevel(removeIndex));
-export const executeRemoveLevel = (removeIndex: number) =>
-  call(() => commands.hierarchyExecuteRemoveLevel(removeIndex));
 
 export const openFile = async (path: string): Promise<FileOpenResult_Serialize> => {
   const raw = await call(() => commands.fileOpen(path));
@@ -1320,16 +1280,6 @@ export const resolveFileConflict = async (
 
 export const confirmAppClose = () => call(() => commands.appConfirmClose());
 
-export type WorkTree = WorkTreeInfo_Serialize;
-export type OutlineTreeNode = OutlineTreeNodeInfo_Serialize;
-export type ResourceGroup = ResourceGroupInfo_Serialize;
-export type ResourceTreeNode = ResourceTreeNodeInfo_Serialize;
-export type ImpactPreview = ImpactPreviewInfo;
-export type AffectedLinkFile = AffectedLinkFileInfo;
-export type TreeMutationResult = TreeMutationResult_Serialize;
-export type LevelDef = LevelDefInfo;
-export type InsertLevelPreview = InsertLevelPreviewInfo_Serialize;
-export type RemoveLevelPreview = RemoveLevelPreviewInfo_Serialize;
 export type FileOpenResult = FileOpenResult_Serialize;
 export type FileConflictResolveResult = FileConflictResolveResult_Serialize;
 export type {
@@ -1338,9 +1288,7 @@ export type {
   ErrorCode,
   FileLineEnding,
   FileSaveResult,
-  LevelDefInput,
   SaveTrigger,
-  TreeNodeStatus,
   WorkLevelInput,
 };
 

@@ -17,6 +17,7 @@ import type { AgentConversation } from "./store";
 const t = zhCN.agent;
 export const imageExtension = /\.(png|jpe?g|webp|gif)$/i;
 export const mentionSelectionEvent = "zembla-mention-selection";
+export const mentionWorkFileEvent = "zembla-mention-work-file";
 
 export function pastedFiles(clipboard: DataTransfer): File[] {
   if (clipboard.files?.length) return Array.from(clipboard.files);

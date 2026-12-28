@@ -4,8 +4,6 @@ import { zhCN } from "../../i18n/zh-CN";
 import { organizerTargets, type Organization, type OrganizeGroup } from "./organize";
 
 const t = zhCN.agent.organize;
-const button = "rounded-md border border-line px-2.5 py-1.5 hover:bg-bg-muted disabled:opacity-50";
-const primary = "rounded-md bg-accent px-3 py-1.5 text-white hover:opacity-90 disabled:opacity-50";
 
 export function OrganizePanel({
   plan,
@@ -72,34 +70,33 @@ export function OrganizePanel({
   }
 
   return (
-    <section
-      aria-label={t.title}
-      className="my-2 rounded-lg border border-line bg-bg-subtle p-3 text-[12.5px]"
-    >
-      <h3 className="font-semibold">{preview ? t.preview : t.title}</h3>
-      <p className="mt-1 text-ink-soft">{preview ? t.warning : t.rules}</p>
+    <section aria-label={t.title} className="agent-card agent-card-accent">
+      <div className="agent-card-head">
+        <h3 className="agent-card-title">{preview ? t.preview : t.title}</h3>
+      </div>
+      <p className="mt-1.5 text-[12px] leading-5 text-ink-soft">{preview ? t.warning : t.rules}</p>
       {!preview && plan.omitted > 0 && (
-        <p className="mt-1 text-ink-soft">{t.omitted(plan.omitted)}</p>
+        <p className="mt-1 text-[12px] text-ink-soft">{t.omitted(plan.omitted)}</p>
       )}
-      <div className="my-2 max-h-[36vh] divide-y divide-line overflow-y-auto">
+      <div className="my-3 max-h-[38vh] divide-y divide-line overflow-y-auto rounded-[10px] border border-line bg-bg px-3">
         {preview
           ? preview.map((move) => (
-              <div key={move.source} className="py-2 wrap-anywhere">
+              <div key={move.source} className="py-2 font-mono text-[11.5px] wrap-anywhere">
                 <div className="text-ink-soft">{move.source}</div>
-                <div className="text-accent">→ {move.destination}</div>
+                <div className="mt-0.5 text-accent">→ {move.destination}</div>
               </div>
             ))
           : plan.groups.map((group, i) => {
               const name = group.files.length === 1 ? group.files[0]?.path : group.directory;
               const markdown = group.files.every((f) => /\.md$/i.test(f.path));
               return (
-                <fieldset key={group.files[0]?.path} disabled={busy} className="space-y-1.5 py-2">
+                <fieldset key={group.files[0]?.path} disabled={busy} className="space-y-2 py-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium wrap-anywhere">{name}</span>
+                    <span className="font-mono text-[12px] font-medium wrap-anywhere">{name}</span>
                     <select
                       aria-label={t.target + " · " + name}
                       value={group.target}
-                      className="rounded border border-line bg-bg px-2 py-1"
+                      className="agent-field w-auto py-1 text-[12px]"
                       onChange={(e) =>
                         update(i, {
                           target: organizerTargets.find((id) => id === e.target.value) ?? "skip",
@@ -116,12 +113,12 @@ export function OrganizePanel({
                         ))}
                     </select>
                   </div>
-                  {group.reason && <p className="text-ink-soft">{group.reason}</p>}
+                  {group.reason && <p className="text-[12px] text-ink-soft">{group.reason}</p>}
                   {group.target !== "skip" && (
                     <label className="flex items-center gap-2">
-                      <span className="shrink-0 text-ink-soft">{t.subfolder}</span>
+                      <span className="shrink-0 text-[11.5px] text-ink-soft">{t.subfolder}</span>
                       <input
-                        className="min-w-0 flex-1 rounded border border-line bg-bg px-2 py-1"
+                        className="agent-field flex-1 py-1 text-[12px]"
                         placeholder={t.direct}
                         value={group.subfolder ?? group.directory}
                         onChange={(e) => update(i, { subfolder: e.target.value })}
@@ -129,13 +126,13 @@ export function OrganizePanel({
                     </label>
                   )}
                   {group.files.length > 1 && (
-                    <details open={group.files.length <= 4}>
-                      <summary className="cursor-pointer text-ink-soft">
+                    <details open={group.files.length <= 4} className="text-[12px]">
+                      <summary className="cursor-pointer text-ink-soft hover:text-ink">
                         {t.count(group.files.length)}
                       </summary>
                       <button
                         type="button"
-                        className="my-1 text-accent hover:underline"
+                        className="my-1 text-[11.5px] text-accent hover:underline"
                         onClick={() => split(i)}
                       >
                         {t.split}
@@ -143,10 +140,11 @@ export function OrganizePanel({
                       {group.files.map((file) => (
                         <label
                           key={file.path}
-                          className="flex items-center gap-2 py-1 wrap-anywhere"
+                          className="flex items-start gap-2 py-1 wrap-anywhere"
                         >
                           <input
                             type="checkbox"
+                            className="mt-1"
                             checked={!file.excluded}
                             onChange={() =>
                               update(i, {
@@ -157,8 +155,8 @@ export function OrganizePanel({
                             }
                           />
                           <span>
-                            {file.path}
-                            <span className="block text-ink-soft">{file.reason}</span>
+                            <span className="font-mono text-[11.5px]">{file.path}</span>
+                            <span className="block text-[11.5px] text-ink-soft">{file.reason}</span>
                           </span>
                         </label>
                       ))}
@@ -169,19 +167,19 @@ export function OrganizePanel({
             })}
       </div>
       {invalid && (
-        <p role="alert" className="text-danger">
+        <p role="alert" className="agent-alert mb-2">
           {t.invalid}
         </p>
       )}
-      <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={button} disabled={busy} onClick={() => onChange(null)}>
+      <div className="agent-card-actions">
+        <button type="button" className="agent-btn" disabled={busy} onClick={() => onChange(null)}>
           {t.cancel}
         </button>
         {preview ? (
           <>
             <button
               type="button"
-              className={button}
+              className="agent-btn"
               disabled={busy}
               onClick={() => setPreview(null)}
             >
@@ -189,7 +187,7 @@ export function OrganizePanel({
             </button>
             <button
               type="button"
-              className={primary}
+              className="agent-btn-primary"
               disabled={busy || invalid}
               onClick={() => onConfirm(preview)}
             >
@@ -198,12 +196,12 @@ export function OrganizePanel({
           </>
         ) : (
           <>
-            <button type="button" className={button} disabled={busy} onClick={onRevise}>
+            <button type="button" className="agent-btn" disabled={busy} onClick={onRevise}>
               {t.revise}
             </button>
             <button
               type="button"
-              className={primary}
+              className="agent-btn-primary"
               disabled={busy || invalid || !moves.length}
               onClick={() => setPreview(moves)}
             >

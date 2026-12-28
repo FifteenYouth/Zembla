@@ -31,7 +31,6 @@ vi.mock("../../ipc/client", async (importOriginal) => {
 import { syntaxTree } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
-import { StatusBar } from "../../app/StatusBar";
 import { EditorPane } from "./EditorPane";
 import { computeWikilinkRanges } from "./wikilink-decorations";
 import { frontmatterExtension, wikilinkExtension, zemblaSourceHighlight } from "./markdown-source";
@@ -704,7 +703,7 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
     expect(ipcMocks.saveFile).toHaveBeenCalledWith("正文/01-抵达.md", prose, "hash-wiki-1", "manual");
   });
 
-  it("computes debounced word count on StatusBar and skips counting during IME composition (T3.4)", async () => {
+  it("computes debounced word count on editor store and skips counting during IME composition (T3.4)", async () => {
     ipcMocks.openFile.mockResolvedValue({
       file_id: "f-wc",
       path: "正文/01-抵达.md",
@@ -717,20 +716,13 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
     });
 
     await act(async () => {
-      root.render(
-        <>
-          <EditorPane />
-          <StatusBar workTitle="雨城" selectedPath="正文/01-抵达.md" />
-        </>,
-      );
+      root.render(<EditorPane />);
       await useEditorStore.getState().openTargetFile("正文/01-抵达.md");
       await Promise.resolve();
     });
 
     // 抵达(2) + 雨夜林晚走进旧书店(9) = 11 字，含标点 13
-    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
-      "11 字 · 含标点 13",
-    );
+    expect(useEditorStore.getState().wordCount).toEqual({ chars: 11, charsWithPunct: 13 });
 
     // 组合输入期间改动不刷新字数；compositionend 后 300ms 刷新。
     registerEditorContentGetter(() => "# 抵达\n\n雨夜，林晚走进旧书店，看见周伯。");
@@ -739,17 +731,13 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
       useEditorStore.getState().markDirtyFromEditor();
       await vi.advanceTimersByTimeAsync(500);
     });
-    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
-      "11 字 · 含标点 13",
-    );
+    expect(useEditorStore.getState().wordCount).toEqual({ chars: 11, charsWithPunct: 13 });
 
     await act(async () => {
       useEditorStore.getState().setComposing(false);
       await vi.advanceTimersByTimeAsync(350);
     });
-    expect(container.querySelector('[data-testid="statusbar-wordcount"]')?.textContent).toBe(
-      "15 字 · 含标点 18",
-    );
+    expect(useEditorStore.getState().wordCount).toEqual({ chars: 15, charsWithPunct: 18 });
   });
 
   it("supports FindBar highlighting, navigation, and switching to Source Replace in Edit Mode (T3.4)", async () => {

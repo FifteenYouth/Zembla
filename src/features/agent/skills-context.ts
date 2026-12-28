@@ -1,6 +1,8 @@
 import type { SkillBranch, SkillNode, SkillTrigger, SkillTree } from "../../ipc/client";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 
+export const skillsChangedEvent = "zembla-skills-changed";
+
 export interface ScopedSkillItem {
   id: string;
   name: string;

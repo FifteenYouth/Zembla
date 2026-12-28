@@ -116,7 +116,7 @@ export function MessageMarkdown({
       const to = closing && closing.from >= from ? closing.from : node.to;
       const label = content.slice(from, to);
       return (
-        <Heading className="font-serif text-[1.1em] leading-snug font-semibold text-ink">
+        <Heading className="text-[1.06em] leading-snug font-semibold text-ink">
           {inlineContent(node, to - label.trimStart().length, from + label.trimEnd().length)}
         </Heading>
       );
@@ -168,7 +168,7 @@ export function MessageMarkdown({
       case "FencedCode":
       case "CodeBlock":
         return (
-          <pre className="max-w-full overflow-x-auto rounded-md border border-line bg-bg-subtle p-3 font-mono text-[12px] leading-5">
+          <pre className="max-w-full overflow-x-auto rounded-[10px] border border-line bg-panel p-3 font-mono text-[12px] leading-5">
             <code>{node.getChildren("CodeText").map(source).join("\n")}</code>
           </pre>
         );
@@ -177,9 +177,9 @@ export function MessageMarkdown({
       case "Table": {
         const header = node.getChild("TableHeader");
         return (
-          <div className="overflow-x-auto rounded-md border border-line">
+          <div className="overflow-x-auto rounded-[10px] border border-line">
             <table className="w-full border-collapse text-left text-[0.92em]">
-              {header && <thead className="bg-bg-subtle">{block(header)}</thead>}
+              {header && <thead className="bg-panel">{block(header)}</thead>}
               <tbody>
                 {node.getChildren("TableRow").map((row) => (
                   <Fragment key={row.from}>{block(row)}</Fragment>

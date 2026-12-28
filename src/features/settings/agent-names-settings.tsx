@@ -185,7 +185,7 @@ export function AgentNamesSettings() {
             >
               <div className="min-w-44 flex-1">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-sm bg-bg-subtle px-1.5 py-0.5 font-serif text-[11.5px] font-semibold text-ink">
+                  <span className="rounded-md bg-bg-subtle px-1.5 py-0.5 text-[11.5px] font-semibold text-ink">
                     {role.space}
                   </span>
                   <span className="text-[12.5px] text-ink-soft">{role.duty}</span>

@@ -111,34 +111,10 @@ export const commands = {
 	/**  读取最近作品列表。 */
 	workRecent: (options?: InvokeOptions) => __TAURI_INVOKE<RecentWorkInfo[]>("work_recent", undefined, options),
 	workTrashRecent: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("work_trash_recent", { id, path }, options),
-	/**  读取当前已打开作品的合并文件树（大纲与正文合并，其余按分组列出）。 */
-	treeList: (options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("tree_list", undefined, options),
-	/**  改名或删除前预览受影响的链接文件与将删除的文件列表。 */
-	treePreviewImpact: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<ImpactPreviewInfo>("tree_preview_impact", { path }, options),
-	/**  新建大纲节点或资源文件，返回最新文件树与目标路径。 */
-	treeCreateNode: (parentPath: string | null, group: string, displayName: string, options?: InvokeOptions) => __TAURI_INVOKE<TreeMutationResult_Serialize>("tree_create_node", { parentPath, group, displayName }, options),
-	/**  改名大纲节点（同步正文侧）或资源文件，返回最新文件树。 */
-	treeRenameNode: (path: string, newDisplayName: string, options?: InvokeOptions) => __TAURI_INVOKE<TreeMutationResult_Serialize>("tree_rename_node", { path, newDisplayName }, options),
-	/**  删除节点或资源文件（移入系统回收站），返回最新文件树。 */
-	treeDeleteNode: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("tree_delete_node", { path }, options),
-	/**  按新顺序重编号同级大纲与正文节点，返回最新文件树。 */
-	treeReorderNodes: (parentPath: string | null, orderedPaths: string[], options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("tree_reorder_nodes", { parentPath, orderedPaths }, options),
-	/**  移动大纲（与正文）节点至目标父节点，返回最新文件树与目标路径。 */
-	treeMoveNode: (path: string, targetParentPath: string | null, options?: InvokeOptions) => __TAURI_INVOKE<TreeMutationResult_Serialize>("tree_move_node", { path, targetParentPath }, options),
-	/**  获取当前作品的层级定义列表。 */
-	hierarchyGetLevels: (options?: InvokeOptions) => __TAURI_INVOKE<LevelDefInfo[]>("hierarchy_get_levels", undefined, options),
-	/**  更新作品层级定义（空作品配置或纯重命名/改编号样式），返回更新后的文件树。 */
-	hierarchyUpdateLevels: (newLevels: LevelDefInput[], options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("hierarchy_update_levels", { newLevels }, options),
-	/**  预览插入全书层级的影响范围与搬迁计划。 */
-	hierarchyPreviewInsertLevel: (insertIndex: number, newLevel: LevelDefInput, defaultContainerName: string, options?: InvokeOptions) => __TAURI_INVOKE<InsertLevelPreviewInfo_Serialize>("hierarchy_preview_insert_level", { insertIndex, newLevel, defaultContainerName }, options),
-	/**  执行插入全书层级操作，更新作品结构与文件树。 */
-	hierarchyExecuteInsertLevel: (insertIndex: number, newLevel: LevelDefInput, defaultContainerName: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("hierarchy_execute_insert_level", { insertIndex, newLevel, defaultContainerName }, options),
-	/**  预览删除全书某个中间层级的影响范围与提升计划。 */
-	hierarchyPreviewRemoveLevel: (removeIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<RemoveLevelPreviewInfo_Serialize>("hierarchy_preview_remove_level", { removeIndex }, options),
-	/**  执行删除全书某个中间层级操作，更新作品结构与文件树。 */
-	hierarchyExecuteRemoveLevel: (removeIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<WorkTreeInfo_Serialize>("hierarchy_execute_remove_level", { removeIndex }, options),
 	/**  列出作品一级内容目录及其中的文件。 */
 	fileListFolders: (options?: InvokeOptions) => __TAURI_INVOKE<WorkFolderInfo[]>("file_list_folders", undefined, options),
+	/**  列出作品索引内的分区外文本。 */
+	fileListLooseTexts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("file_list_loose_texts", undefined, options),
 	/**  在大纲或正文中创建空白 Markdown 文稿。 */
 	fileCreateDraft: (folder: string, title: string, parent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_draft", { folder, title, parent }, options),
 	fileCreateEntry: (parent: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_entry", { parent, content }, options),
@@ -167,11 +143,6 @@ export const commands = {
 };
 
 /* Types */
-export type AffectedLinkFileInfo = {
-	path: string,
-	match_count: number,
-};
-
 export type AgentAddAnnotationInput = AgentAddAnnotationInput_Serialize | AgentAddAnnotationInput_Deserialize;
 
 export type AgentAddAnnotationInput_Deserialize = {
@@ -1256,124 +1227,12 @@ export type ForgeViewSummaryDto_Serialize = {
 	error: string | null,
 };
 
-export type ImpactPreviewInfo = {
-	affected_links: AffectedLinkFileInfo[],
-	delete_targets: string[],
-};
-
-export type InsertLevelPreviewInfo = InsertLevelPreviewInfo_Serialize | InsertLevelPreviewInfo_Deserialize;
-
-export type InsertLevelPreviewInfo_Deserialize = {
-	before_levels: LevelDefInfo[],
-	after_levels: LevelDefInfo[],
-	affected_volumes: string[],
-	moved_chapters_count: number,
-	plans: InsertLevelStepPlanInfo_Deserialize[],
-	warnings: string[],
-};
-
-export type InsertLevelPreviewInfo_Serialize = {
-	before_levels: LevelDefInfo[],
-	after_levels: LevelDefInfo[],
-	affected_volumes: string[],
-	moved_chapters_count: number,
-	plans: InsertLevelStepPlanInfo_Serialize[],
-	warnings: string[],
-};
-
-export type InsertLevelStepPlanInfo = InsertLevelStepPlanInfo_Serialize | InsertLevelStepPlanInfo_Deserialize;
-
-export type InsertLevelStepPlanInfo_Deserialize = {
-	volume_name: string,
-	volume_outline_path: string,
-	default_container_name: string,
-	default_container_outline_dir: string,
-	chapters: MovedChapterPlanInfo_Deserialize[],
-};
-
-export type InsertLevelStepPlanInfo_Serialize = {
-	volume_name: string,
-	volume_outline_path: string,
-	default_container_name: string,
-	default_container_outline_dir: string,
-	chapters: MovedChapterPlanInfo_Serialize[],
-};
-
-export type LevelDefInfo = {
-	key: string,
-	name: string,
-	numbering: string,
-	style: string,
-};
-
-export type LevelDefInput = {
-	key: string,
-	name: string,
-	numbering: string,
-	style: string,
-};
-
 export type MemoryWriteOpDto = "append" | "replace";
-
-export type MovedChapterPlanInfo = MovedChapterPlanInfo_Serialize | MovedChapterPlanInfo_Deserialize;
-
-export type MovedChapterPlanInfo_Deserialize = {
-	chapter_title: string,
-	source_outline_path: string,
-	target_outline_path: string,
-	source_manuscript_path?: string | null,
-	target_manuscript_path?: string | null,
-};
-
-export type MovedChapterPlanInfo_Serialize = {
-	chapter_title: string,
-	source_outline_path: string,
-	target_outline_path: string,
-	source_manuscript_path: string | null,
-	target_manuscript_path: string | null,
-};
 
 export type OrganizeMove = {
 	source: string,
 	destination: string,
 	base_hash: string,
-};
-
-export type OutlineNodeKindInfo = "root" | "container" | "chapter";
-
-export type OutlineTreeNodeInfo = OutlineTreeNodeInfo_Serialize | OutlineTreeNodeInfo_Deserialize;
-
-export type OutlineTreeNodeInfo_Deserialize = {
-	id: string,
-	label: string,
-	title: string,
-	kind: OutlineNodeKindInfo,
-	depth: number,
-	outline_path?: string | null,
-	manuscript_path?: string | null,
-	status?: TreeNodeStatus | null,
-	chapter_count: number,
-	children: OutlineTreeNodeInfo_Deserialize[],
-};
-
-export type OutlineTreeNodeInfo_Serialize = {
-	id: string,
-	label: string,
-	title: string,
-	kind: OutlineNodeKindInfo,
-	depth: number,
-	outline_path: string | null,
-	manuscript_path: string | null,
-	status: TreeNodeStatus | null,
-	chapter_count: number,
-	children: OutlineTreeNodeInfo_Serialize[],
-};
-
-export type PreservedOutlineSnippetInfo = {
-	container_name: string,
-	outline_path: string,
-	destination_archive_path: string,
-	summary_snippet: string,
 };
 
 export type ProjectMemoryNote = {
@@ -1382,24 +1241,6 @@ export type ProjectMemoryNote = {
 	end_line: number,
 	quote: string,
 	summary: string,
-};
-
-export type PromotedChapterPlanInfo = PromotedChapterPlanInfo_Serialize | PromotedChapterPlanInfo_Deserialize;
-
-export type PromotedChapterPlanInfo_Deserialize = {
-	chapter_title: string,
-	source_outline_path: string,
-	target_outline_path: string,
-	source_manuscript_path?: string | null,
-	target_manuscript_path?: string | null,
-};
-
-export type PromotedChapterPlanInfo_Serialize = {
-	chapter_title: string,
-	source_outline_path: string,
-	target_outline_path: string,
-	source_manuscript_path: string | null,
-	target_manuscript_path: string | null,
 };
 
 export type ProviderAction = "disable" | "enable" | "prefer" | "remove";
@@ -1415,82 +1256,6 @@ export type RecentWorkInfo = {
 	id: string,
 	title: string,
 	path: string,
-};
-
-export type RemoveLevelPreviewInfo = RemoveLevelPreviewInfo_Serialize | RemoveLevelPreviewInfo_Deserialize;
-
-export type RemoveLevelPreviewInfo_Deserialize = {
-	before_levels: LevelDefInfo[],
-	after_levels: LevelDefInfo[],
-	removed_level: LevelDefInfo,
-	affected_containers: string[],
-	promoted_chapters_count: number,
-	plans: RemoveLevelStepPlanInfo_Deserialize[],
-	preserved_outlines: PreservedOutlineSnippetInfo[],
-	conflicts: string[],
-};
-
-export type RemoveLevelPreviewInfo_Serialize = {
-	before_levels: LevelDefInfo[],
-	after_levels: LevelDefInfo[],
-	removed_level: LevelDefInfo,
-	affected_containers: string[],
-	promoted_chapters_count: number,
-	plans: RemoveLevelStepPlanInfo_Serialize[],
-	preserved_outlines: PreservedOutlineSnippetInfo[],
-	conflicts: string[],
-};
-
-export type RemoveLevelStepPlanInfo = RemoveLevelStepPlanInfo_Serialize | RemoveLevelStepPlanInfo_Deserialize;
-
-export type RemoveLevelStepPlanInfo_Deserialize = {
-	volume_name: string,
-	removed_containers: string[],
-	chapters: PromotedChapterPlanInfo_Deserialize[],
-};
-
-export type RemoveLevelStepPlanInfo_Serialize = {
-	volume_name: string,
-	removed_containers: string[],
-	chapters: PromotedChapterPlanInfo_Serialize[],
-};
-
-export type ResourceGroupInfo = ResourceGroupInfo_Serialize | ResourceGroupInfo_Deserialize;
-
-export type ResourceGroupInfo_Deserialize = {
-	id: string,
-	label: string,
-	file_count: number,
-	items: ResourceTreeNodeInfo_Deserialize[],
-};
-
-export type ResourceGroupInfo_Serialize = {
-	id: string,
-	label: string,
-	file_count: number,
-	items: ResourceTreeNodeInfo_Serialize[],
-};
-
-export type ResourceTreeNodeInfo = ResourceTreeNodeInfo_Serialize | ResourceTreeNodeInfo_Deserialize;
-
-export type ResourceTreeNodeInfo_Deserialize = {
-	id: string,
-	label: string,
-	path?: string | null,
-	is_dir: boolean,
-	file_count: number,
-	status?: TreeNodeStatus | null,
-	children: ResourceTreeNodeInfo_Deserialize[],
-};
-
-export type ResourceTreeNodeInfo_Serialize = {
-	id: string,
-	label: string,
-	path: string | null,
-	is_dir: boolean,
-	file_count: number,
-	status: TreeNodeStatus | null,
-	children: ResourceTreeNodeInfo_Serialize[],
 };
 
 export type SaveRootSkillDtoInput = {
@@ -1591,22 +1356,6 @@ export type SkillTreeDto_Serialize = {
 
 export type SkillTriggerDto = "always" | "manual";
 
-export type TreeMutationResult = TreeMutationResult_Serialize | TreeMutationResult_Deserialize;
-
-export type TreeMutationResult_Deserialize = {
-	tree: WorkTreeInfo_Deserialize,
-	target_path: string,
-	path_length_warning: boolean,
-};
-
-export type TreeMutationResult_Serialize = {
-	tree: WorkTreeInfo_Serialize,
-	target_path: string,
-	path_length_warning: boolean,
-};
-
-export type TreeNodeStatus = "draft" | "revising" | "done";
-
 export type WorkFileEntryInfo = {
 	path: string,
 	is_dir: boolean,
@@ -1633,20 +1382,4 @@ export type WorkLevelInput = {
 	name: string,
 	numbering: string,
 	style: string,
-};
-
-export type WorkTreeInfo = WorkTreeInfo_Serialize | WorkTreeInfo_Deserialize;
-
-export type WorkTreeInfo_Deserialize = {
-	work_title: string,
-	levels: LevelDefInfo[],
-	outline_root: OutlineTreeNodeInfo_Deserialize,
-	groups: ResourceGroupInfo_Deserialize[],
-};
-
-export type WorkTreeInfo_Serialize = {
-	work_title: string,
-	levels: LevelDefInfo[],
-	outline_root: OutlineTreeNodeInfo_Serialize,
-	groups: ResourceGroupInfo_Serialize[],
 };

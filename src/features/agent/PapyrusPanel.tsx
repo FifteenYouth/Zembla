@@ -15,9 +15,7 @@ import {
 } from "./papyrus";
 
 const tp = zhCN.agent.papyrus;
-const button =
-  "rounded border border-line px-2 py-1 text-[12px] text-ink hover:bg-row-hover disabled:opacity-45";
-const field = "mt-1 w-full rounded border border-line bg-bg p-1.5 text-[12px] text-ink";
+
 type Access = {
   readOnly: boolean;
   openOwner?: ((node: Child) => void) | undefined;
@@ -25,6 +23,7 @@ type Access = {
   activeSession?: string | undefined;
   canAssign?: boolean | undefined;
 };
+
 function ChildSettings({ work, node, access }: { work: string; node: Child; access: Access }) {
   const [name, setName] = useState(node.name);
   const [guidance, setGuidance] = useState(node.guidance);
@@ -35,24 +34,24 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
   const [saved, setSaved] = useState(false);
   const editing = !access.readOnly;
   return (
-    <div className="my-1 space-y-2 rounded border border-line bg-bg p-2 text-[12px]">
-      <p className="text-ink-soft">
+    <div className="agent-drawer-card my-1.5 space-y-2.5 text-[12px]">
+      <p className="text-[11.5px] text-ink-faint">
         {tp.metaLine(tp.kind[node.kind], node.step, node.maxSteps, node.session.slice(-8))}
       </p>
-      <p className="whitespace-pre-wrap wrap-anywhere">
+      <p className="whitespace-pre-wrap wrap-anywhere text-ink">
         <span className="text-ink-soft">{tp.taskPrefix}</span>
         {node.task}
       </p>
       {node.result && (
-        <p className="max-h-32 overflow-auto whitespace-pre-wrap wrap-anywhere border-l-2 border-line pl-2">
+        <p className="max-h-32 overflow-auto border-l-[1.5px] border-line pl-2.5 whitespace-pre-wrap wrap-anywhere text-ink-soft">
           {node.result}
         </p>
       )}
       <fieldset disabled={!editing} className="space-y-2">
-        <label className="block">
+        <label className="block text-[11.5px] text-ink-soft">
           {tp.nameLabel}
           <input
-            className={field}
+            className="agent-field mt-1"
             maxLength={60}
             value={name}
             onChange={(e) => {
@@ -61,10 +60,10 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
             }}
           />
         </label>
-        <label className="block">
+        <label className="block text-[11.5px] text-ink-soft">
           {tp.guidanceLabel}
           <textarea
-            className={field}
+            className="agent-field mt-1"
             rows={2}
             maxLength={1200}
             value={guidance}
@@ -75,12 +74,12 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
             }}
           />
         </label>
-        <div className="flex flex-wrap items-center gap-3">
-          <label>
-            {tp.maxStepsLabel}{" "}
+        <div className="flex flex-wrap items-center gap-3 text-[12px]">
+          <label className="inline-flex items-center gap-1.5 text-ink-soft">
+            {tp.maxStepsLabel}
             <select
               value={steps}
-              className="rounded border border-line bg-bg"
+              className="agent-field w-auto py-1"
               onChange={(e) => {
                 setSteps(Number(e.target.value));
                 setSaved(false);
@@ -93,7 +92,7 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
               ))}
             </select>
           </label>
-          <label>
+          <label className="inline-flex items-center gap-1.5 text-ink-soft">
             <input
               type="checkbox"
               checked={delegate}
@@ -101,50 +100,52 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
                 setDelegate(e.target.checked);
                 setSaved(false);
               }}
-            />{" "}
+            />
             {tp.allowChildrenLabel}
           </label>
         </div>
-        <button
-          type="button"
-          disabled={!name.trim()}
-          className={button}
-          onClick={() => {
-            editChild(work, node.id, {
-              name: name.trim(),
-              guidance: guidance.trim(),
-              maxSteps: steps,
-              allowChildren: delegate,
-            });
-            setSaved(true);
-          }}
-        >
-          {tp.applySettings}
-        </button>{" "}
-        {saved && (
-          <span role="status" className="text-ink-soft">
-            {tp.appliedStatus}
-          </span>
-        )}
+        <div className="flex items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={!name.trim()}
+            className="agent-btn agent-btn-sm"
+            onClick={() => {
+              editChild(work, node.id, {
+                name: name.trim(),
+                guidance: guidance.trim(),
+                maxSteps: steps,
+                allowChildren: delegate,
+              });
+              setSaved(true);
+            }}
+          >
+            {tp.applySettings}
+          </button>
+          {saved && (
+            <span role="status" className="text-[11.5px] text-ok">
+              {tp.appliedStatus}
+            </span>
+          )}
+        </div>
       </fieldset>
       {busyChild(node) ? (
         <button
           type="button"
           disabled={!editing}
-          className={button}
+          className="agent-btn-danger agent-btn-sm"
           onClick={() => stopChild(work, node.id)}
         >
-          <Square size={11} className="mr-1 inline" />
+          <Square size={10} fill="currentColor" aria-hidden="true" />
           {tp.stopBranch}
         </button>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2 border-t border-line pt-2.5">
           {access.activeSession === node.session && access.assign ? (
             <>
-              <label className="block">
+              <label className="block text-[11.5px] text-ink-soft">
                 {tp.newTaskLabel}
                 <textarea
-                  className={field}
+                  className="agent-field mt-1"
                   rows={2}
                   maxLength={1200}
                   value={next}
@@ -153,7 +154,7 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
               </label>
               <button
                 type="button"
-                className={button}
+                className="agent-btn-primary agent-btn-sm"
                 disabled={!editing || !access.canAssign || !next.trim()}
                 onClick={() => {
                   access.assign?.(node, next.trim());
@@ -162,28 +163,40 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
               >
                 {tp.sendToAgent}
               </button>
-              {!access.canAssign && <p className="text-ink-faint">{tp.cannotAssignHint}</p>}
+              {!access.canAssign && <p className="text-[11.5px] text-ink-faint">{tp.cannotAssignHint}</p>}
             </>
           ) : (
             access.openOwner && (
-              <button type="button" className={button} onClick={() => access.openOwner?.(node)}>
+              <button
+                type="button"
+                className="agent-btn agent-btn-sm"
+                onClick={() => access.openOwner?.(node)}
+              >
                 {tp.openOwnerSession}
               </button>
             )
           )}
           {confirmForget ? (
-            <div>
-              {tp.confirmForgetHint}{" "}
-              <button className={button} type="button" onClick={() => forgetBranch(work, node.id)}>
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-soft">
+              <span>{tp.confirmForgetHint}</span>
+              <button
+                className="agent-btn-danger agent-btn-sm"
+                type="button"
+                onClick={() => forgetBranch(work, node.id)}
+              >
                 {tp.confirmForget}
-              </button>{" "}
-              <button className={button} type="button" onClick={() => setConfirmForget(false)}>
+              </button>
+              <button
+                className="agent-btn agent-btn-sm"
+                type="button"
+                onClick={() => setConfirmForget(false)}
+              >
                 {tp.cancel}
               </button>
             </div>
           ) : (
             <button
-              className={button}
+              className="agent-btn-ghost agent-btn-sm text-danger"
               type="button"
               disabled={!editing}
               onClick={() => setConfirmForget(true)}
@@ -196,6 +209,7 @@ function ChildSettings({ work, node, access }: { work: string; node: Child; acce
     </div>
   );
 }
+
 export function ChildBranches({
   work,
   nodes,
@@ -217,19 +231,19 @@ export function ChildBranches({
   const children = nodes.filter((n) => n.parent === parent);
   if (!children.length) return null;
   return (
-    <ul className="ml-2 space-y-0.5 border-l border-line pl-2" aria-label={tp.listLabel}>
+    <ul className="ml-2 space-y-1 border-l border-line pl-2.5" aria-label={tp.listLabel}>
       {children.map((n) => (
         <li key={n.id} data-agent-id={n.id} data-parent-id={n.parent ?? ""}>
           <button
             type="button"
-            className="flex w-full items-start gap-1 rounded px-1 py-1.5 text-left text-[12px] hover:bg-row-hover"
+            className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-row-hover"
             aria-label={tp.nodeLabel(n.name)}
             aria-expanded={openId === n.id}
             onClick={() => select(openId === n.id ? null : n.id)}
           >
             {openId === n.id ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span className="min-w-0 flex-1 wrap-anywhere">{n.name}</span>
-            <span className={busyChild(n) ? "shrink-0 text-accent" : "shrink-0 text-ink-faint"}>
+            <span className="min-w-0 flex-1 wrap-anywhere font-medium">{n.name}</span>
+            <span className={`agent-pill ${busyChild(n) ? "agent-pill-accent" : ""}`}>
               {tp.status[n.status]}
             </span>
           </button>
@@ -248,6 +262,7 @@ export function ChildBranches({
     </ul>
   );
 }
+
 export function PapyrusPanel({
   work,
   selected,
@@ -260,45 +275,51 @@ export function PapyrusPanel({
     void openPapyrus(work);
   }, [work]);
   return (
-    <section
-      aria-label={tp.regionLabel}
-      className="max-h-[48vh] shrink-0 space-y-2 overflow-y-auto border-b border-line bg-panel/40 p-3"
-    >
-      <h3 className="flex items-center gap-1 text-[13px] font-semibold">
-        <GitFork size={14} /> {tp.title}
-      </h3>
-      {ready && (
-        <p className="text-[12px] text-ink-soft">
-          {tp.summaryCount(nodes.length, nodes.filter(busyChild).length)}
-        </p>
-      )}
-      {!ready && !error && <p>{tp.loading}</p>}
-      {error && (
-        <p role="alert">
-          {error}{" "}
-          <button type="button" className={button} onClick={() => void retryPapyrus(work)}>
-            {tp.retry}
-          </button>
-        </p>
-      )}
-      {ready && !nodes.length && <p className="text-[12px] text-ink-soft">{tp.empty}</p>}
-      {(Object.keys(names) as AgentId[]).map((area) => {
-        const own = nodes.filter(
-          (n) => n.area === area || (area === "entry" && n.area === "material"),
-        );
-        return own.length ? (
-          <div key={area}>
-            <p className="font-medium text-[12px]">{names[area]}</p>
-            <ChildBranches
-              work={work}
-              nodes={own}
-              access={access}
-              openId={selected}
-              select={select}
-            />
+    <section aria-label={tp.regionLabel} className="agent-drawer">
+      <div className="agent-drawer-inner">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+            <GitFork size={14} className="text-accent" aria-hidden="true" />
+            {tp.title}
+          </h3>
+          {ready && (
+            <span className="text-[11.5px] text-ink-soft">
+              {tp.summaryCount(nodes.length, nodes.filter(busyChild).length)}
+            </span>
+          )}
+        </div>
+        {!ready && !error && <p className="text-[12px] text-ink-faint">{tp.loading}</p>}
+        {error && (
+          <div role="alert" className="agent-alert flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="agent-btn agent-btn-sm"
+              onClick={() => void retryPapyrus(work)}
+            >
+              {tp.retry}
+            </button>
           </div>
-        ) : null;
-      })}
+        )}
+        {ready && !nodes.length && <p className="text-[12px] text-ink-soft">{tp.empty}</p>}
+        {(Object.keys(names) as AgentId[]).map((area) => {
+          const own = nodes.filter(
+            (n) => n.area === area || (area === "entry" && n.area === "material"),
+          );
+          return own.length ? (
+            <div key={area} className="space-y-1">
+              <p className="text-[11.5px] font-medium text-ink-faint">{names[area]}</p>
+              <ChildBranches
+                work={work}
+                nodes={own}
+                access={access}
+                openId={selected}
+                select={select}
+              />
+            </div>
+          ) : null;
+        })}
+      </div>
     </section>
   );
 }

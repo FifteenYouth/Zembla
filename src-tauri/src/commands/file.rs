@@ -125,6 +125,25 @@ pub struct WorkFolderInfo {
     pub directories: Vec<String>,
 }
 
+/// 列出作品索引内的分区外文本。
+#[tauri::command]
+#[specta::specta]
+pub async fn file_list_loose_texts(
+    services: tauri::State<'_, crate::state::WorkServices>,
+) -> Result<Vec<String>, AppError> {
+    let (_, db, manifest, _) = active_work_context(&services)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(work_folders::list_loose_texts(&db, &manifest.groups)?
+            .iter()
+            .map(ToString::to_string)
+            .collect())
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(ErrorCode::Internal, "读取分区外文稿失败。").with_detail(err.to_string())
+    })?
+}
+
 /// 列出作品一级内容目录及其中的文件。
 #[tauri::command]
 #[specta::specta]

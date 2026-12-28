@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { AtSign, Copy } from "lucide-react";
-import { FileAreaContextMenu } from "../workspace/file-area-context-menu";
-import { mentionSelectionEvent } from "../agent/composer-attachments";
+import { AtSign, CodeXml, Copy, PenLine, Replace, Save, Search } from "lucide-react";
+import { FileAreaContextMenu, type MenuAction } from "../workspace/file-area-context-menu";
+import { mentionSelectionEvent, mentionWorkFileEvent } from "../agent/composer-attachments";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { AnnotationsPanel } from "./AnnotationsPanel";
@@ -11,6 +11,7 @@ import { SourceEditor } from "./SourceEditor";
 import { getEditorContextSnapshot, isMarkdownPath, useEditorStore } from "./store";
 
 const t = zhCN.editor;
+const tc = zhCN.studio.contextMenu;
 
 /**
  * 编辑器主容器：统一承载编码/外部修改提示、共享文档属性条、审稿批注与三选项冲突对话框，
@@ -19,9 +20,11 @@ const t = zhCN.editor;
 export function EditorPane({
   workId = null,
   area = "manuscript",
+  mentionArea = area,
 }: {
   workId?: string | null;
   area?: WorkspaceArea;
+  mentionArea?: WorkspaceArea;
 }) {
   const [menu, setMenu] = useState<{
     x: number;
@@ -51,6 +54,9 @@ export function EditorPane({
   const resolveConflict = useEditorStore((s) => s.resolveConflict);
   const dismissExternalNotice = useEditorStore((s) => s.dismissExternalNotice);
   const revealLine = useEditorStore((s) => s.revealLine);
+  const openFindBar = useEditorStore((s) => s.openFindBar);
+  const toggleEditorMode = useEditorStore((s) => s.toggleEditorMode);
+  const saveCurrent = useEditorStore((s) => s.saveCurrent);
 
   const isReadOnly = fileReadOnly || workReadOnly || initialContent === null;
   const hasPropertiesHeader = Boolean(frontmatter && frontmatter.status !== "none");
@@ -60,45 +66,119 @@ export function EditorPane({
   const canUseEditMode = isMarkdownPath(activePath) && !isUnknownBinary;
   const effectiveMode = canUseEditMode ? editorMode : "source";
 
+  function buildEditorMenuActions(
+    snapshot: ReturnType<typeof getEditorContextSnapshot>,
+  ): MenuAction[] {
+    const hasSelection = Boolean(snapshot.selection_text?.trim());
+    const actions: MenuAction[] = [];
+    if (hasSelection) {
+      actions.push(
+        {
+          label: zhCN.agent.mentionSelection,
+          Icon: AtSign,
+          disabled: workReadOnly,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent(mentionSelectionEvent, {
+                detail: { area: mentionArea, snapshot },
+              }),
+            ),
+        },
+        {
+          label: zhCN.agent.copySelection,
+          Icon: Copy,
+          shortcut: "Ctrl+C",
+          run: () => {
+            const copy = () => document.execCommand("copy");
+            if (!navigator.clipboard) copy();
+            else void navigator.clipboard.writeText(snapshot.selection_text ?? "").catch(copy);
+          },
+        },
+      );
+    } else if (activePath) {
+      actions.push(
+        {
+          label: zhCN.agent.mentionFile,
+          Icon: AtSign,
+          disabled: workReadOnly,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent(mentionWorkFileEvent, {
+                detail: { area: mentionArea, path: activePath },
+              }),
+            ),
+        },
+        {
+          label: tc.copyPath,
+          Icon: Copy,
+          run: () => {
+            void navigator.clipboard?.writeText(activePath).catch(() => {});
+          },
+        },
+      );
+    }
+
+    actions.push(
+      {
+        label: tc.find,
+        Icon: Search,
+        divider: actions.length > 0,
+        shortcut: "Ctrl+F",
+        run: () => openFindBar(false),
+      },
+      {
+        label: tc.replace,
+        Icon: Replace,
+        shortcut: "Ctrl+H",
+        run: () => openFindBar(true),
+      },
+    );
+
+    if (canUseEditMode) {
+      actions.push({
+        label: effectiveMode === "edit" ? tc.switchToSource : tc.switchToEdit,
+        Icon: effectiveMode === "edit" ? CodeXml : PenLine,
+        shortcut: "Ctrl+/",
+        run: toggleEditorMode,
+      });
+    }
+
+    actions.push({
+      label: tc.saveFile,
+      Icon: Save,
+      divider: true,
+      shortcut: "Ctrl+S",
+      disabled: isReadOnly,
+      run: () => void saveCurrent("manual"),
+    });
+
+    return actions;
+  }
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col bg-bg"
       onContextMenuCapture={(event) => {
-        if (event.shiftKey || workReadOnly) return;
+        if (event.shiftKey || !activePath) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
-        const trigger = target.closest<HTMLElement>(".ProseMirror, .cm-content");
-        if (!trigger) return;
+        if (target.closest("input, textarea, [role=dialog], [data-testid='edit-find-bar']")) return;
+        const trigger =
+          target.closest<HTMLElement>(".ProseMirror, .cm-content") ?? event.currentTarget;
         const snapshot = getEditorContextSnapshot();
-        if (!snapshot.selection_text?.trim() || !snapshot.active_path) return;
         event.preventDefault();
         event.stopPropagation();
         setMenu({ x: event.clientX, y: event.clientY, trigger, snapshot });
       }}
     >
-      {menu && menu.snapshot.active_path === activePath && (
+      {menu && activePath && (
         <FileAreaContextMenu
-          {...menu}
+          x={menu.x}
+          y={menu.y}
+          trigger={menu.trigger}
           label={zhCN.agent.selectionMenu}
           onClose={() => setMenu(undefined)}
-          actions={[
-            {
-              label: zhCN.agent.mentionSelection,
-              Icon: AtSign,
-              run: () => window.dispatchEvent(new CustomEvent(mentionSelectionEvent, {
-                detail: { area, snapshot: menu.snapshot },
-              })),
-            },
-            {
-              label: zhCN.agent.copySelection,
-              Icon: Copy,
-              run: () => {
-                const copy = () => document.execCommand("copy");
-                if (!navigator.clipboard) copy();
-                else void navigator.clipboard.writeText(menu.snapshot.selection_text ?? "").catch(copy);
-              },
-            },
-          ]}
+          actions={buildEditorMenuActions(menu.snapshot)}
         />
       )}
       {isLegacyEncoding && (
@@ -115,7 +195,7 @@ export function EditorPane({
             type="button"
             disabled={converting || workReadOnly}
             onClick={() => void convertCurrentToUtf8()}
-            className="h-7 shrink-0 rounded-sm bg-accent px-3 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="agent-btn-primary agent-btn-sm"
           >
             {converting ? t.converting : t.convertToUtf8}
           </button>
@@ -125,7 +205,7 @@ export function EditorPane({
       {isUnknownBinary && !loading && activePath && (
         <div
           role="status"
-          className="flex shrink-0 items-center border-b border-line bg-bg-subtle px-6 py-2 text-[12.5px] text-ink-soft"
+          className="flex shrink-0 items-center border-b border-line bg-panel px-6 py-2 text-[12.5px] text-ink-soft"
         >
           {t.unknownBinaryNotice}
         </div>
@@ -141,7 +221,7 @@ export function EditorPane({
           <button
             type="button"
             onClick={dismissExternalNotice}
-            className="shrink-0 rounded-sm px-2 py-0.5 text-[11.5px] text-ink hover:bg-bg-muted"
+            className="agent-btn-ghost agent-btn-sm"
           >
             {t.dismissNotice}
           </button>
@@ -151,14 +231,14 @@ export function EditorPane({
       {error && (
         <div
           role="alert"
-          className="shrink-0 border-b border-line bg-bg-subtle px-6 py-2 text-[12px] text-danger"
+          className="shrink-0 border-b border-line bg-panel px-6 py-2 text-[12px] text-danger"
         >
           {error}
         </div>
       )}
 
       {loading && (
-        <div className="shrink-0 border-b border-line bg-bg-subtle px-6 py-1.5 text-[12px] text-ink-faint">
+        <div className="shrink-0 border-b border-line bg-panel px-6 py-1.5 text-[12px] text-ink-faint">
           {t.loading}
         </div>
       )}
@@ -197,19 +277,17 @@ export function EditorPane({
 
       {conflictMessage && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-6 backdrop-blur-[3px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="external-conflict-dialog-title"
           data-testid="external-conflict-dialog"
         >
-          <div className="w-full max-w-[480px] rounded-[10px] border border-line bg-bg p-6 text-left shadow-pop">
-            <h2 id="external-conflict-dialog-title" className="text-[15px] font-semibold text-ink">
-              {t.conflictTitle}
-            </h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{t.conflictDesc}</p>
+          <div className="studio-dialog m-0 max-w-[480px]">
+            <h2 id="external-conflict-dialog-title">{t.conflictTitle}</h2>
+            <p className="studio-dialog-desc">{t.conflictDesc}</p>
             {activePath && (
-              <p className="mt-2 truncate rounded-sm bg-bg-subtle px-2.5 py-1.5 font-[family-name:var(--font-mono)] text-[11.5px] text-ink-soft">
+              <p className="studio-dialog-box truncate font-mono text-[11.5px] text-ink-soft">
                 {activePath}
               </p>
             )}
@@ -219,7 +297,7 @@ export function EditorPane({
                 type="button"
                 disabled={resolvingConflict || workReadOnly}
                 onClick={() => void resolveConflict("keep_both")}
-                className="flex items-center justify-between rounded-sm bg-accent px-3.5 py-2.5 text-left text-[12.5px] text-white hover:opacity-90 disabled:opacity-50"
+                className="flex items-center justify-between rounded-[10px] bg-accent px-3.5 py-2.5 text-left text-[12.5px] text-white transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <span className="font-medium">{t.conflictKeepBoth}</span>
                 <span className="text-[11px] text-white/85">{t.conflictKeepBothHint}</span>
@@ -229,7 +307,7 @@ export function EditorPane({
                 type="button"
                 disabled={resolvingConflict || workReadOnly}
                 onClick={() => void resolveConflict("keep_editor")}
-                className="flex items-center justify-between rounded-sm border border-line bg-bg px-3.5 py-2.5 text-left text-[12.5px] text-ink hover:bg-bg-muted disabled:opacity-50"
+                className="agent-option flex items-center justify-between px-3.5 py-2.5 text-[12.5px]"
               >
                 <span className="font-medium">{t.conflictKeepEditor}</span>
                 <span className="text-[11px] text-ink-faint">{t.conflictKeepEditorHint}</span>
@@ -239,7 +317,7 @@ export function EditorPane({
                 type="button"
                 disabled={resolvingConflict}
                 onClick={() => void resolveConflict("use_disk")}
-                className="flex items-center justify-between rounded-sm border border-line bg-bg px-3.5 py-2.5 text-left text-[12.5px] text-ink hover:bg-bg-muted disabled:opacity-50"
+                className="agent-option flex items-center justify-between px-3.5 py-2.5 text-[12.5px]"
               >
                 <span className="font-medium">{t.conflictUseDisk}</span>
                 <span className="text-[11px] text-ink-faint">{t.conflictUseDiskHint}</span>

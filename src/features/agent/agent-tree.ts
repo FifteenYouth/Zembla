@@ -44,7 +44,7 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     toolTier: "domain",
     displayName: DEFAULT_AGENT_NAMES.manuscript,
     branchName: "正文",
-    summary: "负责 After 正文创作、续写与润色，遵守全书总纲、正文指南及卷下专项技能。",
+    summary: "负责正文创作、续写与润色，遵守全书总纲、正文指南及卷下专项技能。",
     childrenAreas: ["guide"],
   },
   outline: {
@@ -55,7 +55,7 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     toolTier: "domain",
     displayName: DEFAULT_AGENT_NAMES.outline,
     branchName: "大纲",
-    summary: "负责 Vague 大纲编排与节奏推进，遵守全书总纲、大纲指南及卷下专项技能。",
+    summary: "负责大纲编排与节奏推进，遵守全书总纲、大纲指南及卷下专项技能。",
     childrenAreas: ["guide"],
   },
   entry: {
@@ -67,7 +67,7 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     displayName: DEFAULT_AGENT_NAMES.entry,
     branchName: "设定与资料",
     summary:
-      "负责 Before 设定卡管理、世界观一致性与参考资料考据提炼，遵守全书总纲、Before 指南及卷下专项技能。",
+      "负责设定卡管理、世界观一致性与参考资料考据提炼，遵守全书总纲、设定指南及卷下专项技能。",
     childrenAreas: ["guide"],
   },
   board: {
@@ -79,7 +79,7 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     displayName: DEFAULT_AGENT_NAMES.board,
     branchName: "工作台",
     summary:
-      "负责 Forge 工作台视图构建与线索分析，可跨区读取并仅在 工作台/ 维护 zembla.forge/v1 结构或沙箱 HTML 视图，遵守全书总纲、工作台指南及卷下专项技能。",
+      "负责工作台视图构建与线索分析，可跨区读取并仅在 工作台/ 维护 zembla.forge/v1 结构或沙箱 HTML 视图，遵守全书总纲、工作台指南及卷下专项技能。",
     childrenAreas: ["guide"],
   },
   guide: {
@@ -89,7 +89,7 @@ export const AGENT_TREE: Record<AgentId, AgentTreeNode> = {
     skillBranch: "all",
     toolTier: "skill_editor",
     displayName: DEFAULT_AGENT_NAMES.guide,
-    branchName: "Tutorial 指南合集",
+    branchName: "指南合集",
     summary:
       "挂载为全区所有 Agent（总领与四大领域助手）的共享子 Agent，在创作任意阶段均可受委派读写与整理 指南/ 下的总纲、分卷指南与专项技能，权限严格限于指南目录。",
     childrenAreas: [],

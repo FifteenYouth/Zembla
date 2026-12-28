@@ -51,7 +51,7 @@ export function FindBar({
     <div
       role="search"
       data-testid="edit-find-bar"
-      className="z-20 flex max-w-[calc(100%_-_1rem)] flex-wrap items-center justify-end gap-1.5 rounded-lg border border-line bg-bg px-2 py-1.5 shadow-pop @max-[430px]/document:mx-2 @max-[430px]/document:mt-2 @min-[430px]/document:absolute @min-[430px]/document:top-3 @min-[430px]/document:right-2 @min-[550px]/document:right-6"
+      className="studio-find-bar max-w-[calc(100%_-_1rem)] @max-[430px]/document:mx-2 @max-[430px]/document:mt-2 @min-[430px]/document:absolute @min-[430px]/document:top-3 @min-[430px]/document:right-2 @min-[550px]/document:right-6"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5 @max-[430px]/document:basis-full">
         <input
@@ -75,7 +75,7 @@ export function FindBar({
               onClose();
             }
           }}
-          className="h-7 w-48 min-w-0 flex-auto rounded-sm border border-line bg-bg-subtle/60 px-2 text-[12.5px] text-ink placeholder:text-ink-faint focus:border-accent"
+          className="agent-field h-7 w-48 min-w-0 flex-auto py-0 text-[12.5px]"
         />
 
         {countText && (
