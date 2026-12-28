@@ -5,6 +5,7 @@ import {
   type AgentSettingsStatus,
   type MessageAttachment,
 } from "../../ipc/client";
+import { effectiveModelAdvanced } from "./reasoning-effort";
 
 export const MAX_MESSAGE_ATTACHMENTS = 8;
 export const PER_ATTACHMENT_EXCERPT_CHARS = 4000;
@@ -38,13 +39,13 @@ export type ModelContentPart =
 
 export function providerSupportsVision(
   statuses: AgentSettingsStatus[],
-  preferences: { provider_id?: string | null | undefined; endpoint: string },
+  preferences: { provider_id?: string | null | undefined; endpoint: string; model?: string | undefined },
 ): boolean {
   const providerId = preferences.provider_id ?? "legacy";
   const active =
     statuses.find((item) => item.settings.id === providerId) ??
     statuses.find((item) => item.endpoint === preferences.endpoint);
-  return active?.settings.advanced.supports_vision ?? false;
+  return effectiveModelAdvanced(active?.settings, preferences.model ?? "").supports_vision;
 }
 
 export async function enrichAttachmentExcerpts(

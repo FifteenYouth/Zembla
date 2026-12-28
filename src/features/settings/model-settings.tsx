@@ -1,20 +1,32 @@
 import { ConfirmButton } from "./confirm-button";
-import { CheckCircle2, Download, KeyRound, Plus, RotateCcw, Server, SlidersHorizontal, X } from "lucide-react";
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  KeyRound,
+  Plus,
+  RotateCcw,
+  Server,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
   clearAgentKey,
-  manageProvider,
-  type ProviderAction,
   defaultAgentAdvanced,
   discoverAgentModels,
   getAgentSettings,
+  manageProvider,
   saveAgentKey,
   saveAgentSettings,
   saveEffortOverride,
   testAgentConnection,
+  type AgentAdvanced,
   type AgentSettings,
   type AgentSettingsStatus,
+  type ModelAdvancedOverride,
+  type ProviderAction,
 } from "../../ipc/client";
 import {
   baseEfforts,
@@ -40,7 +52,7 @@ const EFFORT_LABELS: Record<ExplicitEffort, string> = {
 };
 
 const t = zhCN.settings;
-const tabs = { provider: t.providerTab, models: t.modelsTab, advanced: t.advancedTab };
+const tabs = { provider: t.providerTab, models: t.modelsTab };
 const control =
   "h-9 w-full min-w-0 rounded-sm border border-line bg-panel/50 px-3 text-[13px] text-ink transition-colors hover:border-ink-faint/60 focus:border-accent focus:bg-bg aria-invalid:border-danger disabled:opacity-60";
 const pane = "min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-1 pt-5 pb-4";
@@ -50,15 +62,78 @@ const button =
 const primary =
   "h-9 rounded-sm bg-accent px-3 text-[12px] text-white enabled:hover:opacity-90 disabled:opacity-50";
 type Tab = keyof typeof tabs;
-type Advanced = AgentSettings["advanced"];
-const advancedValues = (value: Advanced) => ({
-  temperature: value.temperature?.toString() ?? "",
-  max_output_tokens: value.max_output_tokens?.toString() ?? "",
-  timeout_seconds: value.timeout_seconds.toString(),
-  context_window_tokens: value.context_window_tokens?.toString() ?? "",
-  auto_compact_threshold: value.auto_compact_threshold?.toString() ?? "",
-  supports_vision: value.supports_vision,
-});
+
+type AdvancedDraft = {
+  temperature: string;
+  max_output_tokens: string;
+  timeout_seconds: string;
+  context_window_tokens: string;
+  auto_compact_threshold: string;
+  supports_vision: boolean;
+};
+
+function advancedValues(value: AgentAdvanced): AdvancedDraft {
+  return {
+    temperature: value.temperature?.toString() ?? "",
+    max_output_tokens: value.max_output_tokens?.toString() ?? "",
+    timeout_seconds: value.timeout_seconds.toString(),
+    context_window_tokens: value.context_window_tokens?.toString() ?? "",
+    auto_compact_threshold: value.auto_compact_threshold?.toString() ?? "",
+    supports_vision: value.supports_vision,
+  };
+}
+
+function overridesToDraftMap(overrides?: ModelAdvancedOverride[]): Record<string, AdvancedDraft> {
+  const out: Record<string, AdvancedDraft> = {};
+  for (const entry of overrides ?? []) {
+    out[entry.model] = advancedValues(entry.advanced);
+  }
+  return out;
+}
+
+function serializeOverrideMap(map: Record<string, AdvancedDraft>): string {
+  return JSON.stringify(
+    Object.keys(map)
+      .sort()
+      .map((model) => [model, map[model]]),
+  );
+}
+
+function parseAdvancedDraft(draft: AdvancedDraft): AgentAdvanced | null {
+  const contextWindowTokens =
+    draft.context_window_tokens === "" ? null : Number(draft.context_window_tokens);
+  const autoCompactThreshold =
+    draft.auto_compact_threshold === "" ? null : Number(draft.auto_compact_threshold);
+  const options: AgentAdvanced = {
+    temperature: draft.temperature === "" ? null : Number(draft.temperature),
+    max_output_tokens: draft.max_output_tokens === "" ? null : Number(draft.max_output_tokens),
+    timeout_seconds: Number(draft.timeout_seconds),
+    context_window_tokens: contextWindowTokens,
+    auto_compact_threshold: autoCompactThreshold,
+    supports_vision: draft.supports_vision,
+  };
+  if (
+    (options.temperature !== null && !(options.temperature >= 0 && options.temperature <= 2)) ||
+    (options.max_output_tokens !== null &&
+      (!Number.isInteger(options.max_output_tokens) ||
+        options.max_output_tokens < 1 ||
+        options.max_output_tokens > 1_000_000)) ||
+    !Number.isInteger(options.timeout_seconds) ||
+    options.timeout_seconds < 10 ||
+    options.timeout_seconds > 600 ||
+    (contextWindowTokens !== null &&
+      (!Number.isInteger(contextWindowTokens) ||
+        contextWindowTokens < 4_096 ||
+        contextWindowTokens > 4_000_000)) ||
+    (autoCompactThreshold !== null &&
+      (!Number.isInteger(autoCompactThreshold) ||
+        autoCompactThreshold < 50 ||
+        autoCompactThreshold > 95))
+  ) {
+    return null;
+  }
+  return options;
+}
 
 export function ModelSettings({ groupId }: { groupId: string }) {
   const [profiles, setProfiles] = useState<{ id: string; status: AgentSettingsStatus | null }[]>(
@@ -258,7 +333,7 @@ function ProviderSettings({
 }) {
   const [tab, setTab] = useState<Tab>("provider");
   const [status, setStatus] = useState(initial);
-  const [draft, setDraft] = useState<Omit<AgentSettings, "advanced">>(
+  const [draft, setDraft] = useState<Omit<AgentSettings, "advanced" | "model_overrides">>(
     initial?.settings ?? {
       id: profileId,
       name: "",
@@ -268,8 +343,8 @@ function ProviderSettings({
       extra_models: [],
     },
   );
-  const [advanced, setAdvanced] = useState(() =>
-    advancedValues(initial?.settings.advanced ?? defaultAgentAdvanced),
+  const [modelDrafts, setModelDrafts] = useState<Record<string, AdvancedDraft>>(() =>
+    overridesToDraftMap(initial?.settings.model_overrides),
   );
   const [catalog, setCatalog] = useState<string[] | null>(null);
   const [query, setQuery] = useState("");
@@ -299,18 +374,14 @@ function ProviderSettings({
     status?.settings.provider === draft.provider && status.settings.base_url === baseUrl;
   const hasKey = credential?.target === target ? credential.hasKey : sameEndpoint && status.has_key;
   const settings = status?.settings;
-  const previousAdvanced = advancedValues(settings?.advanced ?? defaultAgentAdvanced);
+  const fallbackAdvanced = settings?.advanced ?? defaultAgentAdvanced;
+  const previousOverrides = overridesToDraftMap(settings?.model_overrides);
   const changed =
     !sameEndpoint ||
     draft.name !== settings?.name ||
     draft.model !== settings?.model ||
     draft.extra_models.join("\n") !== settings?.extra_models.join("\n") ||
-    advanced.temperature !== previousAdvanced.temperature ||
-    advanced.max_output_tokens !== previousAdvanced.max_output_tokens ||
-    advanced.timeout_seconds !== previousAdvanced.timeout_seconds ||
-    advanced.context_window_tokens !== previousAdvanced.context_window_tokens ||
-    advanced.auto_compact_threshold !== previousAdvanced.auto_compact_threshold ||
-    advanced.supports_vision !== previousAdvanced.supports_vision;
+    serializeOverrideMap(modelDrafts) !== serializeOverrideMap(previousOverrides);
   const knownModels = [
     ...new Set(
       [draft.model, ...draft.extra_models, ...providerModels[draft.provider]].filter(Boolean),
@@ -346,7 +417,7 @@ function ProviderSettings({
     }
   }
 
-  function changeEndpoint(next: Omit<AgentSettings, "advanced">) {
+  function changeEndpoint(next: Omit<AgentSettings, "advanced" | "model_overrides">) {
     if (keyInput.current) keyInput.current.value = "";
     setDraft(next);
     setCatalog(null);
@@ -355,6 +426,25 @@ function ProviderSettings({
     setConnection(null);
     setError("");
     setNotice("");
+  }
+
+  function updateModelParam(modelId: string, patch: Partial<AdvancedDraft>) {
+    setModelDrafts((prev) => {
+      const base = prev[modelId] ?? advancedValues(fallbackAdvanced);
+      return { ...prev, [modelId]: { ...base, ...patch } };
+    });
+    setNotice("");
+    setError("");
+  }
+
+  function resetModelParam(modelId: string) {
+    setModelDrafts((prev) => {
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+    setNotice("");
+    setError("");
   }
 
   function manage(action: ProviderAction) {
@@ -379,6 +469,7 @@ function ProviderSettings({
       window.dispatchEvent(new Event(agentSettingsChanged));
     });
   }
+
   function clearKey() {
     if (keyInput.current) keyInput.current.value = "";
     void act("key", t.credentialFailed, async () => {
@@ -429,44 +520,28 @@ function ProviderSettings({
       setError(t.modelRequired);
       return;
     }
-    const options = {
-      temperature: advanced.temperature === "" ? null : Number(advanced.temperature),
-      max_output_tokens:
-        advanced.max_output_tokens === "" ? null : Number(advanced.max_output_tokens),
-      timeout_seconds: Number(advanced.timeout_seconds),
-      context_window_tokens:
-        advanced.context_window_tokens === "" ? null : Number(advanced.context_window_tokens),
-      auto_compact_threshold:
-        advanced.auto_compact_threshold === "" ? null : Number(advanced.auto_compact_threshold),
-      supports_vision: advanced.supports_vision,
-    };
-    if (
-      (options.temperature !== null && !(options.temperature >= 0 && options.temperature <= 2)) ||
-      (options.max_output_tokens !== null &&
-        (!Number.isInteger(options.max_output_tokens) ||
-          options.max_output_tokens < 1 ||
-          options.max_output_tokens > 1_000_000)) ||
-      !Number.isInteger(options.timeout_seconds) ||
-      options.timeout_seconds < 10 ||
-      options.timeout_seconds > 600 ||
-      (options.context_window_tokens !== null &&
-        (!Number.isInteger(options.context_window_tokens) ||
-          options.context_window_tokens < 4_096 ||
-          options.context_window_tokens > 4_000_000)) ||
-      (options.auto_compact_threshold !== null &&
-        (!Number.isInteger(options.auto_compact_threshold) ||
-          options.auto_compact_threshold < 50 ||
-          options.auto_compact_threshold > 95))
-    ) {
-      setTab("advanced");
-      setError(t.invalidAdvanced);
-      return;
+    const parsedOverrides: ModelAdvancedOverride[] = [];
+    for (const [modelId, value] of Object.entries(modelDrafts)) {
+      const trimmed = modelId.trim();
+      if (!trimmed || !knownModels.includes(trimmed)) continue;
+      const parsed = parseAdvancedDraft(value);
+      if (!parsed) {
+        setTab("models");
+        setExpandedModel(trimmed);
+        setError(t.invalidAdvanced);
+        return;
+      }
+      parsedOverrides.push({ model: trimmed, advanced: parsed });
     }
     void act("save", t.loadModelFailed, async () => {
-      const loaded = await saveAgentSettings({ ...draft, advanced: options });
+      const loaded = await saveAgentSettings({
+        ...draft,
+        advanced: fallbackAdvanced,
+        model_overrides: parsedOverrides,
+      });
       setStatus(loaded);
       setDraft(loaded.settings);
-      setAdvanced(advancedValues(loaded.settings.advanced));
+      setModelDrafts(overridesToDraftMap(loaded.settings.model_overrides));
       setCredential(null);
       setConnection(null);
       setNotice(t.modelSaved);
@@ -505,6 +580,12 @@ function ProviderSettings({
       ...draft,
       extra_models: draft.extra_models.filter((value) => value !== id),
     });
+    setModelDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (expandedModel === id) setExpandedModel(null);
   }
 
@@ -518,9 +599,7 @@ function ProviderSettings({
         ...(status.settings.effort_overrides ?? []).filter(
           (entry) => !(entry.endpoint === status.endpoint && entry.model === modelId),
         ),
-        ...(levels !== null
-          ? [{ endpoint: status.endpoint, model: modelId, levels }]
-          : []),
+        ...(levels !== null ? [{ endpoint: status.endpoint, model: modelId, levels }] : []),
       ];
       const nextStatus: AgentSettingsStatus = {
         ...status,
@@ -535,6 +614,7 @@ function ProviderSettings({
       setSavingEffortModel(null);
     }
   }
+
   function testConnection() {
     if (!status || changed || (status.key_required && !status.has_key)) return;
     setConnection(null);
@@ -560,7 +640,7 @@ function ProviderSettings({
     >
       <nav
         aria-label={t.modelTabs}
-        className="mx-1 grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-bg-subtle p-1"
+        className="mx-1 grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-bg-subtle p-1"
       >
         {(Object.keys(tabs) as Tab[]).map((name) => (
           <button
@@ -623,11 +703,17 @@ function ProviderSettings({
             <select
               className={control}
               aria-label={t.reasoningProviderPreset}
-              value={reasoningProviders.find((vendor) => vendor.base_url &&
-                vendor.id === reasoningProvider("compatible", endpoint)?.id)?.id ?? ""}
+              value={
+                reasoningProviders.find(
+                  (vendor) =>
+                    vendor.base_url && vendor.id === reasoningProvider("compatible", endpoint)?.id,
+                )?.id ?? ""
+              }
               disabled={!!working}
               onChange={(event) => {
-                const vendor = reasoningProviders.find((item) => item.id === event.currentTarget.value);
+                const vendor = reasoningProviders.find(
+                  (item) => item.id === event.currentTarget.value,
+                );
                 if (!vendor?.base_url) return;
                 changeEndpoint({
                   ...draft,
@@ -637,9 +723,13 @@ function ProviderSettings({
               }}
             >
               <option value="">{t.reasoningProviderManual}</option>
-              {reasoningProviders.filter((vendor) => vendor.base_url && vendor.id !== "openai" && vendor.id !== "deepseek").map((vendor) => (
-                <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
-              ))}
+              {reasoningProviders
+                .filter((vendor) => vendor.base_url && vendor.id !== "openai" && vendor.id !== "deepseek")
+                .map((vendor) => (
+                  <option key={vendor.id} value={vendor.id}>
+                    {vendor.name}
+                  </option>
+                ))}
             </select>
             <span>{t.reasoningProviderHint}</span>
           </label>
@@ -795,6 +885,7 @@ function ProviderSettings({
             {t.addModel}
           </button>
         </div>
+
         {knownModels.length > 0 && (
           <div className="space-y-1.5">
             <h4 className="text-[12px] font-medium text-ink-soft">{t.enabledModels}</h4>
@@ -827,32 +918,42 @@ function ProviderSettings({
                 const activeLevels = savedOverride ?? autoLevels;
                 const canEditEffort = Boolean(status && sameEndpoint && !working);
                 const isSavingThis = savingEffortModel === id;
+                const hasCustomParams = id in modelDrafts;
+                const modelAdv = modelDrafts[id] ?? advancedValues(fallbackAdvanced);
+                const hasAnyCustomization = hasCustomParams || savedOverride !== null;
 
                 return (
                   <li key={id} className="model-config-item">
                     <div className="model-config-row">
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={id}>
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink"
+                        title={id}
+                      >
                         {id}
                       </span>
                       {isDefault && <span className="model-badge">{t.modelDefaultBadge}</span>}
-                      {editableLevels.length > 0 && (
-                        <button
-                          type="button"
-                          aria-label={`${t.modelOptionsToggle} ${id}`}
-                          aria-expanded={isExpanded}
-                          title={t.modelEffortHeading}
-                          onClick={() => {
-                            setEffortError("");
-                            setExpandedModel(isExpanded ? null : id);
-                          }}
-                          className={`model-effort-trigger ${isExpanded ? "is-open" : ""}`}
-                        >
-                          <SlidersHorizontal size={12} aria-hidden="true" />
-                          <span>
-                            {savedOverride !== null ? t.modelEffortCustomized : t.modelEffortAuto}
-                          </span>
-                        </button>
+                      {modelAdv.supports_vision && (
+                        <span className="model-meta-tag" title={t.supportsVision}>
+                          <Eye size={11} aria-hidden="true" />
+                          {t.modelVisionBadge}
+                        </span>
                       )}
+                      <button
+                        type="button"
+                        aria-label={`${t.modelOptionsToggle} ${id}`}
+                        aria-expanded={isExpanded}
+                        title={t.modelOptionsToggle}
+                        onClick={() => {
+                          setEffortError("");
+                          setExpandedModel(isExpanded ? null : id);
+                        }}
+                        className={`model-effort-trigger ${isExpanded ? "is-open" : ""}`}
+                      >
+                        <SlidersHorizontal size={12} aria-hidden="true" />
+                        <span>
+                          {hasAnyCustomization ? t.modelConfigCustomized : t.modelConfigButton}
+                        </span>
+                      </button>
                       {isExtra && (
                         <button
                           type="button"
@@ -866,54 +967,186 @@ function ProviderSettings({
                       )}
                     </div>
 
-                    {isExpanded && editableLevels.length > 0 && (
+                    {isExpanded && (
                       <div className="model-effort-panel">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[12px] font-medium text-ink">
-                            {t.modelEffortHeading}
-                            <span className="ml-1.5 text-[11px] font-normal text-ink-faint">
-                              ({savedOverride !== null ? t.modelEffortCustomized : t.modelEffortAuto})
+                        {editableLevels.length > 0 && (
+                          <div className="model-sheet-row">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12px] font-medium text-ink">
+                                {t.modelEffortHeading}
+                                <span className="ml-1.5 text-[11px] font-normal text-ink-faint">
+                                  (
+                                  {savedOverride !== null
+                                    ? t.modelEffortCustomized
+                                    : t.modelEffortAuto}
+                                  )
+                                </span>
+                              </span>
+                              {savedOverride !== null && (
+                                <button
+                                  type="button"
+                                  disabled={!canEditEffort || isSavingThis}
+                                  onClick={() => void updateModelEffort(id, null)}
+                                  className="inline-flex items-center gap-1 text-[11.5px] text-ink-soft hover:text-ink disabled:opacity-45"
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  {t.modelEffortReset}
+                                </button>
+                              )}
+                            </div>
+                            <div
+                              className="model-effort-pills"
+                              role="group"
+                              aria-label={`${id} ${t.modelEffortHeading}`}
+                            >
+                              {editableLevels.map((level) => {
+                                const active = activeLevels.includes(level);
+                                return (
+                                  <button
+                                    key={level}
+                                    type="button"
+                                    aria-pressed={active}
+                                    disabled={!canEditEffort || isSavingThis}
+                                    onClick={() => {
+                                      const next = active
+                                        ? activeLevels.filter((v) => v !== level)
+                                        : editableLevels.filter(
+                                            (v) => v === level || activeLevels.includes(v),
+                                          );
+                                      void updateModelEffort(id, next);
+                                    }}
+                                    className="model-effort-pill"
+                                  >
+                                    {EFFORT_LABELS[level]}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[11px] leading-4 text-ink-faint">
+                              {canEditEffort ? t.modelEffortHint : t.modelEffortSaveFirst}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="model-sheet-row model-sheet-switch-row">
+                          <div className="min-w-0 flex-1">
+                            <span className="block text-[12px] font-medium text-ink">
+                              {t.supportsVision}
                             </span>
-                          </span>
-                          {savedOverride !== null && (
+                            <span className="mt-0.5 block text-[11px] leading-4 text-ink-faint">
+                              {t.supportsVisionHint}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={`${id} ${t.supportsVision}`}
+                            aria-checked={modelAdv.supports_vision}
+                            disabled={!!working}
+                            onClick={() =>
+                              updateModelParam(id, { supports_vision: !modelAdv.supports_vision })
+                            }
+                          >
+                            <span className="block rounded-full transition-transform" />
+                          </button>
+                        </div>
+
+                        <div className="model-sheet-row model-sheet-grid-2">
+                          <label className="model-param-field">
+                            <span>{t.contextWindowTokens}</span>
+                            <input
+                              type="number"
+                              min={4096}
+                              max={4000000}
+                              disabled={!!working}
+                              value={modelAdv.context_window_tokens}
+                              placeholder={t.useProviderDefault}
+                              onChange={(event) =>
+                                updateModelParam(id, {
+                                  context_window_tokens: event.currentTarget.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="model-param-field">
+                            <span>{t.maxOutputTokens}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={1_000_000}
+                              disabled={!!working}
+                              value={modelAdv.max_output_tokens}
+                              placeholder={t.useProviderDefault}
+                              onChange={(event) =>
+                                updateModelParam(id, {
+                                  max_output_tokens: event.currentTarget.value,
+                                })
+                              }
+                            />
+                          </label>
+                        </div>
+
+                        <div className="model-sheet-row model-sheet-grid-3">
+                          <label className="model-param-field">
+                            <span>{t.autoCompactThreshold}</span>
+                            <input
+                              type="number"
+                              min={50}
+                              max={95}
+                              disabled={!!working}
+                              value={modelAdv.auto_compact_threshold}
+                              placeholder="82"
+                              onChange={(event) =>
+                                updateModelParam(id, {
+                                  auto_compact_threshold: event.currentTarget.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="model-param-field">
+                            <span>{t.temperature}</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min={0}
+                              max={2}
+                              disabled={!!working}
+                              value={modelAdv.temperature}
+                              placeholder={t.useProviderDefault}
+                              onChange={(event) =>
+                                updateModelParam(id, { temperature: event.currentTarget.value })
+                              }
+                            />
+                          </label>
+                          <label className="model-param-field">
+                            <span>{t.timeout}</span>
+                            <input
+                              type="number"
+                              min={10}
+                              max={600}
+                              disabled={!!working}
+                              value={modelAdv.timeout_seconds}
+                              onChange={(event) =>
+                                updateModelParam(id, { timeout_seconds: event.currentTarget.value })
+                              }
+                            />
+                          </label>
+                        </div>
+
+                        <div className="model-sheet-foot">
+                          <span className="text-[11px] text-ink-faint">{t.modelConfigScopeHint}</span>
+                          {hasCustomParams && (
                             <button
                               type="button"
-                              disabled={!canEditEffort || isSavingThis}
-                              onClick={() => void updateModelEffort(id, null)}
-                              className="inline-flex items-center gap-1 text-[11.5px] text-ink-soft hover:text-ink disabled:opacity-45"
+                              disabled={!!working}
+                              onClick={() => resetModelParam(id)}
+                              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-ink-soft hover:text-ink disabled:opacity-45"
                             >
                               <RotateCcw size={11} aria-hidden="true" />
-                              {t.modelEffortReset}
+                              {t.modelConfigReset}
                             </button>
                           )}
                         </div>
-                        <div className="model-effort-pills" role="group" aria-label={`${id} ${t.modelEffortHeading}`}>
-                          {editableLevels.map((level) => {
-                            const active = activeLevels.includes(level);
-                            return (
-                              <button
-                                key={level}
-                                type="button"
-                                aria-pressed={active}
-                                disabled={!canEditEffort || isSavingThis}
-                                onClick={() => {
-                                  const next = active
-                                    ? activeLevels.filter((v) => v !== level)
-                                    : editableLevels.filter(
-                                        (v) => v === level || activeLevels.includes(v),
-                                      );
-                                  void updateModelEffort(id, next);
-                                }}
-                                className="model-effort-pill"
-                              >
-                                {EFFORT_LABELS[level]}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <p className="text-[11px] leading-4 text-ink-faint">
-                          {canEditEffort ? t.modelEffortHint : t.modelEffortSaveFirst}
-                        </p>
                       </div>
                     )}
                   </li>
@@ -922,6 +1155,7 @@ function ProviderSettings({
             </ul>
           </div>
         )}
+
         <div className="space-y-2.5 border-t border-line pt-4">
           <button
             type="button"
@@ -975,112 +1209,6 @@ function ProviderSettings({
               <p className="text-[12px] text-ink-soft">{t.noDiscoveredModels}</p>
             ))}
         </div>
-      </div>
-
-      <div id={`${groupId}-advanced`} hidden={tab !== "advanced"} className={pane}>
-        <div className="grid items-start gap-4 sm:grid-cols-2">
-          <label className={label}>
-            {t.temperature}
-            <input
-              type="number"
-              step="0.1"
-              min={0}
-              max={2}
-              disabled={!!working}
-              className={control}
-              value={advanced.temperature}
-              placeholder={t.useProviderDefault}
-              onChange={(event) =>
-                setAdvanced({ ...advanced, temperature: event.currentTarget.value })
-              }
-            />
-            <span>{t.temperatureHint}</span>
-          </label>
-          <label className={label}>
-            {t.maxOutputTokens}
-            <input
-              type="number"
-              min={1}
-              max={1_000_000}
-              disabled={!!working}
-              className={control}
-              value={advanced.max_output_tokens}
-              placeholder={t.useProviderDefault}
-              onChange={(event) =>
-                setAdvanced({ ...advanced, max_output_tokens: event.currentTarget.value })
-              }
-            />
-          </label>
-          <label className={label}>
-            {t.timeout}
-            <input
-              type="number"
-              min={10}
-              max={600}
-              disabled={!!working}
-              className={control}
-              value={advanced.timeout_seconds}
-              onChange={(event) =>
-                setAdvanced({ ...advanced, timeout_seconds: event.currentTarget.value })
-              }
-            />
-          </label>
-          <label className={label}>
-            {t.contextWindowTokens}
-            <input
-              type="number"
-              min={4096}
-              max={4000000}
-              disabled={!!working}
-              className={control}
-              value={advanced.context_window_tokens}
-              placeholder={t.useProviderDefault}
-              onChange={(event) =>
-                setAdvanced({ ...advanced, context_window_tokens: event.currentTarget.value })
-              }
-            />
-            <span>{t.contextWindowHint}</span>
-          </label>
-          <label className={label}>
-            {t.autoCompactThreshold}
-            <input
-              type="number"
-              min={50}
-              max={95}
-              disabled={!!working}
-              className={control}
-              value={advanced.auto_compact_threshold}
-              placeholder="82"
-              onChange={(event) =>
-                setAdvanced({ ...advanced, auto_compact_threshold: event.currentTarget.value })
-              }
-            />
-            <span>{t.autoCompactThresholdHint}</span>
-          </label>
-          <label className="flex items-start gap-2 text-[12px] font-medium text-ink-soft">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4 accent-accent"
-              disabled={!!working}
-              checked={advanced.supports_vision}
-              onChange={(event) =>
-                setAdvanced({ ...advanced, supports_vision: event.currentTarget.checked })
-              }
-            />
-            <span>
-              {t.supportsVision}
-              <span className="mt-1 block font-normal">{t.supportsVisionHint}</span>
-            </span>
-          </label>
-        </div>
-        <button
-          type="button"
-          disabled={!!working}
-          className={button}
-          onClick={() => setAdvanced(advancedValues(defaultAgentAdvanced))}
-        >
-          {t.resetAdvanced}
-        </button>
       </div>
 
       <div className="mx-1 shrink-0 space-y-2 border-t border-line pt-4">

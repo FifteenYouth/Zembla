@@ -1,5 +1,24 @@
-import type { AgentEffort, AgentSettings } from "../../ipc/client";
+import type { AgentAdvanced, AgentEffort, AgentSettings } from "../../ipc/client";
 import catalog from "../../../crates/llm-proxy/reasoning-providers.json";
+
+const fallbackModelAdvanced: AgentAdvanced = {
+  temperature: null,
+  max_output_tokens: null,
+  timeout_seconds: 90,
+  context_window_tokens: null,
+  auto_compact_threshold: null,
+  supports_vision: false,
+};
+
+export function effectiveModelAdvanced(
+  settings: AgentSettings | undefined,
+  model: string,
+): AgentAdvanced {
+  const matched = model
+    ? settings?.model_overrides?.find((entry) => entry.model === model)
+    : undefined;
+  return matched?.advanced ?? settings?.advanced ?? fallbackModelAdvanced;
+}
 
 export const selectableEfforts = [
   "off",

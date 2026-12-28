@@ -28,6 +28,7 @@ import { getEditorContextSnapshot } from "../editor/store";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import type { InferenceEvent } from "./live-inference";
 import { compactConversation } from "./compaction";
+import { effectiveModelAdvanced } from "./reasoning-effort";
 import { suggestOrganization, type Organization } from "./organize";
 import { closePapyrus, removePapyrusSession } from "./papyrus";
 import { parseSlashCommand } from "./skills-context";
@@ -665,12 +666,13 @@ function createAgentSessionStore(
             if (!isCurrent() || controller.signal.aborted) return;
             const scoped = {...preferences, onUsage:(receipt:UsageReceipt)=>acceptReceipt(id,receipt),usage_scope:{work_id:workId,area,session_id:id,
               through_seq: Math.max(0,(session.total_messages ?? messages.length)-1)}};
+            const activeAdvanced = effectiveModelAdvanced(provider?.settings, preferences.model);
             const notice = await compactConversation({
               messages,
               preferences: scoped,
               keepRecentTurns: 2,
-              contextWindowTokens: provider?.settings.advanced.context_window_tokens ?? null,
-              maxOutputTokens: provider?.settings.advanced.max_output_tokens ?? null,
+              contextWindowTokens: activeAdvanced.context_window_tokens ?? null,
+              maxOutputTokens: activeAdvanced.max_output_tokens ?? null,
               mode: "manual",
               signal: controller.signal,
             });
@@ -795,7 +797,7 @@ function createAgentSessionStore(
             const activeStatus =
               allSettings.find((item) => item.settings.id === providerId) ??
               allSettings.find((item) => item.endpoint === preferences.endpoint);
-            const activeAdvanced = activeStatus?.settings.advanced;
+            const activeAdvanced = effectiveModelAdvanced(activeStatus?.settings, preferences.model);
             if (!isCurrent() || controller.signal.aborted) return;
             const organize = command?.kind === "builtin" && command.command === "organize" ? command : null;
             const attachments = organize ? [] : requestedAttachments;

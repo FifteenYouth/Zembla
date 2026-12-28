@@ -653,6 +653,7 @@ export type AgentSettingsStatus_Serialize = {
 
 export type AgentSettings_Deserialize = {
 	effort_overrides?: EffortOverride[],
+	model_overrides?: ModelAdvancedOverride_Deserialize[],
 	disabled?: boolean,
 	preferred?: boolean,
 	id?: string,
@@ -666,6 +667,7 @@ export type AgentSettings_Deserialize = {
 
 export type AgentSettings_Serialize = {
 	effort_overrides: EffortOverride[],
+	model_overrides: ModelAdvancedOverride_Serialize[],
 	disabled: boolean,
 	preferred: boolean,
 	id: string,
@@ -1228,6 +1230,18 @@ export type ForgeViewSummaryDto_Serialize = {
 };
 
 export type MemoryWriteOpDto = "append" | "replace";
+
+export type ModelAdvancedOverride = ModelAdvancedOverride_Serialize | ModelAdvancedOverride_Deserialize;
+
+export type ModelAdvancedOverride_Deserialize = {
+	model: string,
+	advanced: AgentAdvanced_Deserialize,
+};
+
+export type ModelAdvancedOverride_Serialize = {
+	model: string,
+	advanced: AgentAdvanced_Serialize,
+};
 
 export type OrganizeMove = {
 	source: string,

@@ -139,12 +139,17 @@ export const defaultAgentAdvanced = {
   supports_vision: false,
 };
 const agentEffortSchema = z.enum(["default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const modelAdvancedOverrideSchema = z.object({
+  model: z.string(),
+  advanced: agentAdvancedSchema.default(defaultAgentAdvanced),
+});
 const agentSettingsSchema = z.object({
   effort_overrides: z.array(z.object({
     endpoint: z.string(),
     model: z.string(),
     levels: z.array(agentEffortSchema.exclude(["default"])),
   })).optional(),
+  model_overrides: z.array(modelAdvancedOverrideSchema).optional(),
   disabled: z.boolean().optional(),
   preferred: z.boolean().optional(),
   id: z.string(),
@@ -570,6 +575,8 @@ const extractedMaterialSchema = z.object({
   warning: z.string().nullable(),
 });
 
+export type AgentAdvanced = z.infer<typeof agentAdvancedSchema>;
+export type ModelAdvancedOverride = z.infer<typeof modelAdvancedOverrideSchema>;
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AgentSettingsStatus = z.infer<typeof agentSettingsStatusSchema>;
 export type AgentChange = z.infer<typeof agentChangeSchema>;
@@ -624,6 +631,14 @@ export const saveAgentSettings = async (settings: AgentSettings) =>
       commands.agentSaveSettings({
         ...settings,
         effort_overrides: [],
+        model_overrides: (settings.model_overrides ?? []).map((entry) => ({
+          model: entry.model,
+          advanced: {
+            ...entry.advanced,
+            context_window_tokens: entry.advanced.context_window_tokens ?? null,
+            auto_compact_threshold: entry.advanced.auto_compact_threshold ?? null,
+          },
+        })),
         disabled: settings.disabled ?? false,
         preferred: settings.preferred ?? false,
         advanced: {

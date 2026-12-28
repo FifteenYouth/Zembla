@@ -50,6 +50,7 @@ import {
 import {
   baseEfforts,
   editableProviderEfforts,
+  effectiveModelAdvanced,
   gatewayEffortProfile,
   reasoningProvider,
   resolveEffort,
@@ -433,12 +434,13 @@ export function AgentSidebar({
   const providerId = selected?.settings.id ?? "";
   const endpoint = selected?.endpoint ?? "";
   const ready = !!selected && (selected.has_key || !selected.key_required);
-  const supportsVision = selected?.settings.advanced.supports_vision ?? false;
   const model =
     preferences?.model ??
     ((modelChoice?.providerId === providerId && modelChoice.model) ||
       selected?.settings.model ||
       "");
+  const activeAdvanced = effectiveModelAdvanced(selected?.settings, model);
+  const supportsVision = activeAdvanced.supports_vision;
   const provider = selected?.settings.provider;
   const directProfile = reasoningProvider(provider, endpoint);
   const effortProfile = directProfile ?? (provider === "compatible"
@@ -618,14 +620,14 @@ export function AgentSidebar({
     () =>
       computeContextBreakdown({
         model,
-        contextWindowTokens: selected?.settings.advanced.context_window_tokens ?? null,
-        autoCompactThreshold: selected?.settings.advanced.auto_compact_threshold ?? null,
+        contextWindowTokens: activeAdvanced.context_window_tokens ?? null,
+        autoCompactThreshold: activeAdvanced.auto_compact_threshold ?? null,
         messages: session?.messages ?? [],
         pendingProgress: progress,
         streaming,
         telemetry,
       }),
-    [model, selected, session?.messages, progress, streaming, telemetry],
+    [model, activeAdvanced, session?.messages, progress, streaming, telemetry],
   );
 
   function readSession(conversation: AgentConversation) {

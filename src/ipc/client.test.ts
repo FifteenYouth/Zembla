@@ -22,6 +22,7 @@ import {
   attachmentImport,
   getAgentSettings,
 } from "./client";
+import { effectiveModelAdvanced } from "../features/agent/reasoning-effort";
 import type { AppError } from "./bindings";
 
 describe("AppErrorException", () => {
@@ -130,6 +131,59 @@ describe("provider settings schema", () => {
     ]);
     const statuses = await getAgentSettings();
     expect(statuses[0]?.settings.advanced.supports_vision).toBe(false);
+  });
+
+  it("按模型覆盖高级选项并向服务商默认兜底", async () => {
+    mocks.agentGetSettings.mockResolvedValue([
+      {
+        settings: {
+          id: "gateway",
+          name: "Gateway",
+          provider: "compatible",
+          base_url: "https://example.com/v1",
+          model: "gemini-2.5-pro",
+          extra_models: ["deepseek-chat"],
+          disabled: false,
+          preferred: false,
+          advanced: {
+            temperature: null,
+            max_output_tokens: null,
+            timeout_seconds: 90,
+            context_window_tokens: 64_000,
+            auto_compact_threshold: 82,
+            supports_vision: false,
+          },
+          model_overrides: [
+            {
+              model: "gemini-2.5-pro",
+              advanced: {
+                temperature: 0.7,
+                max_output_tokens: 16384,
+                timeout_seconds: 120,
+                context_window_tokens: 1_048_576,
+                auto_compact_threshold: 85,
+                supports_vision: true,
+              },
+            },
+          ],
+        },
+        endpoint: "https://example.com/v1/chat/completions",
+        has_key: true,
+        key_required: true,
+      },
+    ]);
+    const statuses = await getAgentSettings();
+    const settings = statuses[0]?.settings;
+    expect(effectiveModelAdvanced(settings, "gemini-2.5-pro")).toMatchObject({
+      context_window_tokens: 1_048_576,
+      supports_vision: true,
+      timeout_seconds: 120,
+    });
+    expect(effectiveModelAdvanced(settings, "deepseek-chat")).toMatchObject({
+      context_window_tokens: 64_000,
+      supports_vision: false,
+      timeout_seconds: 90,
+    });
   });
 });
 

@@ -39,9 +39,17 @@ pub struct EffortOverride {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
+pub struct ModelAdvancedOverride {
+    pub model: String,
+    pub advanced: AgentAdvanced,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct AgentSettings {
     #[serde(default)]
     pub effort_overrides: Vec<EffortOverride>,
+    #[serde(default)]
+    pub model_overrides: Vec<ModelAdvancedOverride>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
@@ -92,6 +100,7 @@ impl Default for AgentSettings {
             preferred: false,
             id: legacy_id(),
             effort_overrides: Vec::new(),
+            model_overrides: Vec::new(),
             name: "DeepSeek".into(),
             provider: AgentProvider::DeepSeek,
             base_url: String::new(),
@@ -102,12 +111,43 @@ impl Default for AgentSettings {
     }
 }
 
+fn validate_advanced(advanced: &AgentAdvanced) -> Result<(), AppError> {
+    if advanced
+        .context_window_tokens
+        .is_some_and(|v| !(4_096..=4_000_000).contains(&v))
+    {
+        return Err(AppError::new(
+            ErrorCode::Parse,
+            "上下文窗口上限须在 4,096 到 4,000,000 tokens 之间。",
+        ));
+    }
+    if advanced
+        .auto_compact_threshold
+        .is_some_and(|v| !(50..=95).contains(&v))
+    {
+        return Err(AppError::new(
+            ErrorCode::Parse,
+            "自动压缩阈值须在 50% 到 95% 之间。",
+        ));
+    }
+    Ok(())
+}
+
 impl AgentSettings {
+    pub(crate) fn effective_advanced(&self, model: &str) -> &AgentAdvanced {
+        self.model_overrides
+            .iter()
+            .find(|entry| entry.model == model)
+            .map(|entry| &entry.advanced)
+            .unwrap_or(&self.advanced)
+    }
+
     fn config(&self, model: &str) -> Result<Config, AppError> {
+        let advanced = self.effective_advanced(model);
         let options = RequestOptions::new(
-            self.advanced.temperature,
-            self.advanced.max_output_tokens,
-            self.advanced.timeout_seconds,
+            advanced.temperature,
+            advanced.max_output_tokens,
+            advanced.timeout_seconds,
         )?;
         Ok(Config::new(self.provider.into(), &self.base_url, model)?
             .with_options(options)
@@ -251,28 +291,29 @@ pub async fn agent_save_settings(
         for model in &mut input.extra_models {
             *model = model.trim().to_owned();
         }
-        if input
-            .advanced
-            .context_window_tokens
-            .is_some_and(|v| !(4_096..=4_000_000).contains(&v))
-        {
+        validate_advanced(&input.advanced)?;
+        if input.model_overrides.len() > 210 {
             return Err(AppError::new(
                 ErrorCode::Parse,
-                "上下文窗口上限须在 4,096 到 4,000,000 tokens 之间。",
+                "模型参数配置数量超过上限。",
             ));
         }
-        if input
-            .advanced
-            .auto_compact_threshold
-            .is_some_and(|v| !(50..=95).contains(&v))
-        {
-            return Err(AppError::new(
-                ErrorCode::Parse,
-                "自动压缩阈值须在 50% 到 95% 之间。",
-            ));
+        let mut seen_overrides = std::collections::HashSet::new();
+        for entry in &mut input.model_overrides {
+            entry.model = entry.model.trim().to_owned();
+            if entry.model.is_empty() || !seen_overrides.insert(entry.model.clone()) {
+                return Err(AppError::new(
+                    ErrorCode::Parse,
+                    "模型参数配置存在无效或重复的模型 ID。",
+                ));
+            }
+            validate_advanced(&entry.advanced)?;
         }
         for model in &input.extra_models {
             input.config(model)?;
+        }
+        for entry in &input.model_overrides {
+            input.config(&entry.model)?;
         }
         // 档位由专用命令更新，不允许旧的设置表单覆盖并发保存的档位。
         input.effort_overrides.clear();
@@ -3466,5 +3507,52 @@ mod effort_tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].model, "second");
         assert!(entries[0].levels.is_empty());
+    }
+
+    #[test]
+    fn model_overrides_resolve_per_model_and_fallback_to_provider_default() {
+        let settings = AgentSettings {
+            provider: AgentProvider::Compatible,
+            base_url: "https://example.com/v1".into(),
+            model: "gemini-2.5-pro".into(),
+            extra_models: vec!["deepseek-chat".into()],
+            advanced: AgentAdvanced {
+                temperature: Some(0.5),
+                max_output_tokens: Some(4096),
+                timeout_seconds: 90,
+                context_window_tokens: Some(64_000),
+                auto_compact_threshold: Some(82),
+                supports_vision: false,
+            },
+            model_overrides: vec![ModelAdvancedOverride {
+                model: "gemini-2.5-pro".into(),
+                advanced: AgentAdvanced {
+                    temperature: Some(0.9),
+                    max_output_tokens: Some(16_384),
+                    timeout_seconds: 120,
+                    context_window_tokens: Some(1_048_576),
+                    auto_compact_threshold: Some(88),
+                    supports_vision: true,
+                },
+            }],
+            ..AgentSettings::default()
+        };
+
+        let gemini = settings.effective_advanced("gemini-2.5-pro");
+        assert_eq!(gemini.context_window_tokens, Some(1_048_576));
+        assert!(gemini.supports_vision);
+        assert_eq!(gemini.timeout_seconds, 120);
+
+        let deepseek = settings.effective_advanced("deepseek-chat");
+        assert_eq!(deepseek.context_window_tokens, Some(64_000));
+        assert!(!deepseek.supports_vision);
+        assert_eq!(deepseek.timeout_seconds, 90);
+
+        assert!(settings.config("gemini-2.5-pro").is_ok());
+        assert!(settings.config("deepseek-chat").is_ok());
+        let mut invalid = settings.clone();
+        invalid.model_overrides[0].advanced.timeout_seconds = 5;
+        assert!(invalid.config("gemini-2.5-pro").is_err());
+        assert!(invalid.config("deepseek-chat").is_ok());
     }
 }
