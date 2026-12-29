@@ -197,57 +197,6 @@ pub fn create_draft(
     })
 }
 
-pub fn create_entry(
-    root: &WorkRoot,
-    db: &WorkDb,
-    manifest: &Manifest,
-    parent: Option<&WorkPath>,
-    content: &str,
-) -> Result<OpenedFile> {
-    let title = zembla_core::entry::check_card(content)?;
-    validate_display_name(&title)?;
-    let name = format!("{}.md", to_file_stem(&title));
-    let destination = create_destination(root, &manifest.groups, FileKind::Entry, parent, &name)?;
-    let path = root.create_file(&destination, content.as_bytes())?;
-    open_file(root, db, manifest, &path).map_err(|source| Error::DraftCreated {
-        path,
-        source: Box::new(source),
-    })
-}
-
-pub fn list_entry_cards(
-    root: &WorkRoot,
-    db: &WorkDb,
-    groups: &Groups,
-    directory: Option<&WorkPath>,
-) -> Result<Vec<(WorkPath, zembla_core::entry::EntryMetadata)>> {
-    let entry_root = writing_directory(groups, FileKind::Entry)?;
-    let directory = directory.unwrap_or(&entry_root);
-    if directory != &entry_root {
-        validate_target(groups, FileKind::Entry, directory)?;
-    }
-    let directory_key = comparison_key(directory.as_str());
-    Ok(list_active_files(db)?
-        .into_iter()
-        .filter(|file| {
-            file.kind == FileKind::Entry
-                && file
-                    .path
-                    .as_str()
-                    .rsplit_once('/')
-                    .is_some_and(|(parent, _)| comparison_key(parent) == directory_key)
-        })
-        .map(|file| {
-            let metadata = root
-                .read_head(&file.path, 8192)
-                .ok()
-                .map(|bytes| zembla_core::entry::card_metadata(&String::from_utf8_lossy(&bytes)))
-                .unwrap_or_default();
-            (file.path, metadata)
-        })
-        .collect())
-}
-
 pub fn create_folder(
     root: &WorkRoot,
     groups: &Groups,

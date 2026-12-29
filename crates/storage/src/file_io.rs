@@ -1,4 +1,4 @@
-//! 受管文件读取、保存（含 `baseHash` 校验与换行/BOM 还原）与正文按需创建（T3.1）。
+//! 受管文件读取、保存（含 `baseHash` 校验与换行/BOM 还原）与编码转换。
 
 use crate::{
     Error, Result,
@@ -9,13 +9,7 @@ use crate::{
     work_fs::WorkRoot,
 };
 use rusqlite::params;
-use zembla_core::{
-    links::parse as parse_links,
-    naming::comparison_key,
-    path::WorkPath,
-    tree::{extract_frontmatter_summary, split_stem_number},
-    work::Manifest,
-};
+use zembla_core::{links::parse as parse_links, path::WorkPath, work::Manifest};
 
 /// 打开文件返回给编辑器的载荷。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,40 +149,6 @@ pub fn save_file(
     })
 }
 
-/// 首次打开尚无正文文件的章节时，按大纲叶子路径在 `正文/` 下原子创建初始正文文件并打开。
-pub fn create_manuscript_for_outline(
-    work_root: &WorkRoot,
-    db: &WorkDb,
-    manifest: &Manifest,
-    outline_path: &WorkPath,
-) -> Result<OpenedFile> {
-    let rel = strip_group_prefix(outline_path.as_str(), &manifest.groups.outline)
-        .ok_or_else(|| Error::InvalidPath("所选文件不属于大纲目录。".into()))?;
-    if !ends_with_ascii_ci(rel, ".md")
-        || rel.eq_ignore_ascii_case("_大纲.md")
-        || ends_with_ascii_ci(rel, "/_大纲.md")
-    {
-        return Err(Error::InvalidPath(
-            "只有章节叶子节点才能创建对应正文文件。".into(),
-        ));
-    }
-
-    let ms_path = WorkPath::new(format!("{}/{}", manifest.groups.manuscript, rel))?;
-    if !work_root.exists_exact_case(&ms_path)? {
-        // 确保父级正文文件夹存在。
-        if let Some((parent, _)) = ms_path.as_str().rsplit_once('/') {
-            let parent_wp = WorkPath::new(parent)?;
-            work_root.create_dir_all(&parent_wp)?;
-        }
-        let title = resolve_chapter_display_title(work_root, outline_path, rel);
-        let initial = format!("# {title}\n\n");
-        work_root.write(&ms_path, initial.as_bytes())?;
-        scan_work(work_root, db, manifest)?;
-    }
-
-    open_file(work_root, db, manifest, &ms_path)
-}
-
 /// 将非 UTF-8 文本文件转换为 UTF-8（转换前先把原始字节存进 `external` 快照，再原子写入）。
 pub fn convert_file_to_utf8(
     work_root: &WorkRoot,
@@ -299,47 +259,6 @@ fn update_file_hash_and_links(
         tx.commit()?;
         Ok(())
     })
-}
-
-fn resolve_chapter_display_title(
-    work_root: &WorkRoot,
-    outline_path: &WorkPath,
-    rel: &str,
-) -> String {
-    if let Ok(bytes) = work_root.read_head(outline_path, 4096)
-        && let Some(title) = extract_frontmatter_summary(&String::from_utf8_lossy(&bytes)).title
-    {
-        return title;
-    }
-    let file_name = rel.rsplit('/').next().unwrap_or(rel);
-    let no_ext = file_name.strip_suffix(".md").unwrap_or(file_name);
-    let (_, display) = split_stem_number(no_ext);
-    display.to_owned()
-}
-
-fn strip_group_prefix<'a>(path: &'a str, group: &str) -> Option<&'a str> {
-    let group_segs: Vec<String> = group
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .map(comparison_key)
-        .collect();
-    if group_segs.is_empty() {
-        return None;
-    }
-    let mut byte_offset = 0usize;
-    for (idx, expected) in group_segs.iter().enumerate() {
-        let rest = &path[byte_offset..];
-        let seg_end = rest.find('/')?;
-        let seg = &rest[..seg_end];
-        if comparison_key(seg) != *expected {
-            return None;
-        }
-        byte_offset += seg_end + 1;
-        if idx + 1 == group_segs.len() {
-            return Some(&path[byte_offset..]);
-        }
-    }
-    None
 }
 
 fn ends_with_ascii_ci(value: &str, suffix: &str) -> bool {

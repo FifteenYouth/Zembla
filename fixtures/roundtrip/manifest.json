@@ -30,11 +30,5 @@
     "expected": "05-emphasis-and-rule-normalization.expected.md",
     "allowChange": true,
     "reason": "下划线斜体/加粗统一为 * / **，分割线统一为 ---，波浪围栏统一为 ```"
-  },
-  {
-    "name": "06-outline-toc-protected",
-    "input": "06-outline-toc-protected.input.md",
-    "expected": "06-outline-toc-protected.expected.md",
-    "allowChange": false
   }
 ]

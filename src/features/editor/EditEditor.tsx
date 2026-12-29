@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   defaultValueCtx,
   Editor,
@@ -20,16 +20,8 @@ import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { getMarkdown } from "@milkdown/kit/utils";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
-import { zhCN } from "../../i18n/zh-CN";
 import { FindBar } from "./FindBar";
-import {
-  finalizeSerializedMarkdown,
-  reassembleTocBody,
-  REMARK_STRINGIFY_OPTIONS,
-  splitTocForEditMode,
-  type EditableTocEntry,
-  type SplitTocBody,
-} from "./markdown";
+import { finalizeSerializedMarkdown, REMARK_STRINGIFY_OPTIONS } from "./markdown";
 import {
   registerEditorContentGetter,
   registerEditorLineRevealer,
@@ -38,7 +30,6 @@ import {
 } from "./store";
 import { computeWikilinkRanges } from "./wikilink-decorations";
 
-const t = zhCN.editor;
 const wikilinkPluginKey = new PluginKey("zembla-wikilink-decorations");
 const searchPluginKey = new PluginKey<SearchPluginState>("zembla-edit-search");
 const imePluginKey = new PluginKey("zembla-ime-guard");
@@ -232,15 +223,10 @@ export function EditEditor({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
 
-  const split = useMemo<SplitTocBody>(() => splitTocForEditMode(initialBody), [initialBody]);
   const originalBodyRef = useRef<string>(initialBody);
-  const splitTocRef = useRef<SplitTocBody>(split);
   const bodyDirtyRef = useRef<boolean>(false);
-  const tocDirtyRef = useRef<boolean>(false);
   const readyRef = useRef<boolean>(false);
 
-  const [tocEntries, setTocEntries] = useState<EditableTocEntry[]>(() => split.entries);
-  const tocEntriesRef = useRef<EditableTocEntry[]>(tocEntries);
   const [editorReady, setEditorReady] = useState(false);
 
   const [findQuery, setFindQuery] = useState("");
@@ -258,21 +244,13 @@ export function EditEditor({
   const clearTransitionSnapshot = useEditorStore((s) => s.clearTransitionSnapshot);
 
   useEffect(() => {
-    tocEntriesRef.current = tocEntries;
-  }, [tocEntries]);
-
-  useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
 
     let cancelled = false;
     readyRef.current = false;
     bodyDirtyRef.current = false;
-    tocDirtyRef.current = false;
     originalBodyRef.current = initialBody;
-    splitTocRef.current = split;
-    setTocEntries(split.entries);
-    tocEntriesRef.current = split.entries;
     setEditorReady(false);
 
     registerEditorContentGetter(() => originalBodyRef.current);
@@ -282,7 +260,7 @@ export function EditEditor({
       const editor = await Editor.make()
         .config((ctx) => {
           ctx.set(rootCtx, container);
-          ctx.set(defaultValueCtx, split.beforeToc);
+          ctx.set(defaultValueCtx, initialBody);
           ctx.set(remarkStringifyOptionsCtx, REMARK_STRINGIFY_OPTIONS);
           ctx.update(editorViewOptionsCtx, (prev) => ({
             ...prev,
@@ -350,21 +328,11 @@ export function EditEditor({
       clearTransitionSnapshot();
 
       registerEditorContentGetter(() => {
-        if (!bodyDirtyRef.current && !tocDirtyRef.current) {
+        if (!bodyDirtyRef.current || !editorRef.current) {
           return originalBodyRef.current;
         }
-        const currentSplit = splitTocRef.current;
-        let nextBefore = currentSplit.beforeToc;
-        if (bodyDirtyRef.current && editorRef.current) {
-          const raw = editorRef.current.action(getMarkdown());
-          nextBefore = finalizeSerializedMarkdown(raw, currentSplit.beforeToc);
-        }
-        return reassembleTocBody(
-          currentSplit,
-          nextBefore,
-          tocEntriesRef.current,
-          tocDirtyRef.current,
-        );
+        const raw = editorRef.current.action(getMarkdown());
+        return finalizeSerializedMarkdown(raw, originalBodyRef.current);
       });
       registerEditorSelectionGetter(() => {
         const instance = editorRef.current;
@@ -392,7 +360,7 @@ export function EditEditor({
         if (!host) return;
         const fm = useEditorStore.getState().frontmatter;
         const fmLines = fm?.rawPrefix ? (fm.rawPrefix.match(/\n/g)?.length ?? 0) : 0;
-        const bodyLines = splitTocRef.current.beforeToc.split("\n");
+        const bodyLines = originalBodyRef.current.split("\n");
         const bodyTargetLine = Math.max(1, Math.min(bodyLines.length, Math.floor(line) - fmLines));
         const blocks = Array.from(
           host.querySelectorAll<HTMLElement>("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, hr"),
@@ -476,15 +444,6 @@ export function EditEditor({
     });
   }, [editorReady, findBarOpen, findQuery, caseSensitive, activeMatchIndex]);
 
-  function handleTocOverviewChange(index: number, nextValue: string) {
-    if (readOnly) return;
-    tocDirtyRef.current = true;
-    setTocEntries((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, overview: nextValue } : item)),
-    );
-    markDirtyFromEditor();
-  }
-
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {findBarOpen && (
@@ -548,61 +507,6 @@ export function EditEditor({
               editorReady ? "opacity-100" : "h-0 overflow-hidden opacity-0"
             }`}
           />
-
-          {split.hasToc && (
-            <section
-              aria-label={t.tocProtectedHeading}
-              data-testid="outline-toc-protected"
-              className="mt-8 rounded-[8px] border border-line/90 bg-panel/65 px-5 py-4"
-            >
-              <div className="flex items-baseline justify-between gap-2 border-b border-line/70 pb-2">
-                <h3 className="font-[family-name:var(--font-serif)] text-[13.5px] font-semibold text-ink">
-                  {t.tocProtectedHeading}
-                </h3>
-                <span className="text-[11px] text-ink-faint">{t.tocProtectedHint}</span>
-              </div>
-
-              {tocEntries.length === 0 ? (
-                <p className="mt-3 text-[12.5px] text-ink-faint">{t.tocEmpty}</p>
-              ) : (
-                <ul className="m-0 mt-3 list-none space-y-4 p-0">
-                  {tocEntries.map((entry, idx) => (
-                    <li key={`${idx}-${entry.rawTitle}`} className="space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-[family-name:var(--font-serif)] text-[14.5px] font-semibold text-ink">
-                          {entry.title}
-                        </span>
-                        {entry.unmatched && (
-                          <span className="rounded-[4px] bg-accent-soft px-1.5 py-[1px] text-[10.5px] text-accent">
-                            {t.tocUnmatchedBadge}
-                          </span>
-                        )}
-                      </div>
-                      <textarea
-                        aria-label={entry.title}
-                        value={entry.overview}
-                        readOnly={readOnly}
-                        rows={Math.max(2, entry.overview.split("\n").length)}
-                        placeholder={t.tocOverviewPlaceholder}
-                        onCompositionStart={() => setComposing(true)}
-                        onCompositionEnd={() => setComposing(false)}
-                        onChange={(e) => handleTocOverviewChange(idx, e.target.value)}
-                        className="selectable w-full resize-y rounded-[6px] border border-line/80 bg-bg px-3 py-2 font-[family-name:var(--font-body-serif)] text-[14.5px] leading-[1.75] text-ink placeholder:text-ink-faint focus:border-accent"
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {split.afterToc.trim().length > 0 && (
-                <div className="mt-4 border-t border-line/70 pt-3">
-                  <pre className="selectable m-0 font-[family-name:var(--font-body-serif)] text-[14px] leading-[1.75] whitespace-pre-wrap text-ink-soft">
-                    {split.afterToc.trim()}
-                  </pre>
-                </div>
-              )}
-            </section>
-          )}
         </div>
       </div>
     </div>

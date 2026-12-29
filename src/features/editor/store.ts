@@ -5,7 +5,6 @@ import {
   AppErrorException,
   confirmAppClose,
   convertFileToUtf8,
-  createManuscriptFile,
   openFile,
   resolveFileConflict,
   saveFile,
@@ -189,7 +188,6 @@ interface EditorState {
   revealLine: (line: number) => void;
   consumePendingRevealLine: () => number | null;
   openTargetFile: (path: string | null, draft?: FileOpenResult) => Promise<void>;
-  createAndOpenManuscript: (outlinePath: string) => Promise<FileOpenResult | null>;
   convertCurrentToUtf8: () => Promise<void>;
   reloadCurrentFile: () => Promise<void>;
   dismissConflict: () => void;
@@ -203,14 +201,6 @@ interface EditorState {
   setComposing: (composing: boolean) => void;
   saveCurrent: (trigger: SaveTrigger) => Promise<boolean>;
   flushBeforeSwitchOrClose: () => Promise<boolean>;
-  /**
-   * 切到工作面板前的收尾（见 07 第 7 节 · T4.0a）。
-   *
-   * 面板会顶掉编辑区，编辑器随之卸载，未落盘的内容只能依靠这里处置：
-   * 先取当前正文快照，有未保存修改就立即保存；保存失败或正在组合输入时返回 false，
-   * 调用方必须保持原界面不动，绝不静默丢弃修改。
-   */
-  flushBeforePanelSwitch: () => Promise<boolean>;
   handleCloseRequested: () => Promise<void>;
   cancelClosePrompt: () => void;
   forceCloseWindow: () => Promise<void>;
@@ -498,32 +488,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  createAndOpenManuscript: async (outlinePath) => {
-    clearAutoSaveTimer();
-    clearWordCountSchedule();
-    const current = get();
-    if (current.dirty && current.activePath && !current.fileReadOnly && !current.workReadOnly) {
-      await get().flushBeforeSwitchOrClose();
-    }
-    const token = ++latestOpenToken;
-    set({ loading: true, error: "", conflictMessage: null, dirty: false });
-    try {
-      const opened = await createManuscriptFile(outlinePath);
-      if (token !== latestOpenToken) {
-        return null;
-      }
-      set((state) => applyOpenedFile(state, opened));
-      return opened;
-    } catch (err) {
-      if (token !== latestOpenToken) {
-        return null;
-      }
-      const msg = err instanceof Error ? err.message : zhCN.editor.openFailed;
-      set({ loading: false, error: msg });
-      return null;
-    }
-  },
-
   convertCurrentToUtf8: async () => {
     const path = get().activePath;
     if (!path || get().converting) return;
@@ -792,32 +756,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return true;
     }
     return get().saveCurrent("auto");
-  },
-
-  flushBeforePanelSwitch: async () => {
-    clearAutoSaveTimer();
-    const state = get();
-    // 组合输入期间不切走：此时正文还在输入法缓冲区里，保存会把半截内容写错。
-    if (state.composing) {
-      return false;
-    }
-
-    const liveBody = contentGetter ? contentGetter() : state.initialContent;
-
-    if (state.dirty && state.activePath && !state.fileReadOnly && !state.workReadOnly) {
-      const saved = await get().saveCurrent("auto");
-      if (!saved) {
-        return false;
-      }
-    }
-
-    // 把编辑器里的最新正文收回 store：面板切回来时编辑器是重新挂载的，
-    // 只认 initialContent，不收回来就会显示上一次读盘时的旧内容。
-    // 这里刻意不动 loadSeq：编辑器马上要被卸载，此时重置文档只会多一次无谓重建。
-    if (liveBody !== null && liveBody !== get().initialContent) {
-      set({ initialContent: liveBody, transitionSnapshot: null });
-    }
-    return true;
   },
 
   handleCloseRequested: async () => {

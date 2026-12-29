@@ -1,26 +1,20 @@
-//! Skill 树、全书综述元数据与教程指南工作区 Tauri 命令。
+//! Skill 树只读加载命令（供前端快捷 `/指令` 与助手上下文读取）。
 
-use super::work::settings;
 use crate::{
     error::{AppError, ErrorCode},
     state::WorkServices,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use specta::Type;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::State;
 use zembla_core::skill::{BookLength, BookMeta, SkillBranch, SkillTrigger};
 use zembla_storage::{
-    recent::RecentWork,
-    skills::{
-        CreateChildSkillInput, SaveRootSkillInput, SaveSkillNodeInput, SkillNode, SkillTree,
-        create_child_skill, delete_skill_node, initialize_default_skills, load_skill_tree,
-        save_root_skill, save_skill_node,
-    },
+    skills::{SkillNode, SkillTree, load_skill_tree},
     work_fs::WorkRoot,
 };
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum BookLengthDto {
     Short,
@@ -38,17 +32,7 @@ impl From<BookLength> for BookLengthDto {
     }
 }
 
-impl From<BookLengthDto> for BookLength {
-    fn from(value: BookLengthDto) -> Self {
-        match value {
-            BookLengthDto::Short => Self::Short,
-            BookLengthDto::Novella => Self::Novella,
-            BookLengthDto::Long => Self::Long,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillTriggerDto {
     Always,
@@ -64,16 +48,7 @@ impl From<SkillTrigger> for SkillTriggerDto {
     }
 }
 
-impl From<SkillTriggerDto> for SkillTrigger {
-    fn from(value: SkillTriggerDto) -> Self {
-        match value {
-            SkillTriggerDto::Always => Self::Always,
-            SkillTriggerDto::Manual => Self::Manual,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillBranchDto {
     Manuscript,
@@ -93,7 +68,7 @@ impl From<SkillBranch> for SkillBranchDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Type)]
 pub struct BookMetaDto {
     pub title: String,
     pub genre: String,
@@ -105,19 +80,6 @@ pub struct BookMetaDto {
 
 impl From<BookMeta> for BookMetaDto {
     fn from(value: BookMeta) -> Self {
-        Self {
-            title: value.title,
-            genre: value.genre,
-            style: value.style,
-            length: value.length.into(),
-            summary: value.summary,
-            audience: value.audience,
-        }
-    }
-}
-
-impl From<BookMetaDto> for BookMeta {
-    fn from(value: BookMetaDto) -> Self {
         Self {
             title: value.title,
             genre: value.genre,
@@ -193,64 +155,21 @@ impl From<SkillTree> for SkillTreeDto {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
-pub struct SaveRootSkillDtoInput {
-    pub name: String,
-    pub description: String,
-    pub command: String,
-    pub trigger: SkillTriggerDto,
-    pub enabled: bool,
-    pub scope_paths: Vec<String>,
-    pub body: String,
-    pub book_meta: BookMetaDto,
-}
-
-#[derive(Debug, Clone, Serialize, Type)]
-pub struct SaveRootSkillResult {
-    pub root: SkillNodeDto,
-    pub work_title: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Type)]
-pub struct SaveSkillNodeDtoInput {
-    pub file_path: String,
-    pub name: String,
-    pub description: String,
-    pub command: String,
-    pub trigger: SkillTriggerDto,
-    pub enabled: bool,
-    pub scope_paths: Vec<String>,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Type)]
-pub struct CreateChildSkillDtoInput {
-    pub parent_dir: String,
-    pub name: String,
-    pub description: String,
-    pub command: String,
-    pub trigger: SkillTriggerDto,
-    pub enabled: bool,
-    pub scope_paths: Vec<String>,
-    pub body: String,
-}
-
 fn busy() -> AppError {
     AppError::new(ErrorCode::Internal, "作品状态暂时不可用，请稍后重试。")
 }
 
-fn active_paths(
+fn active_root(
     manager: &zembla_storage::work_manager::WorkManager,
     work_id: &str,
-) -> Result<(WorkRoot, std::path::PathBuf), AppError> {
+) -> Result<WorkRoot, AppError> {
     let not_found = || AppError::new(ErrorCode::NotFound, "当前作品已切换，请重新操作。");
-    let session = manager
+    manager
         .active()
         .filter(|session| session.manifest().id == work_id)
         .ok_or_else(not_found)?;
-    let _ = session;
-    let active_path = manager.active_path().ok_or_else(not_found)?.clone();
-    Ok((WorkRoot::new(&active_path)?, active_path))
+    let active_path = manager.active_path().ok_or_else(not_found)?;
+    Ok(WorkRoot::new(active_path)?)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -273,172 +192,11 @@ pub async fn skill_tree_get(
     let manager = Arc::clone(&services.manager);
     blocking(move || {
         let manager = manager.lock().map_err(|_| busy())?;
-        let (root, _) = active_paths(&manager, &work_id)?;
+        let root = active_root(&manager, &work_id)?;
         let session = manager
             .active()
             .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
         Ok(load_skill_tree(&root, session.manifest())?.into())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn skill_save_root(
-    app: AppHandle,
-    services: State<'_, WorkServices>,
-    work_id: String,
-    input: SaveRootSkillDtoInput,
-) -> Result<SaveRootSkillResult, AppError> {
-    let store = settings(&app, &services)?;
-    let manager = Arc::clone(&services.manager);
-    blocking(move || {
-        let mut manager = manager.lock().map_err(|_| busy())?;
-        let (root, active_path) = active_paths(&manager, &work_id)?;
-        let session = manager
-            .active_mut()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
-        super::file::ensure_writable(session.read_only())?;
-        let db = Arc::clone(session.db());
-        let mut manifest = session.manifest().clone();
-        let saved = save_root_skill(
-            &root,
-            &db,
-            &mut manifest,
-            SaveRootSkillInput {
-                name: input.name,
-                description: input.description,
-                command: input.command,
-                trigger: input.trigger.into(),
-                enabled: input.enabled,
-                scope_paths: input.scope_paths,
-                body: input.body,
-                book_meta: input.book_meta.into(),
-            },
-        )?;
-        let work_title = manifest.title.clone();
-        let work_id = manifest.id.clone();
-        session.set_manifest(manifest);
-        let _ = store.record_opened(RecentWork {
-            id: work_id,
-            title: work_title.clone(),
-            path: active_path.to_string_lossy().into_owned(),
-            extra: Default::default(),
-        });
-        Ok(SaveRootSkillResult {
-            root: saved.into(),
-            work_title,
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn skill_save_node(
-    services: State<'_, WorkServices>,
-    work_id: String,
-    input: SaveSkillNodeDtoInput,
-) -> Result<SkillNodeDto, AppError> {
-    let manager = Arc::clone(&services.manager);
-    blocking(move || {
-        let manager = manager.lock().map_err(|_| busy())?;
-        let (root, _) = active_paths(&manager, &work_id)?;
-        let session = manager
-            .active()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
-        super::file::ensure_writable(session.read_only())?;
-        let saved = save_skill_node(
-            &root,
-            session.db(),
-            session.manifest(),
-            SaveSkillNodeInput {
-                file_path: input.file_path,
-                name: input.name,
-                description: input.description,
-                command: input.command,
-                trigger: input.trigger.into(),
-                enabled: input.enabled,
-                scope_paths: input.scope_paths,
-                body: input.body,
-            },
-        )?;
-        Ok(saved.into())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn skill_create_child(
-    services: State<'_, WorkServices>,
-    work_id: String,
-    input: CreateChildSkillDtoInput,
-) -> Result<SkillNodeDto, AppError> {
-    let manager = Arc::clone(&services.manager);
-    blocking(move || {
-        let manager = manager.lock().map_err(|_| busy())?;
-        let (root, _) = active_paths(&manager, &work_id)?;
-        let session = manager
-            .active()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
-        super::file::ensure_writable(session.read_only())?;
-        let created = create_child_skill(
-            &root,
-            session.db(),
-            session.manifest(),
-            CreateChildSkillInput {
-                parent_dir: input.parent_dir,
-                name: input.name,
-                description: input.description,
-                command: input.command,
-                trigger: input.trigger.into(),
-                enabled: input.enabled,
-                scope_paths: input.scope_paths,
-                body: input.body,
-            },
-        )?;
-        Ok(created.into())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn skill_delete_node(
-    services: State<'_, WorkServices>,
-    work_id: String,
-    dir_path: String,
-) -> Result<(), AppError> {
-    let manager = Arc::clone(&services.manager);
-    blocking(move || {
-        let manager = manager.lock().map_err(|_| busy())?;
-        let (root, _) = active_paths(&manager, &work_id)?;
-        let session = manager
-            .active()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
-        super::file::ensure_writable(session.read_only())?;
-        delete_skill_node(&root, session.db(), session.manifest(), &dir_path)?;
-        Ok(())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn skill_init_defaults(
-    services: State<'_, WorkServices>,
-    work_id: String,
-) -> Result<SkillTreeDto, AppError> {
-    let manager = Arc::clone(&services.manager);
-    blocking(move || {
-        let manager = manager.lock().map_err(|_| busy())?;
-        let (root, _) = active_paths(&manager, &work_id)?;
-        let session = manager
-            .active()
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "当前作品已关闭。"))?;
-        super::file::ensure_writable(session.read_only())?;
-        Ok(initialize_default_skills(&root, session.db(), session.manifest())?.into())
     })
     .await
 }

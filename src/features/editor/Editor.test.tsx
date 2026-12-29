@@ -9,7 +9,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const ipcMocks = vi.hoisted(() => ({
   openFile: vi.fn(),
   saveFile: vi.fn(),
-  createManuscriptFile: vi.fn(),
   convertFileToUtf8: vi.fn(),
   resolveFileConflict: vi.fn(),
   confirmAppClose: vi.fn(),
@@ -21,7 +20,6 @@ vi.mock("../../ipc/client", async (importOriginal) => {
     ...actual,
     openFile: ipcMocks.openFile,
     saveFile: ipcMocks.saveFile,
-    createManuscriptFile: ipcMocks.createManuscriptFile,
     convertFileToUtf8: ipcMocks.convertFileToUtf8,
     resolveFileConflict: ipcMocks.resolveFileConflict,
     confirmAppClose: ipcMocks.confirmAppClose,
@@ -573,83 +571,6 @@ describe("EditorPane & EditorStore (T3.1 & T3.3)", () => {
       }
     }
     expect(useEditorStore.getState().initialContent).toBe(rawUnnormalized);
-  });
-
-  it("renders protected outline TOC card in Edit Mode and preserves markers when editing overview (T3.3)", async () => {
-    vi.useRealTimers();
-    const outlineDoc = [
-      "---",
-      "status: revising",
-      "---",
-      "",
-      "# 雨城",
-      "",
-      "全书概述。",
-      "",
-      "## 各部",
-      "",
-      "<!-- zembla:toc -->",
-      "### 初入雨城",
-      "",
-      "旧概述。",
-      "<!-- /zembla:toc -->",
-    ].join("\n");
-
-    ipcMocks.openFile.mockResolvedValue({
-      file_id: "f-root-outline",
-      path: "大纲/_大纲.md",
-      content: outlineDoc,
-      base_hash: "hash-out-1",
-      encoding: "UTF-8",
-      has_bom: false,
-      line_ending: "lf",
-      read_only: false,
-    });
-    ipcMocks.saveFile.mockResolvedValue({
-      path: "大纲/_大纲.md",
-      new_hash: "hash-out-2",
-      bytes_written: true,
-      snapshot_created: true,
-      saved_at: "2026-11-20T08:05:00Z",
-    });
-
-    useEditorStore.setState({ editorMode: "edit" });
-
-    await act(async () => {
-      root.render(<EditorPane />);
-      await useEditorStore.getState().openTargetFile("大纲/_大纲.md");
-      await new Promise((r) => setTimeout(r, 80));
-    });
-
-    const tocCard = container.querySelector('[data-testid="outline-toc-protected"]');
-    expect(tocCard).not.toBeNull();
-    expect(tocCard?.textContent).toContain("初入雨城");
-
-    const textarea = tocCard?.querySelector<HTMLTextAreaElement>('textarea[aria-label="初入雨城"]');
-    expect(textarea?.value).toBe("旧概述。");
-
-    await act(async () => {
-      if (textarea) {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
-          textarea,
-          "更新后的第一部概述。",
-        );
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      await Promise.resolve();
-    });
-
-    await act(async () => {
-      await useEditorStore.getState().saveCurrent("manual");
-    });
-
-    expect(ipcMocks.saveFile).toHaveBeenCalledTimes(1);
-    const saved = ipcMocks.saveFile.mock.calls[0]?.[1] as string;
-    expect(saved).toContain("<!-- zembla:toc -->");
-    expect(saved).toContain("<!-- /zembla:toc -->");
-    expect(saved).toContain("### 初入雨城");
-    expect(saved).toContain("更新后的第一部概述。");
-    expect(saved).toContain("status: revising");
   });
 
   it("hides [[ ]] brackets and path prefixes in Edit Mode while preserving raw Markdown", async () => {

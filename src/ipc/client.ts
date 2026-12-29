@@ -8,17 +8,13 @@ import {
   type AgentChangeRequest,
   type AgentStreamChunk,
   type AppError,
-  type BookMetaDto,
   type ConflictResolutionChoice,
-  type CreateChildSkillDtoInput,
   type ErrorCode,
   type FileConflictResolveResult_Serialize,
   type FileLineEnding,
   type FileOpenResult_Serialize,
   type FileSaveResult,
   type OrganizeMove,
-  type SaveRootSkillDtoInput,
-  type SaveSkillNodeDtoInput,
   type SaveTrigger,
   type WorkLevelInput,
 } from "./bindings";
@@ -112,7 +108,6 @@ export const setAgentPermission = (
     ),
   );
 
-export const ping = (name: string) => call(() => commands.ping(name));
 const recentWorkSchema = z.object({id:z.string(),title:z.string(),path:z.string()});
 const workInfoSchema = recentWorkSchema.extend({read_only:z.boolean(),recent_saved:z.boolean()});
 export const openWork = async (path:string) => workInfoSchema.parse(await call(()=>commands.workOpen(path)));
@@ -616,7 +611,6 @@ export type AgentWebSearchResult = z.infer<typeof webSearchResultSchema>;
 export type AgentWebFetchResult = z.infer<typeof webFetchResultSchema>;
 export type AgentMaterialItem = z.infer<typeof materialItemSchema>;
 export type AgentExtractedMaterial = z.infer<typeof extractedMaterialSchema>;
-export const agentEfforts = agentEffortSchema.options;
 export const getAgentSettings = async () =>
   agentSettingsStatusSchema.array().parse(await call(() => commands.agentGetSettings()));
 export const saveEffortOverride = (
@@ -886,7 +880,7 @@ export const agentDiscardChange = (changeId: string) =>
 export const agentSearchWorkDecisions = async (workId: string, query: string) =>
   z.array(z.string()).max(4).parse(await call(() => commands.agentSearchWorkDecisions(workId, query)));
 
-export const projectMemoryNoteSchema = z.object({
+const projectMemoryNoteSchema = z.object({
   path: z.string(),
   start_line: z.number().int().positive(),
   end_line: z.number().int().positive(),
@@ -1194,31 +1188,11 @@ const skillTreeSchema = z.object({
   guides_dir: z.string(),
   root: skillNodeSchema,
 });
-const saveRootSkillResultSchema = z.object({
-  root: skillNodeSchema,
-  work_title: z.string(),
-});
 
 export type SkillTree = z.infer<typeof skillTreeSchema>;
-export type SaveRootSkillResult = z.infer<typeof saveRootSkillResultSchema>;
-export type SaveRootSkillInput = Omit<SaveRootSkillDtoInput, "book_meta"> & {
-  book_meta: BookMetaDto;
-};
-export type SaveSkillNodeInput = SaveSkillNodeDtoInput;
-export type CreateChildSkillInput = CreateChildSkillDtoInput;
 
 export const skillTreeGet = async (workId: string) =>
   skillTreeSchema.parse(await call(() => commands.skillTreeGet(workId)));
-export const skillSaveRoot = async (workId: string, input: SaveRootSkillInput) =>
-  saveRootSkillResultSchema.parse(await call(() => commands.skillSaveRoot(workId, input)));
-export const skillSaveNode = async (workId: string, input: SaveSkillNodeInput) =>
-  skillNodeSchema.parse(await call(() => commands.skillSaveNode(workId, input)));
-export const skillCreateChild = async (workId: string, input: CreateChildSkillInput) =>
-  skillNodeSchema.parse(await call(() => commands.skillCreateChild(workId, input)));
-export const skillDeleteNode = (workId: string, dirPath: string) =>
-  call(() => commands.skillDeleteNode(workId, dirPath));
-export const skillInitDefaults = async (workId: string) =>
-  skillTreeSchema.parse(await call(() => commands.skillInitDefaults(workId)));
 
 const workFolderIdSchema = z.enum(["outline", "manuscript", "entry", "material", "guide", "board"]);
 const workFoldersSchema = z.array(
@@ -1240,16 +1214,6 @@ export const listWorkFolders = async (): Promise<WorkFolder[]> =>
   workFoldersSchema.parse(await call(() => commands.fileListFolders()));
 export const createWorkDraft = async (folder: WorkFolderId, title: string, parent: string | null) =>
   fileOpenResultSchema.parse(await call(() => commands.fileCreateDraft(folder, title, parent)));
-const entryCardSchema = z.object({
-  path: z.string(),
-  title: z.string().nullable(),
-  summary: z.string().nullable(),
-});
-export type EntryCard = z.infer<typeof entryCardSchema>;
-export const listEntryCards = async (directory: string | null) =>
-  z.array(entryCardSchema).parse(await call(() => commands.fileListEntryCards(directory)));
-export const createEntry = async (parent: string | null, content: string) =>
-  fileOpenResultSchema.parse(await call(() => commands.fileCreateEntry(parent, content)));
 export const createWorkFolder = (folder: WorkFolderId, title: string, parent: string | null) =>
   call(() => commands.fileCreateFolder(folder, title, parent));
 export const previewWorkTrash = async (folder: WorkFolderId, path: string) =>
@@ -1270,13 +1234,6 @@ export const saveFile = async (
 ): Promise<FileSaveResult> => {
   const raw = await call(() => commands.fileSave(path, content, baseHash, trigger));
   return fileSaveResultSchema.parse(raw);
-};
-
-export const createManuscriptFile = async (
-  outlinePath: string,
-): Promise<FileOpenResult_Serialize> => {
-  const raw = await call(() => commands.fileCreateManuscript(outlinePath));
-  return fileOpenResultSchema.parse(raw);
 };
 
 export const convertFileToUtf8 = async (path: string): Promise<FileOpenResult_Serialize> => {
@@ -1414,10 +1371,10 @@ export const saveWorkAgentNames = async (workId: string, input: AgentNames) =>
     await call(() => commands.workSaveAgentNames(workId, agentNamesSchema.parse(input))),
   );
 
-export const agentMemoryModeSchema = z.enum(["passive", "proactive", "free"]);
+const agentMemoryModeSchema = z.enum(["passive", "proactive", "free"]);
 export type AgentMemoryMode = z.infer<typeof agentMemoryModeSchema>;
 
-export const agentProfileTargetSchema = z.enum([
+const agentProfileTargetSchema = z.enum([
   "user",
   "preference",
   "manuscript",
@@ -1428,7 +1385,7 @@ export const agentProfileTargetSchema = z.enum([
 ]);
 export type AgentProfileTarget = z.infer<typeof agentProfileTargetSchema>;
 
-export const memoryWriteOpSchema = z.enum(["append", "replace"]);
+const memoryWriteOpSchema = z.enum(["append", "replace"]);
 export type MemoryWriteOp = z.infer<typeof memoryWriteOpSchema>;
 
 const agentSoulsSchema = z.object({
@@ -1478,13 +1435,10 @@ export const updateAgentMemory = async (
     ),
   );
 
-export const forgeViewKindSchema = z.enum(["file", "bundle"]);
+const forgeViewKindSchema = z.enum(["file", "bundle"]);
 export type ForgeViewKind = z.infer<typeof forgeViewKindSchema>;
 
-export const forgeTemplateKindSchema = z.enum(["graph", "timeline", "matrix", "sandbox_html"]);
-export type ForgeTemplateKind = z.infer<typeof forgeTemplateKindSchema>;
-
-export const forgeViewSummarySchema = z.object({
+const forgeViewSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
   description: z.string(),
@@ -1498,7 +1452,7 @@ export const forgeViewSummarySchema = z.object({
 });
 export type ForgeViewSummary = z.infer<typeof forgeViewSummarySchema>;
 
-export const forgeViewDetailSchema = z.object({
+const forgeViewDetailSchema = z.object({
   summary: forgeViewSummarySchema,
   manifest_raw: z.string(),
   manifest_hash: z.string(),
@@ -1514,45 +1468,6 @@ export const forgeListViews = async (workId: string) =>
 
 export const forgeLoadView = async (workId: string, viewId: string) =>
   forgeViewDetailSchema.parse(await call(() => commands.forgeLoadView(workId, viewId)));
-
-export const forgeCreateView = async (
-  workId: string,
-  title: string,
-  template: ForgeTemplateKind,
-  description?: string | null,
-) =>
-  forgeViewDetailSchema.parse(
-    await call(() =>
-      commands.forgeCreateView(
-        workId,
-        title,
-        forgeTemplateKindSchema.parse(template),
-        description ?? null,
-      ),
-    ),
-  );
-
-export const forgeSaveData = async (
-  workId: string,
-  viewId: string,
-  dataJson: string,
-  baseHash: string,
-) =>
-  forgeViewDetailSchema.parse(
-    await call(() => commands.forgeSaveData(workId, viewId, dataJson, baseHash)),
-  );
-
-export const forgeSaveSource = async (
-  workId: string,
-  path: string,
-  content: string,
-  baseHash: string,
-) =>
-  z.string().parse(await call(() => commands.forgeSaveSource(workId, path, content, baseHash)));
-
-export const forgeTrashView = async (workId: string, viewId: string) => {
-  await call(() => commands.forgeTrashView(workId, viewId));
-};
 
 const papyrusRecordsSchema = z.array(
   z.object({

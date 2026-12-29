@@ -5,13 +5,6 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	/**
-	 *  连通性检查，用于验证前后端 IPC 通路。
-	 * 
-	 *  T0.2 的验收命令：前端调用它并显示返回值，确认 tauri-specta 生成的类型
-	 *  与 Rust 侧一致。
-	 */
-	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", { name }, options),
 	appGetVersion: (options?: InvokeOptions) => __TAURI_INVOKE<string>("app_get_version", undefined, options),
 	appCheckUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<AppUpdateInfo_Serialize>("app_check_update", undefined, options),
 	appDownloadUpdate: (version: string, assetName: string, downloadUrl: string, blake3: string, size: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("app_download_update", { version, assetName, downloadUrl, blake3, size }, options),
@@ -95,11 +88,6 @@ export const commands = {
 	attachmentPaste: (workId: string, name: string, encoded: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentInfo>("attachment_paste", { workId, name, encoded }, options),
 	attachmentImageData: (workId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentAttachmentImageData>("attachment_image_data", { workId, path }, options),
 	skillTreeGet: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_tree_get", { workId }, options),
-	skillSaveRoot: (workId: string, input: SaveRootSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SaveRootSkillResult_Serialize>("skill_save_root", { workId, input }, options),
-	skillSaveNode: (workId: string, input: SaveSkillNodeDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SkillNodeDto_Serialize>("skill_save_node", { workId, input }, options),
-	skillCreateChild: (workId: string, input: CreateChildSkillDtoInput, options?: InvokeOptions) => __TAURI_INVOKE<SkillNodeDto_Serialize>("skill_create_child", { workId, input }, options),
-	skillDeleteNode: (workId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("skill_delete_node", { workId, dirPath }, options),
-	skillInitDefaults: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillTreeDto_Serialize>("skill_init_defaults", { workId }, options),
 	/**  在选定的父文件夹下创建作品；返回新作品目录。 */
 	workCreate: (parentDir: string, title: string, levels: WorkLevelInput[], options?: InvokeOptions) => __TAURI_INVOKE<string>("work_create", { parentDir, title, levels }, options),
 	/**  打开已有作品。缺少清单时返回 NotFound，由界面询问是否导入。 */
@@ -117,8 +105,6 @@ export const commands = {
 	fileListLooseTexts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("file_list_loose_texts", undefined, options),
 	/**  在大纲或正文中创建空白 Markdown 文稿。 */
 	fileCreateDraft: (folder: string, title: string, parent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_draft", { folder, title, parent }, options),
-	fileCreateEntry: (parent: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_entry", { parent, content }, options),
-	fileListEntryCards: (directory: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EntryCard_Serialize[]>("file_list_entry_cards", { directory }, options),
 	fileCreateFolder: (folder: string, title: string, parent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_create_folder", { folder, title, parent }, options),
 	filePreviewTrash: (folder: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkFileEntryInfo[]>("file_preview_trash", { folder, path }, options),
 	fileTrashEntry: (folder: string, path: string, confirmed: WorkFileEntryInfo[], options?: InvokeOptions) => __TAURI_INVOKE<null>("file_trash_entry", { folder, path, confirmed }, options),
@@ -126,8 +112,6 @@ export const commands = {
 	fileOpen: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_open", { path }, options),
 	/**  校验 `base_hash` 后保存文件（未改动不重写磁盘，保留 BOM 与换行风格，并按策略建立快照）。 */
 	fileSave: (path: string, content: string, baseHash: string, trigger: SaveTrigger, options?: InvokeOptions) => __TAURI_INVOKE<FileSaveResult>("file_save", { path, content, baseHash, trigger }, options),
-	/**  首次打开尚未建正文文件的章节时，按大纲路径创建初始正文文件并打开。 */
-	fileCreateManuscript: (outlinePath: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_create_manuscript", { outlinePath }, options),
 	/**  用户确认后将非 UTF-8 编码文件转为 UTF-8（转换前先保存原始字节快照）。 */
 	fileConvertToUtf8: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileOpenResult_Serialize>("file_convert_to_utf8", { path }, options),
 	/**  解决外部修改冲突（保留编辑器内容 / 采用磁盘内容 / 两边都保留）。 */
@@ -136,10 +120,6 @@ export const commands = {
 	appConfirmClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_confirm_close", undefined, options),
 	forgeListViews: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewSummaryDto_Serialize[]>("forge_list_views", { workId }, options),
 	forgeLoadView: (workId: string, viewId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_load_view", { workId, viewId }, options),
-	forgeCreateView: (workId: string, title: string, template: ForgeTemplateKindDto, description: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_create_view", { workId, title, template, description }, options),
-	forgeSaveData: (workId: string, viewId: string, dataJson: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_save_data", { workId, viewId, dataJson, baseHash }, options),
-	forgeSaveSource: (workId: string, path: string, content: string, baseHash: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("forge_save_source", { workId, path, content, baseHash }, options),
-	forgeTrashView: (workId: string, viewId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forge_trash_view", { workId, viewId }, options),
 };
 
 /* Types */
@@ -1011,17 +991,6 @@ export type BookMetaDto = {
 
 export type ConflictResolutionChoice = "keep_editor" | "use_disk" | "keep_both";
 
-export type CreateChildSkillDtoInput = {
-	parent_dir: string,
-	name: string,
-	description: string,
-	command: string,
-	trigger: SkillTriggerDto,
-	enabled: boolean,
-	scope_paths: string[],
-	body: string,
-};
-
 export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
 
 export type DesktopPreferences_Deserialize = {
@@ -1072,20 +1041,6 @@ export type EffortOverride = {
 	endpoint: string,
 	model: string,
 	levels: string[],
-};
-
-export type EntryCard = EntryCard_Serialize | EntryCard_Deserialize;
-
-export type EntryCard_Deserialize = {
-	path: string,
-	title?: string | null,
-	summary?: string | null,
-};
-
-export type EntryCard_Serialize = {
-	path: string,
-	title: string | null,
-	summary: string | null,
 };
 
 /**
@@ -1174,8 +1129,6 @@ export type FileSaveResult = {
 	snapshot_created: boolean,
 	saved_at: string,
 };
-
-export type ForgeTemplateKindDto = "graph" | "timeline" | "matrix" | "sandbox_html";
 
 export type ForgeViewDetailDto = ForgeViewDetailDto_Serialize | ForgeViewDetailDto_Deserialize;
 
@@ -1270,40 +1223,6 @@ export type RecentWorkInfo = {
 	id: string,
 	title: string,
 	path: string,
-};
-
-export type SaveRootSkillDtoInput = {
-	name: string,
-	description: string,
-	command: string,
-	trigger: SkillTriggerDto,
-	enabled: boolean,
-	scope_paths: string[],
-	body: string,
-	book_meta: BookMetaDto,
-};
-
-export type SaveRootSkillResult = SaveRootSkillResult_Serialize | SaveRootSkillResult_Deserialize;
-
-export type SaveRootSkillResult_Deserialize = {
-	root: SkillNodeDto_Deserialize,
-	work_title: string,
-};
-
-export type SaveRootSkillResult_Serialize = {
-	root: SkillNodeDto_Serialize,
-	work_title: string,
-};
-
-export type SaveSkillNodeDtoInput = {
-	file_path: string,
-	name: string,
-	description: string,
-	command: string,
-	trigger: SkillTriggerDto,
-	enabled: boolean,
-	scope_paths: string[],
-	body: string,
 };
 
 export type SaveTrigger = "auto" | "manual";

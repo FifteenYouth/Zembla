@@ -204,7 +204,6 @@ fn apply_windows_taskbar_icon_to_hwnd(hwnd: *mut std::ffi::c_void) {
 pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
-            commands::system::ping,
             commands::system::app_get_version,
             commands::system::app_check_update,
             commands::system::app_download_update,
@@ -287,11 +286,6 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::attachment::attachment_paste,
             commands::attachment::attachment_image_data,
             commands::skills::skill_tree_get,
-            commands::skills::skill_save_root,
-            commands::skills::skill_save_node,
-            commands::skills::skill_create_child,
-            commands::skills::skill_delete_node,
-            commands::skills::skill_init_defaults,
             commands::work::work_create,
             commands::work::work_open,
             commands::work::work_import,
@@ -301,23 +295,16 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::file::file_list_folders,
             commands::file::file_list_loose_texts,
             commands::file::file_create_draft,
-            commands::file::file_create_entry,
-            commands::file::file_list_entry_cards,
             commands::file::file_create_folder,
             commands::file::file_preview_trash,
             commands::file::file_trash_entry,
             commands::file::file_open,
             commands::file::file_save,
-            commands::file::file_create_manuscript,
             commands::file::file_convert_to_utf8,
             commands::file::file_resolve_conflict,
             commands::file::app_confirm_close,
             commands::forge::forge_list_views,
-            commands::forge::forge_load_view,
-            commands::forge::forge_create_view,
-            commands::forge::forge_save_data,
-            commands::forge::forge_save_source,
-            commands::forge::forge_trash_view
+            commands::forge::forge_load_view
         ])
         .events(tauri_specta::collect_events![])
 }

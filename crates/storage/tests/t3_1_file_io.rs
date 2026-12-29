@@ -6,7 +6,7 @@ use zembla_core::{path::WorkPath, work::LevelDef};
 use zembla_storage::{
     Error,
     encoding::LineEnding,
-    file_io::{convert_file_to_utf8, create_manuscript_for_outline, open_file, save_file},
+    file_io::{convert_file_to_utf8, open_file, save_file},
     index::{Resolution, list_links_from, resolve},
     recent::SettingsStore,
     snapshots::list_snapshots_for_file,
@@ -144,14 +144,13 @@ fn save_rejects_stale_base_hash_without_overwriting_external_changes() {
 }
 
 #[test]
-fn create_manuscript_for_outline_and_save_updates_links_index() {
+fn save_file_updates_links_index() {
     let tmp = tempdir().unwrap();
-    let work_dir = create_work(tmp.path(), "按需正文测试", one_chapter_levels()).unwrap();
+    let work_dir = create_work(tmp.path(), "双链索引测试", one_chapter_levels()).unwrap();
     let root = WorkRoot::new(&work_dir).unwrap();
-    let outline_wp = WorkPath::new("大纲/01-初见.md").unwrap();
+    let ms_wp = WorkPath::new("正文/01-初见.md").unwrap();
     let entry_wp = WorkPath::new("设定/林晚.md").unwrap();
-    root.write(&outline_wp, "# 初见\n\n大纲内容。\n".as_bytes())
-        .unwrap();
+    root.write(&ms_wp, "# 初见\n\n".as_bytes()).unwrap();
     root.write(&entry_wp, "# 林晚\n".as_bytes()).unwrap();
 
     let settings = SettingsStore::new(tmp.path().join("settings.json"));
@@ -161,9 +160,8 @@ fn create_manuscript_for_outline_and_save_updates_links_index() {
     let db = session.db();
     let manifest = session.manifest();
 
-    let opened = create_manuscript_for_outline(&root, db, manifest, &outline_wp).unwrap();
+    let opened = open_file(&root, db, manifest, &ms_wp).unwrap();
     assert_eq!(opened.path.as_str(), "正文/01-初见.md");
-    assert!(opened.content.as_deref().unwrap().contains("# 初见"));
 
     // 保存正文中添加 [[林晚]]，links 表立即同步。
     let saved = save_file(

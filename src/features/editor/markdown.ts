@@ -8,7 +8,6 @@ export interface FixedRemarkStringifyOptions {
   listItemIndent: "one" | "tab" | "mixed";
   incrementListMarker: boolean;
 }
-import { parseOutline, TOC_END_MARKER, TOC_START_MARKER } from "../outline/outline";
 
 /**
  * Milkdown / remark-stringify 固定序列化选项（见 docs/plan/05-编辑器.md 第 2 节）。
@@ -178,108 +177,4 @@ export function finalizeSerializedMarkdown(rawMd: string, referenceBody?: string
   }
 
   return normalized;
-}
-
-export interface EditableTocEntry {
-  rawTitle: string;
-  title: string;
-  unmatched: boolean;
-  overview: string;
-}
-
-export interface SplitTocBody {
-  hasToc: boolean;
-  beforeToc: string;
-  /** 原始目录区块文本（含首尾标记行及末尾换行），未修改时原样拼回。 */
-  rawTocBlock: string;
-  entries: EditableTocEntry[];
-  afterToc: string;
-  /** 目录区块前与 beforeToc 之间的原始换行分隔。 */
-  leadingSep: string;
-  /** 目录区块内部是否原本以换行结束。 */
-  tocEndedWithNewline: boolean;
-}
-
-/**
- * 供编辑模式拆分大纲目录区块（见 05-编辑器.md 第 2.6 节）：
- * 若正文存在成对 `<!-- zembla:toc --> ... <!-- /zembla:toc -->`，将其拆出供受保护的结构化卡片展示，
- * 防止用户在所见即所得编辑中误删注释标记。
- */
-export function splitTocForEditMode(body: string): SplitTocBody {
-  const parsed = parseOutline(body);
-  if (parsed.markerStatus !== "present" || !parsed.tocRange) {
-    return {
-      hasToc: false,
-      beforeToc: body,
-      rawTocBlock: "",
-      entries: [],
-      afterToc: "",
-      leadingSep: "",
-      tocEndedWithNewline: false,
-    };
-  }
-
-  const [tocStart, tocEnd] = parsed.tocRange;
-  const rawBefore = body.slice(0, tocStart);
-  const beforeToc = rawBefore.replace(/\n+$/, "");
-  const leadingSep = rawBefore.slice(beforeToc.length);
-  const rawTocBlock = body.slice(tocStart, tocEnd);
-  const afterToc = body.slice(tocEnd);
-
-  return {
-    hasToc: true,
-    beforeToc,
-    rawTocBlock,
-    entries: parsed.entries.map((entry) => ({
-      rawTitle: entry.rawTitle,
-      title: entry.title,
-      unmatched: entry.unmatched,
-      overview: entry.overview,
-    })),
-    afterToc,
-    leadingSep,
-    tocEndedWithNewline: rawTocBlock.endsWith("\n"),
-  };
-}
-
-/** 按受保护的标题列表与编辑后的概述重新渲染目录区块。 */
-export function renderTocBlock(
-  entries: readonly EditableTocEntry[],
-  trailingNewline: boolean,
-): string {
-  const lines: string[] = [TOC_START_MARKER];
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
-    if (!item) continue;
-    if (i > 0) lines.push("");
-    lines.push(`### ${item.rawTitle}`);
-    const cleanOverview = item.overview.replace(/\r\n/g, "\n").trim();
-    if (cleanOverview.length > 0) {
-      lines.push("");
-      lines.push(cleanOverview);
-    }
-  }
-  lines.push(TOC_END_MARKER);
-  return lines.join("\n") + (trailingNewline ? "\n" : "");
-}
-
-/** 将编辑模式拆分后的前置正文、目录区块与后置自由内容拼回完整正文。 */
-export function reassembleTocBody(
-  split: SplitTocBody,
-  nextBeforeToc: string,
-  nextEntries: readonly EditableTocEntry[],
-  tocModified: boolean,
-): string {
-  if (!split.hasToc) {
-    return nextBeforeToc;
-  }
-  const tocText = tocModified
-    ? renderTocBlock(nextEntries, split.tocEndedWithNewline)
-    : split.rawTocBlock;
-
-  const cleanBefore = nextBeforeToc.replace(/\n+$/, "");
-  const sep =
-    cleanBefore.length === 0 ? "" : split.leadingSep.length > 0 ? split.leadingSep : "\n\n";
-
-  return `${cleanBefore}${sep}${tocText}${split.afterToc}`;
 }

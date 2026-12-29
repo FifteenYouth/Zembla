@@ -9,12 +9,7 @@ import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
 import { getMarkdown } from "@milkdown/kit/utils";
 import manifest from "../../../fixtures/roundtrip/manifest.json";
-import {
-  finalizeSerializedMarkdown,
-  reassembleTocBody,
-  REMARK_STRINGIFY_OPTIONS,
-  splitTocForEditMode,
-} from "./markdown";
+import { finalizeSerializedMarkdown, REMARK_STRINGIFY_OPTIONS } from "./markdown";
 
 const rawFixtureFiles = import.meta.glob<string>("../../../fixtures/roundtrip/*.md", {
   query: "?raw",
@@ -32,14 +27,13 @@ function readFixture(fileName: string): string {
 }
 
 async function roundtripOnce(markdown: string): Promise<string> {
-  const split = splitTocForEditMode(markdown);
   const host = document.createElement("div");
   document.body.appendChild(host);
   try {
     const editor = await Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, host);
-        ctx.set(defaultValueCtx, split.beforeToc);
+        ctx.set(defaultValueCtx, markdown);
         ctx.set(remarkStringifyOptionsCtx, REMARK_STRINGIFY_OPTIONS);
       })
       .use(commonmark)
@@ -47,8 +41,7 @@ async function roundtripOnce(markdown: string): Promise<string> {
       .create();
     try {
       const raw = editor.action(getMarkdown());
-      const normalizedBefore = finalizeSerializedMarkdown(raw, split.beforeToc);
-      return reassembleTocBody(split, normalizedBefore, split.entries, false);
+      return finalizeSerializedMarkdown(raw, markdown);
     } finally {
       await editor.destroy();
     }
