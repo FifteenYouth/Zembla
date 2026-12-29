@@ -3,7 +3,10 @@
 //! 调用方负责安全打开锁文件，并在提供的闭包中安全读取清单。本模块本身不打开或写入作品路径。
 use crate::{db::WorkDb, lock::WorkLock};
 use std::{fs::File, io, sync::Arc};
-use zembla_core::work::Manifest;
+use zembla_core::{
+    harness::ids::{InstanceGeneration, WorkInstanceId},
+    work::Manifest,
+};
 
 /// 已读取清单并持有锁的会话。释放此对象时一并释放锁。
 #[derive(Debug)]
@@ -11,6 +14,8 @@ pub struct WorkSession {
     manifest: Manifest,
     read_only: bool,
     db: Arc<WorkDb>,
+    instance_id: WorkInstanceId,
+    instance_generation: InstanceGeneration,
     _lock: WorkLock,
 }
 
@@ -47,6 +52,23 @@ impl WorkSession {
         load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
         init_db: impl FnOnce(&Manifest) -> Result<Arc<WorkDb>, OpenError>,
     ) -> Result<Self, OpenError> {
+        Self::try_open_with_db_and_generation(
+            lock_file,
+            load_manifest,
+            init_db,
+            WorkInstanceId::generate(),
+            InstanceGeneration::INITIAL,
+        )
+    }
+
+    /// 先加锁并绑定明确的作品实例标识与递增代次，再读取清单与初始化数据库。
+    pub fn try_open_with_db_and_generation(
+        lock_file: File,
+        load_manifest: impl FnOnce() -> io::Result<Vec<u8>>,
+        init_db: impl FnOnce(&Manifest) -> Result<Arc<WorkDb>, OpenError>,
+        instance_id: WorkInstanceId,
+        instance_generation: InstanceGeneration,
+    ) -> Result<Self, OpenError> {
         let lock = WorkLock::try_acquire(lock_file).map_err(|err| {
             if err.kind() == io::ErrorKind::WouldBlock {
                 OpenError::Locked
@@ -69,6 +91,8 @@ impl WorkSession {
             manifest,
             read_only,
             db,
+            instance_id,
+            instance_generation,
             _lock: lock,
         })
     }
@@ -83,6 +107,12 @@ impl WorkSession {
     }
     pub fn db(&self) -> &Arc<WorkDb> {
         &self.db
+    }
+    pub fn instance_id(&self) -> &WorkInstanceId {
+        &self.instance_id
+    }
+    pub fn instance_generation(&self) -> InstanceGeneration {
+        self.instance_generation
     }
 }
 

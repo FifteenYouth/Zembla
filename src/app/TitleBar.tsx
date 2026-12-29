@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   Maximize2,
   Minus,
   PanelLeft,
@@ -33,6 +34,8 @@ export function TitleBar({
   onLeft,
   onRight,
   search,
+  onBookMenu,
+  bookMenuOpen = false,
   back,
   forward,
 }: {
@@ -48,6 +51,8 @@ export function TitleBar({
   onLeft: () => void;
   onRight: () => void;
   search: () => void;
+  onBookMenu?: (() => void) | undefined;
+  bookMenuOpen?: boolean;
   back: (() => void) | undefined;
   forward: (() => void) | undefined;
 }) {
@@ -101,8 +106,9 @@ export function TitleBar({
         </button>
         <button
           className="tb-path"
+          aria-expanded={onBookMenu ? bookMenuOpen : undefined}
           title={path ?? title ?? zhCN.workActions.openFolder}
-          onClick={search}
+          onClick={onBookMenu ?? search}
         >
           <span className="tb-path-inner">
             {title ?? zhCN.app.name}
@@ -113,6 +119,7 @@ export function TitleBar({
               </>
             )}
           </span>
+          {onBookMenu && <ChevronDown size={12} className="tb-path-chevron" aria-hidden="true" />}
         </button>
         <div className="title-drag" data-tauri-drag-region />
       </div>

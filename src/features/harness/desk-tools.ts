@@ -1,3 +1,5 @@
+import { useAgentProfiles, usePreferences } from "../settings/store";
+import { useHarnessStore } from "./store";
 /**
  * 阶段 4A.2 新编辑室对话的统一工具目录、三档审批与 Rust 受控执行器。
  *
@@ -10,6 +12,21 @@
 
 import { z } from "zod";
 import {
+  agentRunCommand,
+  agentCancelCommand,
+  agentWebFetch,
+  agentWebSearch,
+  getWebSearchSettings,
+  harnessSaveStudioMemory,
+  harnessUpdateMemoryStatus,
+  harnessSaveWorkMemory,
+  agentProjectMemory,
+  agentReadSnapshot,
+  agentDiffSnapshots,
+  agentCreateWorkCheckpoint,
+  agentResolveAnnotation,
+  agentListMaterials,
+  agentExtractMaterial,
   agentAddAnnotation,
   agentCheckLinks,
   agentCountWords,
@@ -37,9 +54,21 @@ import { toFrontmatterEntries } from "../agent/subagent";
 import { toolArgs, toolRegistry, type ToolName } from "../agent/tools/registry";
 import { serializeToolResult } from "../agent/tools/truncate";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
-import type { InteractionRequest, ParticipantOption } from "./interaction-state";
+import {
+  useInteractionStore,
+  type InteractionRequest,
+  type ParticipantOption,
+} from "./interaction-state";
+import { inferChapterOrderFromPath } from "./runtime-prompt-adapter";
 
 export const DESK_READ_TOOLS = [
+  "ask_user",
+  "update_plan",
+  "navigate_to",
+  "read_snapshot",
+  "diff_snapshots",
+  "list_materials",
+  "extract_material",
   "read_file",
   "list_files",
   "list_directory",
@@ -58,13 +87,25 @@ export const DESK_READ_TOOLS = [
 
 export const DESK_BLIND_READ_TOOLS = [
   "read_file",
+  "list_files",
+  "list_directory",
   "get_editor_context",
   "count_words",
 ] as const satisfies readonly ToolName[];
 
+const CUTOFF_SPOILER_TOOLS = new Set<DeskToolName>([
+  "search_text",
+  "get_work_overview",
+  "search_entries",
+  "find_backlinks",
+  "check_links",
+]);
+
 export const DESK_REVIEW_TOOLS = [
   ...DESK_READ_TOOLS,
   "add_annotation",
+  "resolve_annotation",
+  "create_work_checkpoint",
 ] as const satisfies readonly ToolName[];
 
 export const DESK_WRITE_TOOLS = [
@@ -78,9 +119,23 @@ export const DESK_WRITE_TOOLS = [
   "delete_file",
 ] as const satisfies readonly ToolName[];
 
+export const F2_TOOLS = [
+  "web_search",
+  "web_fetch",
+  "delegate_agents",
+  "delegate_research",
+  "delegate_guide",
+  "run_command",
+  "record_project_passage",
+  "propose_work_decision",
+  "update_agent_memory",
+] as const satisfies readonly ToolName[];
+export type DelegationTool = "delegate_agents" | "delegate_research" | "delegate_guide";
+export type Delegate = (name: DelegationTool, args: unknown) => Promise<unknown>;
 export type DeskToolName =
+  | (typeof F2_TOOLS)[number]
   | (typeof DESK_READ_TOOLS)[number]
-  | "add_annotation"
+  | (typeof DESK_REVIEW_TOOLS)[number]
   | (typeof DESK_WRITE_TOOLS)[number];
 
 export interface DeskToolReceipt {
@@ -112,7 +167,9 @@ export interface PendingDeskChange {
   toolCallId: string;
   toolName: DeskToolName;
   changeSetId?: string;
-  status: "pending" | "applied" | "discarded" | "stale";
+  baseHash?: string;
+  receiptConfirmed?: boolean;
+  status: "pending" | "reconciling" | "applied" | "discarded" | "stale";
   error?: string;
 }
 
@@ -120,25 +177,25 @@ export function isWriteDeskTool(name: string): name is (typeof DESK_WRITE_TOOLS)
   return (DESK_WRITE_TOOLS as readonly string[]).includes(name);
 }
 
-/** 按当前委托、参与者身份、盲读隔离与只读状态计算本步允许暴露的工具集合。 */
+/** 按当前委托、参与者身份、剧透截止点与只读状态计算本步允许暴露的工具集合。 */
 export function resolveDeskTools(params: {
   workId: string;
   studioId: string;
   req: InteractionRequest;
   person: ParticipantOption;
   blindRead: boolean;
+  storyCutoffChapter?: number | null;
   readOnly: boolean;
 }): DeskToolName[] {
-  const { workId, studioId, req, person, blindRead, readOnly } = params;
+  const { workId, studioId, person, blindRead, storyCutoffChapter, readOnly } = params;
   if (workId === studioId || person.kind === "author") return [];
-  if (blindRead) return [...DESK_BLIND_READ_TOOLS];
-  const base: DeskToolName[] =
-    req.intent === "review" ? [...DESK_REVIEW_TOOLS] : [...DESK_READ_TOOLS];
-  if (readOnly) return base;
-  if (req.intent === "rewrite" || req.intent === "continue" || req.intent === "forge") {
-    return [...base, ...DESK_WRITE_TOOLS];
-  }
-  return base;
+  if (storyCutoffChapter != null || blindRead) return [...DESK_BLIND_READ_TOOLS];
+  if (readOnly) return [...DESK_READ_TOOLS];
+  return [
+    ...DESK_REVIEW_TOOLS,
+    ...DESK_WRITE_TOOLS,
+    ...F2_TOOLS.filter((n) => n !== "run_command" || usePreferences.getState().prefs.shell),
+  ];
 }
 
 export function buildDeskToolSchemas(names: readonly DeskToolName[]) {
@@ -157,7 +214,16 @@ export function summarizeToolArgs(name: string, rawArgs: string): string {
     const parsed: unknown = JSON.parse(rawArgs);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const rec = parsed as Record<string, unknown>;
-      const path = typeof rec.path === "string" ? rec.path : typeof rec.directory === "string" ? rec.directory : typeof rec.query === "string" ? rec.query : typeof rec.name === "string" ? rec.name : "";
+      const path =
+        typeof rec.path === "string"
+          ? rec.path
+          : typeof rec.directory === "string"
+            ? rec.directory
+            : typeof rec.query === "string"
+              ? rec.query
+              : typeof rec.name === "string"
+                ? rec.name
+                : "";
       if (path) return `${name}(${path})`;
     }
   } catch {
@@ -207,16 +273,6 @@ export async function evaluateDeskToolPermission(params: {
   return { allowed: false, reviewReason: denial };
 }
 
-function inferChapterOrderFromPath(relPath: string): number | null {
-  const match = /(?:第\s*(\d+)\s*章|chapter[\s_-]*(\d+)|^(\d{1,4})[._-\s])/i.exec(
-    relPath.split("/").at(-1) ?? relPath,
-  );
-  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
-  if (!raw) return null;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) ? n : null;
-}
-
 export interface DeskToolExecutionResult {
   toolMessageContent: string;
   receipt: DeskToolReceipt;
@@ -225,6 +281,7 @@ export interface DeskToolExecutionResult {
 
 /** 执行一次已获授权的受控工具调用，所有写入仅通过 Rust 变更提议接口生成候选。 */
 export async function executeDeskToolCall(params: {
+  researchOnly?: boolean;
   workId: string;
   area: WorkspaceArea;
   toolCallId: string;
@@ -234,6 +291,16 @@ export async function executeDeskToolCall(params: {
   blindRead: boolean;
   blindCutoffChapter: number | null;
   readOnly: boolean;
+  navigate?: (
+    path: string,
+    line?: number,
+  ) => Promise<{ opened: boolean; error?: string | undefined }>;
+  answer?: string;
+  signal?: AbortSignal;
+  delegate?: Delegate;
+  assistantId?: string | undefined;
+  authorConfirmed?: boolean;
+  observed?: readonly { path: string; hash: string; first: number; last: number }[];
 }): Promise<DeskToolExecutionResult> {
   const {
     workId,
@@ -302,9 +369,16 @@ export async function executeDeskToolCall(params: {
   }
 
   const args = validated.data as Record<string, unknown>;
+  const cutoff = blindCutoffChapter;
 
-  if (isWriteDeskTool(toolName) && (readOnly || blindRead)) {
-    const msg = "当前作品只读或处于盲读隔离模式，禁止提议写入操作。";
+  if (
+    (readOnly &&
+      !(params.researchOnly && (toolName === "web_search" || toolName === "web_fetch")) &&
+      !(DESK_READ_TOOLS as readonly string[]).includes(toolName)) ||
+    ((blindRead || cutoff !== null) &&
+      !(DESK_BLIND_READ_TOOLS as readonly string[]).includes(toolName))
+  ) {
+    const msg = "当前作品只读或存在剧透截止点隔离，禁止提议写入操作。";
     return {
       toolMessageContent: JSON.stringify({ ok: false, error: msg }),
       receipt: {
@@ -319,11 +393,10 @@ export async function executeDeskToolCall(params: {
     };
   }
 
-  // 盲读截止点复验
-  if (blindRead && blindCutoffChapter !== null && typeof args.path === "string") {
-    const ch = inferChapterOrderFromPath(args.path);
-    if (ch !== null && ch > blindCutoffChapter) {
-      const msg = `目标路径 ${args.path} 超过盲读截止点（第 ${blindCutoffChapter} 章），已拦截。`;
+  // 剧情截止点复验（与同行可见性正交，独立生效）
+  if (cutoff !== null) {
+    if (CUTOFF_SPOILER_TOOLS.has(toolName)) {
+      const msg = `工具 ${toolName} 可能暴露第 ${cutoff} 章之后的剧透信息，已按截止点拦截。`;
       return {
         toolMessageContent: JSON.stringify({ ok: false, error: msg }),
         receipt: {
@@ -337,6 +410,42 @@ export async function executeDeskToolCall(params: {
         },
       };
     }
+    if (typeof args.path === "string") {
+      const ch = inferChapterOrderFromPath(args.path);
+      if (ch !== null && ch > cutoff) {
+        const msg = `目标路径 ${args.path} 超过剧透截止点（第 ${cutoff} 章），已拦截。`;
+        return {
+          toolMessageContent: JSON.stringify({ ok: false, error: msg }),
+          receipt: {
+            toolCallId,
+            toolName,
+            argsSummary,
+            status: "rejected",
+            ok: false,
+            outputSummary: msg,
+            error: msg,
+          },
+        };
+      }
+    }
+    if (typeof args.directory === "string") {
+      const ch = inferChapterOrderFromPath(args.directory);
+      if (ch !== null && ch > cutoff) {
+        const msg = `目标目录 ${args.directory} 超过剧透截止点（第 ${cutoff} 章），已拦截。`;
+        return {
+          toolMessageContent: JSON.stringify({ ok: false, error: msg }),
+          receipt: {
+            toolCallId,
+            toolName,
+            argsSummary,
+            status: "rejected",
+            ok: false,
+            outputSummary: msg,
+            error: msg,
+          },
+        };
+      }
+    }
   }
 
   try {
@@ -345,6 +454,167 @@ export async function executeDeskToolCall(params: {
     const hostReceiptId = `rcp_${crypto.randomUUID().slice(0, 12)}`;
 
     switch (toolName) {
+      case "web_search":
+      case "web_fetch": {
+        if (!(await getWebSearchSettings()).settings.enabled) throw Error("联网考据已停用。");
+        params.signal?.throwIfAborted();
+        if (toolName === "web_search") {
+          const a = toolArgs.web_search.parse(args);
+          payload = await agentWebSearch(workId, a.query, a.max_results);
+        } else {
+          const a = toolArgs.web_fetch.parse(args);
+          payload = await agentWebFetch(workId, a.url, a.max_chars);
+        }
+        break;
+      }
+      case "run_command": {
+        if (!usePreferences.getState().prefs.shell || !params.signal)
+          throw Error("本机命令未启用或缺少取消句柄。");
+        const a = toolArgs.run_command.parse(args);
+        const runId = crypto.randomUUID();
+        const cancel = () => void agentCancelCommand(runId).catch(() => {});
+        params.signal.throwIfAborted();
+        params.signal.addEventListener("abort", cancel, { once: true });
+        try {
+          const result = await agentRunCommand(
+            workId,
+            area,
+            a.command,
+            a.cwd ?? null,
+            a.timeout_seconds ?? null,
+            runId,
+          );
+          if (result.cancelled || result.timed_out || result.exit_code !== 0)
+            throw Error(serializeToolResult(result));
+          payload = result;
+        } finally {
+          params.signal.removeEventListener("abort", cancel);
+        }
+        break;
+      }
+      case "delegate_agents":
+      case "delegate_research":
+      case "delegate_guide":
+        if (!params.delegate) throw Error("本次委托不能再分派。");
+        payload = await params.delegate(toolName, args);
+        break;
+      case "record_project_passage": {
+        const a = toolArgs.record_project_passage.parse(args);
+        if (
+          a.start_line > a.end_line ||
+          !params.observed?.some(
+            (r) =>
+              r.path === a.path &&
+              r.hash === a.base_hash &&
+              r.first <= a.start_line &&
+              r.last >= a.end_line,
+          )
+        )
+          throw Error("先核读同一版本的原文行。");
+        await agentProjectMemory(workId, 4000, a, false);
+        payload = { recorded: true, path: a.path, base_hash: a.base_hash };
+        break;
+      }
+      case "propose_work_decision": {
+        if (!params.authorConfirmed) throw Error("作品决定须由作者确认。");
+        const a = toolArgs.propose_work_decision.parse(args);
+        const existing = useHarnessStore
+          .getState()
+          .workOverviews[workId]?.memories.find(
+            (m) =>
+              m.scope_kind === "work" &&
+              m.topic === "作品决定" &&
+              m.statement === a.content &&
+              m.status === "active",
+          );
+        const saved =
+          existing ??
+          (await harnessSaveWorkMemory({
+            expected_work_id: workId,
+            scope_kind: "work",
+            owner_id: workId,
+            topic: "作品决定",
+            statement: a.content,
+            status: "active",
+          }));
+        await useHarnessStore.getState().loadWork(workId);
+        payload = { id: saved.id, status: saved.status };
+        break;
+      }
+      case "update_agent_memory": {
+        const a = toolArgs.update_agent_memory.parse(args);
+        const mode = useAgentProfiles.getState().memoryMode;
+        if (!params.authorConfirmed && (mode !== "free" || a.operation === "replace"))
+          throw Error("个人记忆需要作者另行确认。");
+        const studio = useHarnessStore.getState().studio;
+        const owner = a.target === "user" ? studio?.studio_id : params.assistantId;
+        if (!owner || !studio) throw Error("缺少记忆归属。");
+        const scope = a.target === "user" ? "author" : "assistant";
+        const prior = studio.memories.filter(
+          (m) =>
+            m.scope_kind === scope &&
+            m.owner_id === owner &&
+            m.topic === a.reason &&
+            m.status === "active",
+        );
+        if (a.operation === "replace" && prior.length !== 1)
+          throw Error("无法唯一定位待替代的记忆主题。");
+        const saved = await harnessSaveStudioMemory(scope, owner, a.reason, a.content);
+        if (a.operation === "replace" && prior[0])
+          await harnessUpdateMemoryStatus("studio", null, prior[0].id, "superseded");
+        await useHarnessStore.getState().loadStudio();
+        payload = { id: saved.id, status: saved.status };
+        break;
+      }
+      case "ask_user":
+        if (params.answer === undefined) throw Error("尚未获得作者答复");
+        payload = { question: args.question, answer: params.answer, skipped: !params.answer };
+        break;
+      case "update_plan":
+        payload = validated.data;
+        break;
+      case "navigate_to": {
+        if (!params.navigate) throw Error("稿纸不可用");
+        const result = await params.navigate(
+          String(args.path),
+          typeof args.line === "number" ? args.line : undefined,
+        );
+        if (!result.opened) throw Error(result.error ?? "无法定位");
+        payload = result;
+        break;
+      }
+      case "read_snapshot": {
+        const a = toolArgs.read_snapshot.parse(args);
+        payload = await agentReadSnapshot(workId, area, a.snapshot_id, a.start_line, a.end_line);
+        break;
+      }
+      case "diff_snapshots": {
+        const a = toolArgs.diff_snapshots.parse(args);
+        payload = await agentDiffSnapshots(
+          workId,
+          area,
+          a.path,
+          a.from_snapshot_id,
+          a.to_snapshot_id,
+        );
+        break;
+      }
+      case "create_work_checkpoint":
+        payload = await agentCreateWorkCheckpoint(workId, area, String(args.label));
+        break;
+      case "resolve_annotation": {
+        const a = toolArgs.resolve_annotation.parse(args);
+        payload = await agentResolveAnnotation(workId, area, a.annotation_id, a.resolved);
+        break;
+      }
+      case "list_materials":
+        payload = await agentListMaterials(workId, toolArgs.list_materials.parse(args).shelf);
+        break;
+      case "extract_material": {
+        const a = toolArgs.extract_material.parse(args);
+        payload = await agentExtractMaterial(workId, a.path, a.start_line, a.end_line);
+        break;
+      }
       case "read_file": {
         const doc = await agentReadFile(
           workId,
@@ -365,15 +635,23 @@ export async function executeDeskToolCall(params: {
         };
         break;
       }
-      case "list_files":
-        payload = await agentListFiles(
+      case "list_files": {
+        const files = await agentListFiles(
           workId,
           area,
           typeof args.directory === "string" ? args.directory : null,
         );
+        payload =
+          cutoff !== null
+            ? files.filter((p) => {
+                const ch = inferChapterOrderFromPath(p);
+                return ch === null || ch <= cutoff;
+              })
+            : files;
         break;
-      case "list_directory":
-        payload = await agentListDirectory(
+      }
+      case "list_directory": {
+        const listing = await agentListDirectory(
           workId,
           area,
           typeof args.directory === "string" ? args.directory : null,
@@ -381,7 +659,22 @@ export async function executeDeskToolCall(params: {
           Boolean(args.recursive),
           typeof args.limit === "number" ? args.limit : null,
         );
+        payload =
+          cutoff !== null
+            ? {
+                ...listing,
+                entries: listing.entries.filter((entry) => {
+                  const pathOrder = inferChapterOrderFromPath(entry.path);
+                  const titleOrder = entry.title ? inferChapterOrderFromPath(entry.title) : null;
+                  return (
+                    (pathOrder === null || pathOrder <= cutoff) &&
+                    (titleOrder === null || titleOrder <= cutoff)
+                  );
+                }),
+              }
+            : listing;
         break;
+      }
       case "search_text": {
         const [matches, poolHits] = await Promise.all([
           agentSearchText(
@@ -393,9 +686,13 @@ export async function executeDeskToolCall(params: {
             typeof args.directory === "string" ? args.directory : null,
             typeof args.max_matches === "number" ? args.max_matches : null,
           ),
-          harnessSearchContextPool(workId, String(args.query), [], blindRead, blindCutoffChapter).catch(
-            () => [],
-          ),
+          harnessSearchContextPool(
+            workId,
+            String(args.query),
+            [],
+            blindRead,
+            blindCutoffChapter,
+          ).catch(() => []),
         ]);
         const staleCount = poolHits.filter((h) => h.stale).length;
         payload = {
@@ -407,9 +704,43 @@ export async function executeDeskToolCall(params: {
         };
         break;
       }
-      case "get_editor_context":
-        payload = getEditorContextSnapshot();
+      case "get_editor_context": {
+        const focusWorkId = useInteractionStore.getState().editorFocus?.workId ?? null;
+        if (focusWorkId !== workId) {
+          payload = {
+            active_path: null,
+            mode: "edit",
+            dirty: false,
+            read_only: readOnly,
+            selection_text: null,
+            selection_start_line: null,
+            selection_end_line: null,
+            surrounding_context: null,
+            cross_work_isolated: true,
+            host_receipt_id: hostReceiptId,
+          };
+          break;
+        }
+        const snap = getEditorContextSnapshot();
+        const activeOrder = snap.active_path ? inferChapterOrderFromPath(snap.active_path) : null;
+        if (cutoff !== null && activeOrder !== null && activeOrder > cutoff) {
+          payload = {
+            active_path: null,
+            mode: snap.mode,
+            dirty: false,
+            read_only: snap.read_only,
+            selection_text: null,
+            selection_start_line: null,
+            selection_end_line: null,
+            surrounding_context: null,
+            story_cutoff_isolated: true,
+            host_receipt_id: hostReceiptId,
+          };
+          break;
+        }
+        payload = { ...snap, host_receipt_id: hostReceiptId };
         break;
+      }
       case "get_work_overview":
         payload = await agentGetWorkOverview(workId, area);
         break;
@@ -486,6 +817,7 @@ export async function executeDeskToolCall(params: {
           area,
           toolCallId,
           toolName,
+          ...(typeof args.base_hash === "string" ? { baseHash: args.base_hash } : {}),
           status: "pending",
         };
         payload = {
@@ -511,7 +843,9 @@ export async function executeDeskToolCall(params: {
         ok: true,
         outputSummary: proposedChange
           ? `已生成待确认变更：${proposedChange.change.path}`
-          : serialized.slice(0, 180),
+          : ["update_plan", "run_command", "web_search", "web_fetch"].includes(toolName)
+            ? serialized
+            : serialized.slice(0, 180),
         hostReceiptId,
         ...(proposedChange
           ? { changeId: proposedChange.change.id, targetPath: proposedChange.change.path }

@@ -1,3 +1,4 @@
+import {activeHarnessPrefs} from "../harness/store";
 /**
  * 新版「编辑室设置 / 本书偏好」核心协作与工具设置页集合（基于 `docs/redesign/settings-design.md`）。
  *
@@ -106,6 +107,7 @@ function HarnessSelectRow<K extends HarnessPreferenceKey>({
     scope,
     bookTarget,
   );
+  if(!activeHarnessPrefs.has(prefKey))return null;
   return (
     <div data-pref-row={prefKey} data-hit={focusedRowId === prefKey ? "true" : undefined}>
       <Row title={label} hint={`${sourceLabel} · ${hint}`}>
@@ -173,6 +175,7 @@ export function HarnessToggleRow({
     bookTarget,
   );
   const checked = Boolean(value);
+  if(!activeHarnessPrefs.has(prefKey))return null;
   return (
     <div data-pref-row={prefKey} data-hit={focusedRowId === prefKey ? "true" : undefined}>
       <Row title={label} hint={`${sourceLabel} · ${hint}`}>
@@ -229,13 +232,6 @@ export function ChiefSettingsPage({
 
   const activeBookPrefs = scope === "book" ? bookPrefs : undefined;
   const fillVal = resolveEffectiveHarnessPref("fillVacancies", studioPrefs, activeBookPrefs).value;
-  const planVal = resolveEffectiveHarnessPref(
-    "confirmOutlineFirst",
-    studioPrefs,
-    activeBookPrefs,
-  ).value;
-  const reportVal = resolveEffectiveHarnessPref("reportCadence", studioPrefs, activeBookPrefs).value;
-
   const cp = sr.chiefPrefs;
   return (
     <div className="preference-groups">
@@ -245,9 +241,7 @@ export function ChiefSettingsPage({
           <span>{sr.chiefPreviewTitle}</span>
         </div>
         <p className="mt-1 text-[12px] text-ink-soft">
-          {cp.fillVacancies.options[fillVal]} ·{" "}
-          {planVal ? cp.confirmOutlineFirst.label : "直接起草"} ·{" "}
-          {cp.reportCadence.options[reportVal]}汇报
+          {cp.fillVacancies.options[fillVal]}
         </p>
       </div>
 
@@ -665,9 +659,6 @@ export function SkillsSettingsPage({ scope, bookTarget, focusedRowId }: ScopePro
   const addStudioSkill = useHarnessStore((s) => s.addStudioSkill);
   const loading = useHarnessStore((s) => s.loading);
 
-  const extractEnabled = useScopedPref("extractSkills", scope, bookTarget).value;
-  const thresholdPref = useScopedPref("extractThreshold", scope, bookTarget);
-
   const [skillQuery, setSkillQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<"all" | "builtin" | "studio">("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -706,54 +697,9 @@ export function SkillsSettingsPage({ scope, bookTarget, focusedRowId }: ScopePro
     <div className="preference-groups">
       <div className="preference-group">
         <HarnessToggleRow
-          prefKey="extractSkills"
-          label={sp.extractSkills.label}
-          hint={sp.extractSkills.hint}
-          scope={scope}
-          bookTarget={bookTarget}
-          focusedRowId={focusedRowId}
-        />
-        <div
-          data-pref-row="extractThreshold"
-          data-hit={focusedRowId === "extractThreshold" ? "true" : undefined}
-        >
-          <Row
-            title={sp.extractThreshold.label}
-            hint={`${thresholdPref.sourceLabel} · ${sp.extractThreshold.hint}`}
-          >
-            <div className="flex items-center gap-2">
-              {thresholdPref.isOverridden && (
-                <button
-                  type="button"
-                  title={scope === "book" ? sr.resetToStudio : sr.resetToDefault}
-                  aria-label={scope === "book" ? sr.resetToStudio : sr.resetToDefault}
-                  onClick={() => void thresholdPref.setValue(null)}
-                  className="grid size-7 place-items-center rounded-md text-accent hover:bg-accent-soft"
-                >
-                  <RotateCcw size={13} />
-                </button>
-              )}
-              <input
-                type="range"
-                aria-label={sp.extractThreshold.label}
-                min={1}
-                max={10}
-                disabled={!extractEnabled}
-                value={thresholdPref.value}
-                onChange={(e) => void thresholdPref.setValue(e.currentTarget.valueAsNumber)}
-                className="w-32 accent-accent disabled:opacity-40"
-              />
-              <output className="w-6 text-right text-xs tabular-nums text-ink-soft">
-                {thresholdPref.value}
-              </output>
-            </div>
-          </Row>
-        </div>
-        <HarnessToggleRow
           prefKey="extractAutoDraft"
           label={sp.extractAutoDraft.label}
           hint={sp.extractAutoDraft.hint}
-          disabled={!extractEnabled}
           scope={scope}
           bookTarget={bookTarget}
           focusedRowId={focusedRowId}
@@ -1046,6 +992,7 @@ export function ChangedSettingsPage({
 
   const activeMap = scope === "book" ? (bookPrefs ?? {}) : studioPrefs;
   const harnessKeys = (Object.keys(activeMap) as HarnessPreferenceKey[]).filter((k) => {
+    if(!activeHarnessPrefs.has(k))return false;
     if (scope === "book" && !BOOK_OVERRIDABLE_HARNESS_KEYS.includes(k)) return false;
     return activeMap[k] !== undefined && (scope === "book" || activeMap[k] !== DEFAULT_HARNESS_PREFS[k]);
   });

@@ -534,6 +534,15 @@ describe("4B：双书隔离、同人异岗、盲读、连续五次压缩与遗�
         intent: "review",
         collaboration: "single",
         instruction: "核查",
+        ...(blind
+          ? {
+              isolation: {
+                storyCutoffChapter: 14,
+                memoryInheritance: "isolated" as const,
+                peerVisibility: "sealed" as const,
+              },
+            }
+          : {}),
         status: "confirmed",
         createdAt: "2026-12-29T00:00:00Z",
       };
@@ -645,8 +654,14 @@ describe("4B：双书隔离、同人异岗、盲读、连续五次压缩与遗�
 
 describe("4C：主编主动协作四场景、内置指南与 Atlas 权限预览", () => {
   it("空编辑室、已有团队、作者自任主笔、仅想讨论四场景及 Atlas 预览", () => {
+    // R2 模型返回结构化分工，宿主只校验真实岗位和任职。
+    const proposal = {intent:"deliver_book" as const,firstDeliverable:"草案",roles:[
+      {key:"architect",name:"架构师",responsibilities:"结构",deliverable:"大纲",assistantName:"结构助手"},
+      {key:"writer",name:"主笔",responsibilities:"写作",deliverable:"初稿",assistantName:"起草助手"}
+    ],steps:[{roleKey:"writer",title:"初稿"}]};
     // 1. 空编辑室无书提出整书目标：识别为 deliver_book，要求绑定作品而不静默建假书
     const emptyPlan = buildFolioProactivePlan({
+      proposal,
       prompt: "帮我写一本日本风格轻小说",
       workId: null,
       studio,
@@ -692,6 +707,7 @@ describe("4C：主编主动协作四场景、内置指南与 Atlas 权限预览"
       ],
     };
     const reusePlan = buildFolioProactivePlan({
+      proposal,
       prompt: "帮我写一本日本风格轻小说",
       workId: "wrk_a",
       studio,
@@ -704,6 +720,7 @@ describe("4C：主编主动协作四场景、内置指南与 Atlas 权限预览"
 
     // 3. 作者自任主笔：只建议补架构师，绝不强行补主笔
     const selfWriterPlan = buildFolioProactivePlan({
+      proposal,
       prompt: "帮我写一本日本风格轻小说",
       workId: "wrk_a",
       studio,

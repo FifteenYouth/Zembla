@@ -73,6 +73,8 @@ pub struct LegacyMigrationReport {
     pub historical_papyrus_runs_migrated: usize,
     pub review_queue: Vec<MigrationReviewItem>,
     pub rollback_ledger: MigrationRollbackLedger,
+    #[serde(default)]
+    pub deduplicated: bool,
 }
 
 /// 递归计算作品文件夹下所有 Markdown 文件的 BLAKE3 哈希（用于验证迁移前后零字节改动）。
@@ -158,6 +160,47 @@ pub fn execute_legacy_migration(
         params_in.profiles,
     )?;
     let work_id = preview.work_id.clone();
+
+    // 幂等保护：若该作品已存在未回滚的 completed 迁移记录，直接核验 Markdown 哈希并返回既有结果，绝不重复建对象。
+    let prior_completed: Option<(String, String, String, String)> =
+        params_in.work_db.with_conn(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT id, markdown_hashes_json, review_queue_json, rollback_ledger_json
+                 FROM legacy_migration_runs
+                 WHERE work_id = ?1 AND status = 'completed'
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT 1",
+                [work_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+    if let Some((existing_id, hashes_json, review_json, ledger_json)) = prior_completed {
+        let saved_hashes: BTreeMap<String, String> = serde_json::from_str(&hashes_json)?;
+        let saved_review: Vec<MigrationReviewItem> = serde_json::from_str(&review_json)?;
+        let saved_ledger: MigrationRollbackLedger = serde_json::from_str(&ledger_json)?;
+        if preview.markdown_file_hashes != saved_hashes {
+            return Err(Error::Conflict(
+                "检测到已迁移作品的 Markdown 哈希与迁移记录不一致，请先确认变更后再重试。".into(),
+            ));
+        }
+        return Ok(LegacyMigrationReport {
+            migration_id: existing_id,
+            work_id,
+            studio_id: params_in.studio_id.clone(),
+            markdown_files_verified: saved_hashes.len(),
+            assistants_migrated: saved_ledger.created_assistant_ids.len(),
+            roles_migrated: saved_ledger.created_work_role_ids.len(),
+            skills_migrated: saved_ledger.created_work_skill_binding_ids.len(),
+            historical_papyrus_runs_migrated: saved_ledger.created_historical_run_ids.len(),
+            review_queue: saved_review,
+            rollback_ledger: saved_ledger,
+            deduplicated: true,
+        });
+    }
+
     let migration_id = format!("mig_{}", ulid::Ulid::generate());
     let mut ledger = MigrationRollbackLedger::default();
 
@@ -459,6 +502,7 @@ pub fn execute_legacy_migration(
         historical_papyrus_runs_migrated: papyrus_runs,
         review_queue: preview.review_queue,
         rollback_ledger: ledger,
+        deduplicated: false,
     })
 }
 

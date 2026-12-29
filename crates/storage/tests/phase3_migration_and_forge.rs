@@ -190,6 +190,37 @@ fn phase3_legacy_migration_is_byte_lossless_preserves_history_and_recovers_on_fa
     assert_eq!(report.roles_migrated, 6);
     assert_eq!(report.skills_migrated, 1);
     assert_eq!(report.historical_papyrus_runs_migrated, 1);
+    assert!(!report.deduplicated);
+    assert_eq!(
+        snapshot_all_markdown_hashes(&work.root).unwrap(),
+        before_hashes
+    );
+
+    // 3b. 二次幂等执行迁移：返回 deduplicated=true，绝不重复建对象，Markdown 字节 100% 不变
+    let repeat_report = execute_legacy_migration(ExecuteMigrationParams {
+        root: &work.root,
+        work_db: &work.db,
+        studio_db: &studio_db,
+        studio_id: &studio_id,
+        manifest: &work.manifest,
+        profiles: &profiles,
+        migrated_at: "2026-12-29T01:02:00Z",
+        simulate_work_db_failure: false,
+    })
+    .unwrap();
+    assert!(repeat_report.deduplicated);
+    assert_eq!(repeat_report.migration_id, report.migration_id);
+    assert_eq!(studio_db.list_assistants(&studio_id).unwrap().len(), 1);
+    assert_eq!(studio_db.list_studio_memories(&studio_id).unwrap().len(), 3);
+    assert_eq!(
+        studio_db.list_skill_definitions(&studio_id).unwrap().len(),
+        1
+    );
+    let role_count_after_repeat: i64 = work
+        .db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM work_roles", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(role_count_after_repeat, 6);
     assert_eq!(
         snapshot_all_markdown_hashes(&work.root).unwrap(),
         before_hashes

@@ -29,10 +29,14 @@ const STUDIO_MIGRATIONS: &[(i32, &str)] = &[
         2,
         include_str!("../migrations_studio/0002_studio_preferences.sql"),
     ),
+    (
+        3,
+        include_str!("../migrations_studio/0003_persona_and_default.sql"),
+    ),
 ];
 
 /// 编辑室数据库当前支持的最高 schema 版本。
-pub const LATEST_STUDIO_SCHEMA_VERSION: i32 = 2;
+pub const LATEST_STUDIO_SCHEMA_VERSION: i32 = 3;
 
 /// 幂等事件写入结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +184,7 @@ impl StudioDb {
                         personal_instructions, default_model_ref, status, revision, created_at, updated_at
                  FROM assistants
                  WHERE studio_id = ?1
-                 ORDER BY created_at ASC, id ASC",
+                 ORDER BY created_at ASC, rowid ASC",
             )?;
             let rows = stmt.query_map([studio_id.as_str()], |r| {
                 Ok((
@@ -230,13 +234,34 @@ impl StudioDb {
         })
     }
 
-    /// 更新已有助手的显示名称与个人指令。
+    pub fn default_assistant_id(&self, studio: &StudioId) -> Result<Option<String>> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT default_assistant_id FROM studios WHERE id=?1",
+                [studio.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn assistant_persona(&self, studio: &StudioId, assistant: &AssistantId) -> Result<String> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT personal_persona FROM assistants WHERE studio_id=?1 AND id=?2",
+                params![studio.as_str(), assistant.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// 更新已有助手的显示名称、独立人格与个人指令。
     pub fn update_assistant(
         &self,
         studio_id: &StudioId,
         assistant_id: &AssistantId,
         display_name: &str,
         personal_instructions: &str,
+        personal_persona: Option<&str>,
         updated_at: &str,
     ) -> Result<Assistant> {
         let clean_name = normalize_entity_name(display_name, "助手名称")?;
@@ -245,7 +270,8 @@ impl StudioDb {
                 "UPDATE assistants
                  SET display_name = ?1,
                      personal_instructions = ?2,
-                     persona_revision = persona_revision + 1,
+                     personal_persona = COALESCE(?6,personal_persona),
+                     persona_revision = persona_revision + CASE WHEN ?6 IS NOT NULL AND ?6!=personal_persona THEN 1 ELSE 0 END,
                      revision = revision + 1,
                      updated_at = ?3
                  WHERE id = ?4 AND studio_id = ?5",
@@ -255,6 +281,7 @@ impl StudioDb {
                     updated_at,
                     assistant_id.as_str(),
                     studio_id.as_str(),
+                    personal_persona,
                 ],
             )?;
             if changed == 0 {
@@ -702,6 +729,16 @@ impl StudioDb {
             "spoilerSensitive": record.spoiler_sensitive,
         }))?;
         self.with_conn(|conn| {
+            let existing_status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM studio_memory_entries WHERE id = ?1",
+                    [record.entry.id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if existing_status.as_deref() == Some("forgotten") {
+                return Err(Error::Conflict("已遗忘的记忆条目禁止复活。".into()));
+            }
             conn.execute(
                 "INSERT INTO studio_memory_entries (
                     id, studio_id, scope_kind, owner_id, topic, statement, source_kind,
@@ -1144,6 +1181,41 @@ mod tests {
         let reopened = StudioDb::open(&db_path).unwrap();
         let assistants = reopened.list_assistants(&studio_id).unwrap();
         assert_eq!(assistants.len(), 2);
+        let first = &assistants[0].id;
+        assert_eq!(
+            reopened
+                .default_assistant_id(&studio_id)
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
+        reopened
+            .update_assistant(
+                &studio_id,
+                first,
+                "改名",
+                "校对",
+                Some("克制"),
+                "2026-12-29T01:00:00Z",
+            )
+            .unwrap();
+        assert_eq!(
+            reopened.assistant_persona(&studio_id, first).unwrap(),
+            "克制"
+        );
+        assert_eq!(
+            reopened
+                .assistant_persona(&studio_id, &assistants[1].id)
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            reopened
+                .default_assistant_id(&studio_id)
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
         assert_ne!(assistants[0].id, assistants[1].id);
         assert_ne!(
             assistants[0].persona_doc_path,

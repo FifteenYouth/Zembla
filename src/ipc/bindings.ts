@@ -125,11 +125,11 @@ export const commands = {
 	/**  在编辑室中创建一位新的独立助手（允许重名，独立 `PERSONA.md` 路径）。 */
 	harnessCreateAssistant: (displayName: string, personalInstructions: string, options?: InvokeOptions) => __TAURI_INVOKE<AssistantDto>("harness_create_assistant", { displayName, personalInstructions }, options),
 	/**  更新编辑室中已有助手的名称与个人工作指令。 */
-	harnessUpdateAssistant: (assistantId: string, displayName: string, personalInstructions: string, options?: InvokeOptions) => __TAURI_INVOKE<AssistantDto>("harness_update_assistant", { assistantId, displayName, personalInstructions }, options),
+	harnessUpdateAssistant: (assistantId: string, displayName: string, personalInstructions: string, personalPersona: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AssistantDto>("harness_update_assistant", { assistantId, displayName, personalInstructions, personalPersona }, options),
 	/**  在编辑室技能库中保存一条跨书可复用技能。 */
 	harnessSaveStudioSkill: (name: string, description: string, body: string, commandSlug: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SkillItemDto_Serialize>("harness_save_studio_skill", { name, description, body, commandSlug }, options),
 	/**  在编辑室记忆库中保存一条作者或助手级跨书偏好。 */
-	harnessSaveStudioMemory: (scopeKind: string, ownerId: string, topic: string, statement: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto>("harness_save_studio_memory", { scopeKind, ownerId, topic, statement }, options),
+	harnessSaveStudioMemory: (scopeKind: string, ownerId: string, topic: string, statement: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto_Serialize>("harness_save_studio_memory", { scopeKind, ownerId, topic, statement }, options),
 	/**  遗忘一条编辑室记忆（清空正文并保留去重墓碑）。 */
 	harnessForgetStudioMemory: (memoryId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_forget_studio_memory", { memoryId }, options),
 	/**  读取编辑室级默认偏好与（若有活动作品）当前作品的本书偏好覆盖。 */
@@ -150,9 +150,10 @@ export const commands = {
 	harnessCreateWorkflowRun: (goalText: string, steps: CreateWorkflowStepInput_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<WorkflowRunDto_Serialize>("harness_create_workflow_run", { goalText, steps }, options),
 	/**  控制工作流运行状态（`pause` / `resume` / `cancel`）。 */
 	harnessControlRun: (runId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_control_run", { runId, action }, options),
+	harnessReviseGoal: (expectedWorkId: string, runId: string, expectedGoal: string, nextGoal: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_revise_goal", { expectedWorkId, runId, expectedGoal, nextGoal }, options),
 	/**  回答一条可恢复的作者待答问题。 */
 	harnessAnswerQuestion: (questionId: string, answerText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_answer_question", { questionId, answerText }, options),
-	harnessDeskThreads: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("harness_desk_threads", { expectedWorkId }, options),
+	harnessDeskThreads: (offset: number | null, expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("harness_desk_threads", { offset, expectedWorkId }, options),
 	harnessSaveDeskThread: (expectedWorkId: string, payload: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_desk_thread", { expectedWorkId, payload }, options),
 	harnessStudioSkillBody: (skillId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_studio_skill_body", { skillId }, options),
 	/**  预览旧数据向新 Harness 迁移（只读，不改动磁盘与数据库）。 */
@@ -185,7 +186,7 @@ export const commands = {
 	/**  查询某次运行的持久化尝试、交付、审批、变更集与审计事件。 */
 	harnessListRunRecords: (expectedWorkId: string, runId: string, options?: InvokeOptions) => __TAURI_INVOKE<RunRecordsDto_Serialize>("harness_list_run_records", { expectedWorkId, runId }, options),
 	/**  保存一条作品级七层记忆（`work` / `work_role` / `assignment` / `goal` / `thread`）。 */
-	harnessSaveWorkMemory: (input: SaveWorkMemoryInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto>("harness_save_work_memory", { input }, options),
+	harnessSaveWorkMemory: (input: SaveWorkMemoryInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto_Serialize>("harness_save_work_memory", { input }, options),
 	/**  采纳、更正、排除、替代或遗忘记忆条目（支持 `studio` 与 `work` 两级库）。 */
 	harnessUpdateMemoryStatus: (layer: string, expectedWorkId: string | null, memoryId: string, nextStatus: string, statementOverride: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_update_memory_status", { layer, expectedWorkId, memoryId, nextStatus, statementOverride }, options),
 	/**  启停一条编辑室技能定义。 */
@@ -1117,6 +1118,7 @@ export type ArtifactDto = {
 export type AssignmentDto = AssignmentDto_Serialize | AssignmentDto_Deserialize;
 
 export type AssignmentDto_Deserialize = {
+	custom_instructions: string,
 	id: string,
 	work_role_id: string,
 	assistant_id: string,
@@ -1126,6 +1128,7 @@ export type AssignmentDto_Deserialize = {
 };
 
 export type AssignmentDto_Serialize = {
+	custom_instructions: string,
 	id: string,
 	work_role_id: string,
 	assistant_id: string,
@@ -1135,6 +1138,7 @@ export type AssignmentDto_Serialize = {
 };
 
 export type AssistantDto = {
+	personal_persona: string,
 	id: string,
 	display_name: string,
 	persona_doc_path: string,
@@ -1633,7 +1637,9 @@ export type IdempotentIdDto = {
 	duplicate: boolean,
 };
 
-export type MemoryItemDto = {
+export type MemoryItemDto = MemoryItemDto_Serialize | MemoryItemDto_Deserialize;
+
+export type MemoryItemDto_Deserialize = {
 	id: string,
 	scope_kind: string,
 	owner_id: string,
@@ -1641,6 +1647,20 @@ export type MemoryItemDto = {
 	statement: string,
 	status: string,
 	revision: number,
+	disclosure_chapter_order?: number | null,
+	spoiler_sensitive: boolean,
+};
+
+export type MemoryItemDto_Serialize = {
+	id: string,
+	scope_kind: string,
+	owner_id: string,
+	topic: string,
+	statement: string,
+	status: string,
+	revision: number,
+	disclosure_chapter_order: number | null,
+	spoiler_sensitive: boolean,
 };
 
 export type MemoryWriteOpDto = "append" | "replace";
@@ -1743,6 +1763,10 @@ export type RecentWorkInfo = {
 export type ReconcileSummaryDto = {
 	runs_marked_reconcile: number,
 	attempts_marked_unknown: number,
+	approvals_expired: number,
+	change_sets_applied: number,
+	change_sets_stale: number,
+	change_sets_pending: number,
 };
 
 export type RecordApprovalInput = {
@@ -1835,6 +1859,7 @@ export type SkillBranchDto = "manuscript" | "outline" | "entry" | "board";
 export type SkillItemDto = SkillItemDto_Serialize | SkillItemDto_Deserialize;
 
 export type SkillItemDto_Deserialize = {
+	owner_scope_id: string,
 	id: string,
 	name: string,
 	description: string,
@@ -1847,6 +1872,7 @@ export type SkillItemDto_Deserialize = {
 };
 
 export type SkillItemDto_Serialize = {
+	owner_scope_id: string,
 	id: string,
 	name: string,
 	description: string,
@@ -1987,21 +2013,23 @@ export type StartAttemptInput_Serialize = {
 export type StudioOverviewDto = StudioOverviewDto_Serialize | StudioOverviewDto_Deserialize;
 
 export type StudioOverviewDto_Deserialize = {
+	default_assistant_id?: string | null,
 	studio_id: string,
 	studio_name: string,
 	assistants: AssistantDto[],
 	works: StudioWorkItemDto[],
 	skills: SkillItemDto_Deserialize[],
-	memories: MemoryItemDto[],
+	memories: MemoryItemDto_Deserialize[],
 };
 
 export type StudioOverviewDto_Serialize = {
+	default_assistant_id: string | null,
 	studio_id: string,
 	studio_name: string,
 	assistants: AssistantDto[],
 	works: StudioWorkItemDto[],
 	skills: SkillItemDto_Serialize[],
-	memories: MemoryItemDto[],
+	memories: MemoryItemDto_Serialize[],
 };
 
 export type StudioWorkItemDto = {
@@ -2043,7 +2071,7 @@ export type WorkHarnessOverviewDto_Deserialize = {
 	assignments: AssignmentDto_Deserialize[],
 	runs: WorkflowRunDto_Deserialize[],
 	skill_bindings: SkillItemDto_Deserialize[],
-	memories: MemoryItemDto[],
+	memories: MemoryItemDto_Deserialize[],
 	forge_plugins: ForgePluginDto[],
 	forge_record_count: number,
 	forge_event_count: number,
@@ -2055,7 +2083,7 @@ export type WorkHarnessOverviewDto_Serialize = {
 	assignments: AssignmentDto_Serialize[],
 	runs: WorkflowRunDto_Serialize[],
 	skill_bindings: SkillItemDto_Serialize[],
-	memories: MemoryItemDto[],
+	memories: MemoryItemDto_Serialize[],
 	forge_plugins: ForgePluginDto[],
 	forge_record_count: number,
 	forge_event_count: number,
@@ -2080,6 +2108,7 @@ export type WorkLevelInput = {
 export type WorkRoleDto = WorkRoleDto_Serialize | WorkRoleDto_Deserialize;
 
 export type WorkRoleDto_Deserialize = {
+	role_template_id?: string | null,
 	id: string,
 	parent_work_role_id?: string | null,
 	name: string,
@@ -2091,6 +2120,7 @@ export type WorkRoleDto_Deserialize = {
 };
 
 export type WorkRoleDto_Serialize = {
+	role_template_id: string | null,
 	id: string,
 	parent_work_role_id: string | null,
 	name: string,

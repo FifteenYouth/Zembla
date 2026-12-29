@@ -99,9 +99,11 @@ pub fn commit_change_set(ctx: HarnessCommitContext<'_>) -> Result<HarnessCommitO
     }
 
     // 2. 校验作品实例、代次、运行状态与尝试有效性。
-    if &cs.work_instance_id != ctx.expected_instance_id {
+    if &cs.work_instance_id != ctx.expected_instance_id
+        || cs.work_instance_generation != ctx.expected_generation
+    {
         return Err(Error::Storage(zembla_storage::Error::InvalidPath(
-            "变更集属于旧的作品打开实例，请重新核对后再提交。".into(),
+            "变更集属于旧的作品打开实例或代次，请重新核对后再提交。".into(),
         )));
     }
     let Some(run) = get_workflow_run(ctx.db, ctx.expected_work_id, &cs.run_id)? else {
@@ -127,6 +129,14 @@ pub fn commit_change_set(ctx: HarnessCommitContext<'_>) -> Result<HarnessCommitO
     let Some(attempt) = get_attempt(ctx.db, ctx.expected_work_id, &cs.attempt_id)? else {
         return Err(Error::NotFound("变更集关联的尝试记录不存在。".into()));
     };
+    if attempt.run_id != cs.run_id
+        || attempt.step_id != cs.step_id
+        || attempt.work_instance_generation != ctx.expected_generation
+    {
+        return Err(Error::Storage(zembla_storage::Error::Conflict(
+            "尝试与变更集所属运行、步骤或实例代次不一致，拒绝提交。".into(),
+        )));
+    }
     if matches!(
         attempt.status,
         AttemptStatus::Expired
@@ -162,6 +172,7 @@ pub fn commit_change_set(ctx: HarnessCommitContext<'_>) -> Result<HarnessCommitO
             decision.outcome == ApprovalOutcome::Approved
                 && decision.work_id == *ctx.expected_work_id
                 && decision.work_instance_id == *ctx.expected_instance_id
+                && decision.work_instance_generation == ctx.expected_generation
                 && decision.run_id == cs.run_id
                 && decision.step_id == cs.step_id
                 && decision.attempt_id == cs.attempt_id
@@ -296,20 +307,31 @@ pub fn reconcile_change_set(
     else {
         return Err(Error::NotFound("变更集不存在或不属于当前作品。".into()));
     };
-    let next_content = payload
-        .get("next_content")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::Corrupt("变更集缺少 next_content 载荷，无法核对。".into()))?;
-
     let target_wp = WorkPath::new(&cs.target_path).map_err(zembla_storage::Error::from)?;
     let disk_bytes = root.read(&target_wp)?;
-    let detected = detect_text(&disk_bytes);
-    let expected_bytes = reconstruct_bytes(next_content, detected.has_bom, detected.line_ending);
-    let expected_after_hash = blake3::hash(&expected_bytes).to_hex().to_string();
     let current_disk_hash = blake3::hash(&disk_bytes).to_hex().to_string();
 
-    let verdict =
-        reconcile_change_set_against_disk(&cs.base_hash, &expected_after_hash, &current_disk_hash);
+    let verdict = if let Some(next_content) = payload.get("next_content").and_then(|v| v.as_str()) {
+        let detected = detect_text(&disk_bytes);
+        let expected_bytes =
+            reconstruct_bytes(next_content, detected.has_bom, detected.line_ending);
+        let expected_after_hash = blake3::hash(&expected_bytes).to_hex().to_string();
+        reconcile_change_set_against_disk(&cs.base_hash, &expected_after_hash, &current_disk_hash)
+    } else if let Some(expected_after_hash) = payload
+        .get("expected_after_hash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        reconcile_change_set_against_disk(&cs.base_hash, expected_after_hash, &current_disk_hash)
+    } else if current_disk_hash != cs.base_hash {
+        ChangeSetReconcileVerdict::StaleExternalModification
+    } else if payload.get("change_id").and_then(|v| v.as_str()).is_some() {
+        ChangeSetReconcileVerdict::NotAppliedYet
+    } else {
+        return Err(Error::Corrupt(
+            "变更集缺少 next_content 或 expected_after_hash 载荷，无法核对。".into(),
+        ));
+    };
 
     let next_status = match verdict {
         ChangeSetReconcileVerdict::AlreadyAppliedOnDisk => ChangeSetStatus::Applied,

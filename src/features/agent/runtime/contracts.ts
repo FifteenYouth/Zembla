@@ -68,6 +68,20 @@ export const promptAssemblyManifestSchema = z.object({
 });
 export type PromptAssemblyManifest = z.infer<typeof promptAssemblyManifestSchema>;
 
+export const peerVisibilitySchema = z.enum(["shared", "sealed", "lead_only"]);
+export type PeerVisibility = z.infer<typeof peerVisibilitySchema>;
+
+export const memoryInheritanceSchema = z.enum(["inherit", "isolated"]);
+export type MemoryInheritance = z.infer<typeof memoryInheritanceSchema>;
+
+export const isolationPolicySchema = z.object({
+  peerVisibility: peerVisibilitySchema,
+  storyCutoffChapter: z.number().int().positive().nullable(),
+  storyCutoffAnchor: z.string().nullable().optional(),
+  memoryInheritance: memoryInheritanceSchema,
+});
+export type IsolationPolicy = z.infer<typeof isolationPolicySchema>;
+
 export const materialVisibilitySchema = z.object({
   workId: z.string().min(1),
   workInstanceId: z.string().min(1),
@@ -75,6 +89,8 @@ export const materialVisibilitySchema = z.object({
   cutoffChapter: z.string().nullable(),
   cutoffChapterOrder: z.number().int().positive().nullable(),
   blindRead: z.boolean(),
+  peerVisibility: peerVisibilitySchema.optional(),
+  memoryInheritance: memoryInheritanceSchema.optional(),
 });
 export type MaterialVisibility = z.infer<typeof materialVisibilitySchema>;
 

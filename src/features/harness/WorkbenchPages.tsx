@@ -1,11 +1,14 @@
-import { studioSkillBody } from "../../ipc/client";
+import { reviseGoal, studioSkillBody } from "../../ipc/client";
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   ChevronRight,
   Circle,
   FileText,
+  HelpCircle,
+  Inbox,
   Pencil,
   Plus,
   RotateCcw,
@@ -20,7 +23,7 @@ import { pick } from "./desk-actions";
 import { FolioWorkflowStrip } from "./FolioWorkflowStrip";
 import { dispatchWorkflowStep, useDesk, studioId } from "./desk-run";
 import { buildAtlasAssetPreview, BUILTIN_HARNESS_GUIDES } from "./folio-protocol";
-import { mapStatusToAuthorStage, useHarnessStore, type AgentStageView } from "./store";
+import { mapStatusToAuthorStage, useHarnessStore, type AgentStageView, type AgentTargetWork } from "./store";
 import { ForgeInspector } from "../forge/forge-inspector";
 import { buildParticipantOptions } from "./interaction-state";
 
@@ -35,8 +38,10 @@ export function TicketList({ id, records = false }: { id: string; records?: bool
     .filter(
       (j) =>
         j.req.workId === id &&
+        j.visibility === "normal" &&
         (!records || j.turns.length > 0 || j.toolTrace.length > 0) &&
         [
+          j.title,
           j.goal,
           j.draft,
           j.req.path,
@@ -47,7 +52,8 @@ export function TicketList({ id, records = false }: { id: string; records?: bool
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
     )
-    .reverse();
+    .reverse()
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
   return (
     <div className="wb-list">
       {(records || list.length > 5 || query) && (
@@ -67,7 +73,7 @@ export function TicketList({ id, records = false }: { id: string; records?: bool
           }}
         >
           <span>
-            <b>{j.goal || j.draft || t.intents[j.req.intent]}</b>
+            <b>{j.title || j.goal || j.draft || t.intents[j.req.intent]}</b>
             <small>
               {j.req.participants.map((p) => p.name).join(" · ")}
               {j.toolTrace.length > 0 ? ` · ${j.toolTrace.length} 回执` : ""}
@@ -92,6 +98,8 @@ export function RunList({
 }) {
   const book = useHarnessStore((s) => s.workOverviews[id]);
   const rows = book?.runs;
+  const { controlRun, loadWork } = useHarnessStore();
+  const [editError, setEditError] = useState("");
   const studio = useHarnessStore((s) => s.studio);
   const runRecordsByRunId = useHarnessStore((s) => s.runRecordsByRunId);
   const loadRunRecords = useHarnessStore((s) => s.loadRunRecords);
@@ -125,6 +133,39 @@ export function RunList({
                     : th.stages[mapStatusToAuthorStage(run.status)]}
               </small>
             </summary>
+            {local && !["cancelled", "completed"].includes(run.status) && (
+              <div className="wb-controls">
+                {["paused", "planned"].includes(run.status) && (
+                  <button
+                    onClick={() => {
+                      const next = window.prompt(t.reviseGoal, run.goal_text)?.trim();
+                      if (!next || next === run.goal_text) return;
+                      setEditError("");
+                      void reviseGoal(id, run.id, run.goal_text, next)
+                        .then(() => loadWork(id))
+                        .catch((e: unknown) => setEditError(String(e)));
+                    }}
+                  >
+                    {t.reviseGoal}
+                  </button>
+                )}
+                <button
+                  onClick={() =>
+                    void controlRun(id, run.id, run.status === "paused" ? "resume" : "pause")
+                  }
+                >
+                  {run.status === "paused" ? t.resume : t.pause}
+                </button>
+                <button
+                  onClick={() => {
+                    if (window.confirm(t.exitGoal)) void controlRun(id, run.id, "cancel");
+                  }}
+                >
+                  {t.cancel}
+                </button>
+                {editError && <small role="alert">{editError}</small>}
+              </div>
+            )}
             {run.steps.map((s) => {
               const member = people.find(
                 (p) =>
@@ -552,7 +593,13 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
 
   async function save() {
     if (team && createKind === "role_template") {
-      await h.addRoleTemplate(name, "standard", description || name, body, description || "结构化交付");
+      await h.addRoleTemplate(
+        name,
+        "standard",
+        description || name,
+        body,
+        description || "结构化交付",
+      );
     } else if (team) {
       if (edit) await h.editAssistant(edit, name, body);
       else await h.addAssistant(name, body);
@@ -576,8 +623,7 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
   const matches = rows.filter((r) =>
     (r.title + r.body + r.meta).toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const atlasPreview =
-    edit !== null && !memory ? buildAtlasAssetPreview(createKind, name) : null;
+  const atlasPreview = edit !== null && !memory ? buildAtlasAssetPreview(createKind, name) : null;
 
   return (
     <>
@@ -586,7 +632,10 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
           <Search size={14} />
           <input value={query} placeholder={t.filter} onChange={(e) => filter(e.target.value)} />
         </label>
-        <button className="wb-primary" onClick={() => begin("", "", "", view === "skills" ? "skill" : "assistant")}>
+        <button
+          className="wb-primary"
+          onClick={() => begin("", "", "", view === "skills" ? "skill" : "assistant")}
+        >
           <Plus size={14} />
           {label}
         </button>
@@ -670,7 +719,10 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
             onChange={(e) => write(e.target.value)}
           />
           {atlasPreview && (
-            <div className="rounded border border-line bg-surface/80 p-2.5 text-[12px]" data-atlas-preview="">
+            <div
+              className="rounded border border-line bg-surface/80 p-2.5 text-[12px]"
+              data-atlas-preview=""
+            >
               <strong>
                 <ShieldCheck size={13} /> {t.atlasPreviewTitle} · {atlasPreview.title}
               </strong>
@@ -808,10 +860,16 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
             ? h.workOverviews[id]?.memories
                 .filter((m) => m.status !== "forgotten")
                 .map((m) => (
-                  <div key={m.id} className="flex items-center justify-between gap-2 py-1 text-[12.5px]">
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 py-1 text-[12.5px]"
+                  >
                     <span>
                       <strong>
-                        [{t.memoryLayers[m.scope_kind as keyof typeof t.memoryLayers] ?? m.scope_kind}]
+                        [
+                        {t.memoryLayers[m.scope_kind as keyof typeof t.memoryLayers] ??
+                          m.scope_kind}
+                        ]
                       </strong>{" "}
                       {m.topic} · {m.statement} <small>({m.status})</small>
                     </span>
@@ -905,8 +963,8 @@ function MigrationPanel({ work }: { work: WorkInfo }) {
       )}
       {lastMigrationResult && lastMigrationResult.work_id === work.id && (
         <p className="text-ink-soft">
-          批次 {lastMigrationResult.migration_id} · 已验证 {lastMigrationResult.markdown_files_verified}{" "}
-          篇 Markdown 零字节改动
+          批次 {lastMigrationResult.migration_id} · 已验证{" "}
+          {lastMigrationResult.markdown_files_verified} 篇 Markdown 零字节改动
         </p>
       )}
       {runs.length > 0 && (
@@ -934,6 +992,180 @@ function MigrationPanel({ work }: { work: WorkInfo }) {
         </div>
       )}
     </section>
+  );
+}
+
+export function InboxPage({
+  works,
+  onJumpToTicket,
+  onOpenGoal,
+}: {
+  works: AgentTargetWork[];
+  onJumpToTicket: (workId: string, ticketId: string, target?: AgentTargetWork) => void;
+  onOpenGoal: (workId: string, target?: AgentTargetWork) => void;
+}) {
+  const tr = zhCN.harness.r3;
+  const tickets = useDesk((s) => s.tickets);
+  const workOverviews = useHarnessStore((s) => s.workOverviews);
+  const go = useHarnessStore((s) => s.setAgentStageView);
+
+  type InboxEntry = {
+    key: string;
+    workId: string;
+    workTitle: string;
+    badge: string;
+    tone: "approval" | "reconcile" | "change" | "candidate" | "question";
+    title: string;
+    detail: string;
+    action: () => void;
+  };
+
+  const bookMap = new Map(works.map((w) => [w.workId, w]));
+  const items: InboxEntry[] = [];
+
+  for (const j of Object.values(tickets)) {
+    if (j.visibility !== "normal") continue;
+    const book = bookMap.get(j.req.workId);
+    const workTitle = j.req.workId === studioId ? tr.freeTalkSection : (book?.title ?? j.req.workId);
+    const topicName = j.title || j.goal || j.draft || t.intents[j.req.intent];
+
+    if (j.state === "approval" || j.state === "waiting") {
+      items.push({
+        key: `apr-${j.req.id}`,
+        workId: j.req.workId,
+        workTitle,
+        badge: tr.inboxApproval,
+        tone: "approval",
+        title: topicName,
+        detail: j.pendingApproval?.argsSummary ?? t.waiting,
+        action: () => onJumpToTicket(j.req.workId, j.req.id, book),
+      });
+    }
+    for (const c of j.pendingChanges) {
+      if (c.status === "reconciling") {
+        items.push({
+          key: `rec-${j.req.id}-${c.change.id}`,
+          workId: j.req.workId,
+          workTitle,
+          badge: tr.inboxReconcile,
+          tone: "reconcile",
+          title: c.change.path,
+          detail: topicName,
+          action: () => onJumpToTicket(j.req.workId, j.req.id, book),
+        });
+      } else if (c.status === "pending") {
+        items.push({
+          key: `chg-${j.req.id}-${c.change.id}`,
+          workId: j.req.workId,
+          workTitle,
+          badge: tr.inboxChange,
+          tone: "change",
+          title: c.change.path,
+          detail: topicName,
+          action: () => onJumpToTicket(j.req.workId, j.req.id, book),
+        });
+      }
+    }
+    for (const d of j.deliveries) {
+      if ((d.kind === "rewrite" || d.kind === "continue") && d.status === "ready") {
+        items.push({
+          key: `cand-${j.req.id}-${d.id}`,
+          workId: j.req.workId,
+          workTitle,
+          badge: tr.inboxCandidate,
+          tone: "candidate",
+          title: d.path ?? topicName,
+          detail: `${d.by} · ${topicName}`,
+          action: () => onJumpToTicket(j.req.workId, j.req.id, book),
+        });
+      }
+    }
+  }
+
+  for (const [workId, overview] of Object.entries(workOverviews)) {
+    const book = bookMap.get(workId);
+    const workTitle = book?.title ?? workId;
+    for (const run of overview.runs) {
+      for (const q of run.open_questions) {
+        if (q.status !== "open") continue;
+        items.push({
+          key: `oq-${workId}-${q.id}`,
+          workId,
+          workTitle,
+          badge: tr.inboxQuestion,
+          tone: "question",
+          title: q.prompt,
+          detail: run.goal_text,
+          action: () => onOpenGoal(workId, book),
+        });
+      }
+    }
+  }
+
+  const grouped = new Map<string, { title: string; entries: InboxEntry[] }>();
+  for (const entry of items) {
+    const existing = grouped.get(entry.workId);
+    if (existing) existing.entries.push(entry);
+    else grouped.set(entry.workId, { title: entry.workTitle, entries: [entry] });
+  }
+
+  return (
+    <main className="wb-page" data-inbox-page="">
+      <div>
+        <header>
+          <div>
+            <small>{tr.inboxSubtitle}</small>
+            <h1>{tr.inboxLabel}</h1>
+          </div>
+          <button type="button" onClick={() => go("chat")}>
+            <Users size={15} />
+            {t.pages.chat}
+          </button>
+        </header>
+
+        {grouped.size === 0 ? (
+          <div className="wb-inbox-empty">
+            <Inbox size={26} />
+            <p>{tr.inboxEmpty}</p>
+          </div>
+        ) : (
+          <div className="wb-inbox-groups">
+            {[...grouped.entries()].map(([workId, group]) => (
+              <section key={workId} className="wb-inbox-group">
+                <h3>
+                  <BookOpen size={13} />
+                  <span>{group.title}</span>
+                  <small>{group.entries.length}</small>
+                </h3>
+                <div className="wb-list">
+                  {group.entries.map((entry) => (
+                    <button key={entry.key} type="button" onClick={entry.action}>
+                      <span className="wb-inbox-icon">
+                        {entry.tone === "reconcile" ? (
+                          <AlertTriangle size={14} />
+                        ) : entry.tone === "question" ? (
+                          <HelpCircle size={14} />
+                        ) : entry.tone === "approval" ? (
+                          <ShieldCheck size={14} />
+                        ) : (
+                          <FileText size={14} />
+                        )}
+                      </span>
+                      <span>
+                        <b>{entry.title}</b>
+                        <small>{entry.detail}</small>
+                      </span>
+                      <em className={`wb-status-pill is-${entry.tone}`}>{entry.badge}</em>
+                      <ChevronRight size={14} />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </div>
+    </main>
   );
 }
 

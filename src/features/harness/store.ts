@@ -58,12 +58,7 @@ import {
   type HarnessWorkOverview,
 } from "../../ipc/client";
 
-export type AuthorLifecycleStage =
-  | "suggested"
-  | "created"
-  | "scheduled"
-  | "executed"
-  | "accepted";
+export type AuthorLifecycleStage = "suggested" | "created" | "scheduled" | "executed" | "accepted";
 
 export interface AgentTargetWork {
   workId: string;
@@ -72,7 +67,17 @@ export interface AgentTargetWork {
 }
 
 export type StudioAssetTab = "assistants" | "roles" | "skills" | "memory" | "forge";
-export type AgentStageView = "chat" | "roles" | "team" | "tasks" | "records" | "skills" | "memory" | "forge" | "tools";
+export type AgentStageView =
+  | "chat"
+  | "inbox"
+  | "roles"
+  | "team"
+  | "tasks"
+  | "records"
+  | "skills"
+  | "memory"
+  | "forge"
+  | "tools";
 
 /** 编辑室级与单书可覆盖的协作/技能/Forge 偏好集合。 */
 export const harnessPreferenceValuesSchema = z.object({
@@ -108,14 +113,24 @@ export const harnessPreferenceValuesSchema = z.object({
   hideTitleInNotify: z.boolean().default(true),
 });
 
+// 保留旧值兼容读取。只有已绑定执行器的偏好能显示在表单与搜索中。
+export const activeHarnessPrefs = new Set<string>([
+  "fillVacancies",
+  "followUpMode",
+  "expandToolTrace",
+  "maxParallelRoles",
+  "maxModelCalls",
+  "citeOriginal",
+]);
 export type HarnessPreferenceValues = z.infer<typeof harnessPreferenceValuesSchema>;
 export type HarnessPreferenceKey = keyof HarnessPreferenceValues;
 export type PartialHarnessPreferences = {
   [K in HarnessPreferenceKey]?: HarnessPreferenceValues[K] | undefined;
 };
 
-export const DEFAULT_HARNESS_PREFS: HarnessPreferenceValues =
-  harnessPreferenceValuesSchema.parse({});
+export const DEFAULT_HARNESS_PREFS: HarnessPreferenceValues = harnessPreferenceValuesSchema.parse(
+  {},
+);
 
 /** 支持按本书独立覆盖的偏好键（不含本机隐私项）。 */
 export const BOOK_OVERRIDABLE_HARNESS_KEYS: readonly HarnessPreferenceKey[] = [
@@ -259,11 +274,12 @@ interface HarnessStoreState {
     value: HarnessPreferenceValues[K] | null,
   ) => Promise<void>;
 
-  addAssistant: (displayName: string, personalInstructions: string) => Promise<void>;
+  addAssistant: (displayName: string, personalInstructions: string) => Promise<string | null>;
   editAssistant: (
     assistantId: string,
     displayName: string,
     personalInstructions: string,
+    personalPersona?: string,
   ) => Promise<void>;
   addWorkRole: (
     workId: string,
@@ -369,7 +385,7 @@ interface HarnessStoreState {
       work_role_id: string | null;
       assignment_id: string | null;
     }[],
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   controlRun: (
     workId: string,
     runId: string,
@@ -388,7 +404,7 @@ interface HarnessStoreState {
   ) => Promise<void>;
 }
 
-let provenanceRequest=0;
+let provenanceRequest = 0;
 export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   studio: null,
   workOverviews: {},
@@ -492,12 +508,12 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   },
 
   async loadPathProvenance(sourcePath) {
-    const request=++provenanceRequest;
+    const request = ++provenanceRequest;
     set({ activePathProvenance: [] });
     if (!sourcePath) return;
     try {
       const rows = await harnessForgeReverseLookup(sourcePath, null);
-      if(request===provenanceRequest)set({ activePathProvenance: rows });
+      if (request === provenanceRequest) set({ activePathProvenance: rows });
     } catch {
       // 查询失败时保持空列表，不能展示上一稿的引用。
     }
@@ -557,19 +573,21 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   async addAssistant(displayName, personalInstructions) {
     set({ loading: true, error: "" });
     try {
-      await harnessCreateAssistant(displayName, personalInstructions);
+      const receipt = await harnessCreateAssistant(displayName, personalInstructions);
       await get().loadStudio();
+      return receipt.id;
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
+      return null;
     } finally {
       set({ loading: false });
     }
   },
 
-  async editAssistant(assistantId, displayName, personalInstructions) {
+  async editAssistant(assistantId, displayName, personalInstructions, personalPersona) {
     set({ loading: true, error: "" });
     try {
-      await harnessUpdateAssistant(assistantId, displayName, personalInstructions);
+      await harnessUpdateAssistant(assistantId, displayName, personalInstructions, personalPersona);
       await get().loadStudio();
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
@@ -588,13 +606,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   ) {
     set({ loading: true, error: "" });
     try {
-      await harnessCreateWorkRole(
-        name,
-        kind,
-        responsibilities,
-        deliverableSpec,
-        parentWorkRoleId,
-      );
+      await harnessCreateWorkRole(name, kind, responsibilities, deliverableSpec, parentWorkRoleId);
       await get().loadWork(workId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
@@ -689,7 +701,9 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
         studio?.assistants.find((a) => a.display_name === name);
 
       if (!currentAssignments.some((a) => a.work_role_id === chief.id)) {
-        const folio = studio?.assistants.find((a) => a.display_name === "Folio");
+        const folio = studio?.assistants.find(
+          (a) => a.status === "active" && a.id === studio?.default_assistant_id,
+        );
         if (folio) {
           await harnessCreateAssignment(chief.id, folio.id, "chief", null);
         }
@@ -999,28 +1013,26 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
     set({ loading: true, error: "" });
     try {
       const overview = get().workOverviews[workId];
-      const defaultSteps =
-        steps ??
-        [
-          {
-            step_key: "outline-and-check",
-            title: "核对前文与拟定方案",
-            work_role_id:
-              overview?.roles.find((r) => r.name.includes("架构"))?.id ?? null,
-            assignment_id: null,
-          },
-          {
-            step_key: "draft-and-review",
-            title: "起草候选与主编验收",
-            work_role_id:
-              overview?.roles.find((r) => r.name.includes("主笔"))?.id ?? null,
-            assignment_id: null,
-          },
-        ];
-      await harnessCreateWorkflowRun(goalText, defaultSteps);
+      const defaultSteps = steps ?? [
+        {
+          step_key: "outline-and-check",
+          title: "核对前文与拟定方案",
+          work_role_id: overview?.roles.find((r) => r.name.includes("架构"))?.id ?? null,
+          assignment_id: null,
+        },
+        {
+          step_key: "draft-and-review",
+          title: "起草候选与主编验收",
+          work_role_id: overview?.roles.find((r) => r.name.includes("主笔"))?.id ?? null,
+          assignment_id: null,
+        },
+      ];
+      const receipt = await harnessCreateWorkflowRun(goalText, defaultSteps);
       await get().loadWork(workId);
+      return receipt.id;
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
+      return null;
     } finally {
       set({ loading: false });
     }
@@ -1074,14 +1086,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
     }
   },
 
-  async saveForgeEvent(
-    workId,
-    title,
-    storyOrder,
-    narrativeChapterOrder,
-    sourcePath,
-    excerptText,
-  ) {
+  async saveForgeEvent(workId, title, storyOrder, narrativeChapterOrder, sourcePath, excerptText) {
     set({ loading: true, error: "" });
     try {
       await harnessSaveForgeEvent(
@@ -1092,11 +1097,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
         sourcePath,
         excerptText,
       );
-      await Promise.all([
-        get().loadWork(workId),
-        get().loadForgeItems(workId),
-
-      ]);
+      await Promise.all([get().loadWork(workId), get().loadForgeItems(workId)]);
     } catch (err) {
       await get().loadForgeItems(workId);
       set({ error: err instanceof Error ? err.message : String(err) });

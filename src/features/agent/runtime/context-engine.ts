@@ -148,6 +148,9 @@ export interface PromptAssemblyInput {
   assignment: RuntimeAssignmentInput | null;
   goalText: string;
   goalRevision: number;
+  goalId?: string | null;
+  threadId?: string | null;
+  revokedOrForgottenKeys?: ReadonlySet<string>;
   immutableAuthorConstraints: string[];
   visibility: MaterialVisibility | null;
   toolGrant: ToolGrant;
@@ -278,8 +281,19 @@ export function computeContextRingSnapshot(
 }
 
 export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRuntimePrompt {
-  const blind = input.visibility?.blindRead ?? false;
   const cutoffOrder = input.visibility?.cutoffChapterOrder ?? null;
+  const hasStoryCutoff = cutoffOrder !== null || (input.visibility?.blindRead ?? false);
+  const isolateMemory =
+    input.visibility?.memoryInheritance === "isolated" || (input.visibility?.blindRead ?? false);
+  const stripPrivatePersona = isolateMemory || hasStoryCutoff;
+  const revokedKeys = input.revokedOrForgottenKeys;
+  const hitsRevokedKey = (line: string): boolean => {
+    if (!revokedKeys || revokedKeys.size === 0) return false;
+    for (const key of revokedKeys) {
+      if (key && line.includes(key)) return true;
+    }
+    return false;
+  };
   const strippedForBlindRead: string[] = [];
   const requiredSegments: RenderedSegment[] = [];
   const optionalSegments: RenderedSegment[] = [];
@@ -373,7 +387,7 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     ),
   );
   if (input.assistant) {
-    if (blind && !input.assistant.blindReadClean) {
+    if (stripPrivatePersona && !input.assistant.blindReadClean) {
       strippedForBlindRead.push(`assistant:${input.assistant.assistantId}:persona`);
     } else {
       const parts = [`当前身份：${input.assistant.displayName}`];
@@ -399,9 +413,9 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     }
   }
 
-  // 5. 任职范围（盲读剥离私人备注）
+  // 5. 任职范围（盲读或记忆隔离时剥离私人备注）
   if (input.assignment) {
-    if (blind && input.assignment.customInstructions.trim()) {
+    if (stripPrivatePersona && input.assignment.customInstructions.trim()) {
       strippedForBlindRead.push(`assignment:${input.assignment.assignmentId}:custom_instructions`);
     } else {
       const text = input.assignment.customInstructions.trim()
@@ -445,11 +459,11 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     ),
   );
 
-  // 7. 工具目录（严格受 ToolGrant 与盲读过滤）
+  // 7. 工具目录（严格受 ToolGrant 与剧情截止点过滤；全书独立审读不剥离全书检索工具）
   const grantedSet = new Set<CapabilityAction>(input.toolGrant.effectiveActions);
   const exposedTools: ToolSpec[] = [];
   for (const tool of input.registeredTools) {
-    if (blind && tool.spoilerSensitive) {
+    if (hasStoryCutoff && tool.spoilerSensitive) {
       strippedForBlindRead.push(`tool:${tool.name}:spoiler_sensitive`);
       continue;
     }
@@ -477,12 +491,12 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     );
   }
 
-  // 8. 技能片段（过滤跨书与盲读泄题技能）
+  // 8. 技能片段（过滤跨书与剧情截止点泄题技能）
   for (const skill of input.skills) {
     if (skill.ownerWorkId !== null && skill.ownerWorkId !== input.workId) {
       continue;
     }
-    if (blind) {
+    if (hasStoryCutoff) {
       const pastCutoff =
         cutoffOrder !== null &&
         skill.disclosureChapterOrder !== null &&
@@ -510,13 +524,13 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     }
   }
 
-  // 9. 交接（盲读绝不继承前任或主编交接）
-  if (blind) {
+  // 9. 交接（盲读或记忆隔离绝不继承前任或主编交接；同时拦截已遗忘/撤权记忆残留）
+  if (stripPrivatePersona) {
     if (input.handoff || input.role.handoffSummary.trim()) {
       strippedForBlindRead.push("handoff:blind_read_isolated");
     }
   } else {
-    if (input.role.handoffSummary.trim()) {
+    if (input.role.handoffSummary.trim() && !hitsRevokedKey(input.role.handoffSummary)) {
       optionalSegments.push(
         makeSegment(
           "seg-role-handoff",
@@ -532,13 +546,20 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
       );
     }
     if (input.handoff) {
-      const text = [
+      const cleanQuotes = input.handoff.immutableAuthorQuotes.filter((q) => !hitsRevokedKey(q));
+      const cleanDecided = input.handoff.decidedAndRejected.filter((d) => !hitsRevokedKey(d));
+      const cleanEvidence = input.handoff.verifiedEvidenceRefs.filter((e) => !hitsRevokedKey(e));
+      const lines = [
         `结构化交接（goal rev=${input.handoff.goalRevision}）：`,
         `范围：${input.handoff.scopeSummary}`,
-        `不可丢原话：${input.handoff.immutableAuthorQuotes.join("；")}`,
-        `已决定与否决：${input.handoff.decidedAndRejected.join("；")}`,
-        `下一步：${input.handoff.nextStepAndStopCondition}`,
-      ].join("\n");
+        `不可丢原话：${cleanQuotes.join("；")}`,
+        `已决定与否决：${cleanDecided.join("；")}`,
+      ];
+      if (cleanEvidence.length > 0) {
+        lines.push(`已核证据：${cleanEvidence.join("；")}`);
+      }
+      lines.push(`下一步：${input.handoff.nextStepAndStopCondition}`);
+      const text = lines.join("\n");
       requiredSegments.push(
         makeSegment(
           "seg-workflow-handoff",
@@ -555,26 +576,37 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     }
   }
 
-  // 10. 记忆投影（二次兜底隔离：作品、身份、状态、任务类型与盲读）
+  // 10. 记忆投影（二次兜底隔离：作品、身份、目标/话题 ID、状态、任务类型、记忆继承与剧情截止点）
   const activeMemories = input.memories.filter((m) => {
     if (m.status !== "active") return false;
+    if (revokedKeys?.has(`memory:${m.id}`)) return false;
     if (m.workId !== null && m.workId !== input.workId) return false;
+    if (m.scopeKind === "author" && isolateMemory) return false;
     if (
       m.scopeKind === "assistant" &&
-      input.assistant?.assistantId !== m.ownerId
+      (isolateMemory || input.assistant?.assistantId !== m.ownerId)
     ) {
       return false;
     }
     if (
-      m.scopeKind === "work_role" &&
-      input.role.workRoleId !== m.ownerId
+      m.scopeKind === "work" &&
+      (input.workId === null || (m.ownerId !== "" && m.ownerId !== input.workId))
     ) {
+      return false;
+    }
+    if (m.scopeKind === "work_role" && input.role.workRoleId !== m.ownerId) {
       return false;
     }
     if (
       m.scopeKind === "assignment" &&
-      input.assignment?.assignmentId !== m.ownerId
+      (!input.assignment || input.assignment.assignmentId !== m.ownerId)
     ) {
+      return false;
+    }
+    if (m.scopeKind === "goal" && (!input.goalId || m.ownerId !== input.goalId)) {
+      return false;
+    }
+    if (m.scopeKind === "thread" && (!input.threadId || m.ownerId !== input.threadId)) {
       return false;
     }
     if (
@@ -583,7 +615,7 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
     ) {
       return false;
     }
-    if (blind) {
+    if (hasStoryCutoff) {
       const pastCutoff =
         cutoffOrder !== null &&
         m.disclosureChapterOrder !== null &&
@@ -625,7 +657,7 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
         strippedForBlindRead.push(`material:prefix:${mat.sourcePath}`);
         continue;
       }
-      if (blind) {
+      if (hasStoryCutoff) {
         const pastCutoff =
           cutoffOrder !== null && mat.chapterOrder !== null && mat.chapterOrder > cutoffOrder;
         if (pastCutoff || mat.spoilerTagged) {
@@ -800,10 +832,25 @@ export async function runCompactionPipeline(params: {
     (availableInput * Math.min(99, Math.max(10, params.window.softThresholdPercent))) / 100,
   );
 
-  // 立即清理依赖已遗忘或已撤权条目的旧摘要
+  // 立即清理依赖已遗忘或已撤权条目的旧摘要与交接残留
+  const hitsRevoked = (text: string): boolean => {
+    if (params.revokedOrForgottenKeys.size === 0) return false;
+    for (const key of params.revokedOrForgottenKeys) {
+      if (key && text.includes(key)) return true;
+    }
+    return false;
+  };
   let summaries = params.existingSummaries.filter(
-    (s) => !s.invalidatedBy.some((k) => params.revokedOrForgottenKeys.has(k)),
+    (s) =>
+      !s.invalidatedBy.some((k) => params.revokedOrForgottenKeys.has(k)) &&
+      !hitsRevoked(s.summaryText),
   );
+  const cleanHandoff: StructuredHandoff = {
+    ...params.handoff,
+    immutableAuthorQuotes: params.handoff.immutableAuthorQuotes.filter((q) => !hitsRevoked(q)),
+    decidedAndRejected: params.handoff.decidedAndRejected.filter((d) => !hitsRevoked(d)),
+    verifiedEvidenceRefs: params.handoff.verifiedEvidenceRefs.filter((e) => !hitsRevoked(e)),
+  };
 
   const invalidatedGroupIds: string[] = [];
   const dedupedGroupIds: string[] = [];
@@ -873,8 +920,14 @@ export async function runCompactionPipeline(params: {
           candidate !== null &&
           !candidate.invalidatedBy.some((k) => params.revokedOrForgottenKeys.has(k));
         if (cleanCandidate) {
+          const mergedInvalidatedBy = [
+            ...new Set([
+              ...candidate.invalidatedBy,
+              ...older.flatMap((g) => g.dependencyKeys),
+            ]),
+          ];
           levelReached = "semantic_summary";
-          summaries = [...summaries, candidate];
+          summaries = [...summaries, { ...candidate, invalidatedBy: mergedInvalidatedBy }];
           current = recent;
         }
       } catch {
@@ -901,7 +954,7 @@ export async function runCompactionPipeline(params: {
     levelReached,
     retainedGroups: current,
     summaries,
-    handoff: params.handoff,
+    handoff: cleanHandoff,
     invalidatedGroupIds,
     dedupedGroupIds,
     cleanedGroupIds,

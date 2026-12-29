@@ -14,8 +14,8 @@ use crate::harness::{
     },
     identity::{ScopeKind, ScopeRef},
     ids::{
-        AssignmentId, AssistantId, MemoryEntryId, MemoryProjectionId, Revision, SkillId, StepId,
-        StudioId, WorkId, WorkRoleId, WorkflowRunId,
+        AssignmentId, AssistantId, GoalId, MemoryEntryId, MemoryProjectionId, Revision, SkillId,
+        StepId, StudioId, ThreadId, WorkId, WorkRoleId, WorkflowRunId,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,8 @@ pub struct StepExecutionScope {
     pub assignment_id: Option<AssignmentId>,
     pub run_id: Option<WorkflowRunId>,
     pub step_id: Option<StepId>,
+    pub goal_id: Option<GoalId>,
+    pub thread_id: Option<ThreadId>,
     pub task_type: String,
     pub visibility: Option<MaterialVisibility>,
     /// 作者显式点名或斜杠调用的技能 ID / slug 集合。
@@ -149,19 +151,13 @@ fn scope_matches_execution(scope: &ScopeRef, exec: &StepExecutionScope) -> bool 
 
 fn blind_read_allows_skill(entry: &SkillCatalogEntry, exec: &StepExecutionScope) -> bool {
     let blind = exec.visibility.as_ref().is_some_and(|v| v.blind_read);
-    if !blind {
-        return true;
-    }
-    if entry.contains_spoiler_context {
-        return false;
-    }
     if let (Some(cutoff), Some(disclosure)) =
         (exec.cutoff_chapter_order, entry.disclosure_chapter_order)
         && disclosure > cutoff
     {
         return false;
     }
-    true
+    !(blind && entry.contains_spoiler_context)
 }
 
 /// 严格按「先隔离、再解析必需与显式、再去重与限额筛选按需候选」求解本步技能集。
@@ -520,11 +516,19 @@ fn memory_matches_scope(rec: &MemoryRecordInput, exec: &StepExecutionScope) -> b
             .assignment_id
             .as_ref()
             .is_some_and(|a| a.as_str() == rec.entry.owner_id),
-        MemoryScopeKind::Goal => exec
-            .run_id
+        MemoryScopeKind::Goal => {
+            if let Some(goal_id) = &exec.goal_id {
+                goal_id.as_str() == rec.entry.owner_id
+            } else {
+                exec.run_id
+                    .as_ref()
+                    .is_some_and(|r| r.as_str() == rec.entry.owner_id)
+            }
+        }
+        MemoryScopeKind::Thread => exec
+            .thread_id
             .as_ref()
-            .is_some_and(|r| r.as_str() == rec.entry.owner_id),
-        MemoryScopeKind::Thread => false,
+            .is_some_and(|t| t.as_str() == rec.entry.owner_id),
     }
 }
 
@@ -560,16 +564,14 @@ pub fn project_memories(
             continue;
         }
 
-        // 盲读隔离：过滤可能知情的经验、历史判断以及截止点之后的披露内容
-        if blind {
-            let past_cutoff = match (exec.cutoff_chapter_order, rec.disclosure_chapter_order) {
-                (Some(cutoff), Some(disclosure)) => disclosure > cutoff,
-                _ => false,
-            };
-            if past_cutoff || rec.spoiler_sensitive {
-                excluded_entries.push(rec.entry.id.clone());
-                continue;
-            }
+        // 剧情截止点隔离独立于 blind_read 生效；剧透标记在盲读模式下拦截
+        let past_cutoff = match (exec.cutoff_chapter_order, rec.disclosure_chapter_order) {
+            (Some(cutoff), Some(disclosure)) => disclosure > cutoff,
+            _ => false,
+        };
+        if past_cutoff || (blind && rec.spoiler_sensitive) {
+            excluded_entries.push(rec.entry.id.clone());
+            continue;
         }
 
         // 任务类型匹配（例如「晴写对白少解释」在晴查时间线时不占上下文）
@@ -791,6 +793,8 @@ mod tests {
             assignment_id: Some(asg_qing_a),
             run_id: Some(run_a.clone()),
             step_id: None,
+            goal_id: None,
+            thread_id: None,
             task_type: "dialogue_draft".into(),
             visibility: None,
             explicit_skill_refs: BTreeSet::new(),
@@ -837,6 +841,8 @@ mod tests {
             assignment_id: None,
             run_id: None,
             step_id: None,
+            goal_id: None,
+            thread_id: None,
             task_type: "dialogue_draft".into(),
             visibility: None,
             explicit_skill_refs: BTreeSet::new(),
@@ -978,6 +984,8 @@ mod tests {
             assignment_id: None,
             run_id: None,
             step_id: None,
+            goal_id: None,
+            thread_id: None,
             task_type: "draft".into(),
             visibility: Some(MaterialVisibility {
                 work_id: book,

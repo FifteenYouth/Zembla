@@ -1,16 +1,22 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   AtSign,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
   Copy,
-  ExternalLink,
   FileText,
-  PanelRight,
-  PanelsTopLeft,
+  Layers,
+  Search,
   Sparkles,
+  Terminal,
+  Users,
+  Waypoints,
   X,
 } from "lucide-react";
 import { ForgeInspector } from "../forge/forge-inspector";
+import { useDraggableFloat } from "../harness/use-draggable-float";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkFolder } from "../../ipc/client";
 import { FileAreaContextMenu } from "./file-area-context-menu";
@@ -18,10 +24,14 @@ import { entryName } from "./file-tree-paths";
 
 const t = zhCN.studio;
 const tc = t.contextMenu;
+const td = zhCN.desk;
+const tr = zhCN.harness.r3;
+
 export type EditorRightSlot = "assistant" | "resources" | "forge";
 
 export function EditorRightSidebar({
   workId,
+  hasWork,
   files,
   readOnly = false,
   ask,
@@ -32,146 +42,240 @@ export function EditorRightSidebar({
   folders,
   openFile,
   onReferenceFile,
+  searchOpen,
+  terminalOpen,
+  onToggleSearch,
+  onQuickOpen,
+  onOpenStaffing,
+  onOpenCollab,
+  onToggleTerminal,
   children,
 }: {
   workId: string;
+  hasWork: boolean;
   files: string[];
   readOnly?: boolean;
   ask: (text: string) => void;
   slot: EditorRightSlot;
   open: boolean;
-
   select: (slot: EditorRightSlot) => void;
   close: () => void;
   folders: WorkFolder[] | null;
   openFile: (path: string) => void;
   onReferenceFile?: (path: string) => void;
+  searchOpen: boolean;
+  terminalOpen: boolean;
+  onToggleSearch: () => void;
+  onQuickOpen: () => void;
+  onOpenStaffing: () => void;
+  onOpenCollab: () => void;
+  onToggleTerminal: () => void;
   children: ReactNode;
 }) {
-  const [floating, setFloating] = useState(false);
-  const [pos, setPos] = useState({ x: 240, y: 72 });
+  const [railCollapsed, setRailCollapsed] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement; path: string }>();
-  const drag = useRef<{ x: number; y: number } | null>(null);
-  const detached = floating && open;
+  const { cardRef, dragging, transformStyle, handleProps } = useDraggableFloat({
+    enabled: open,
+    padding: 12,
+  });
   const resources = folders?.filter(
     (f) => f.id === "entry" || f.id === "material" || f.id === "guide",
   );
+  const isAssistant = slot === "assistant";
+
   return (
     <>
-      <section
-        className={detached ? "editor-dock liquid-float detached" : "editor-dock"}
-        data-editor-right-sidebar=""
-        hidden={!open}
-        style={
-          detached
-            ? {
-                left: `min(${pos.x}px, 100% - var(--dock-size))`,
-                top: `min(${pos.y}px, 100% - min(590px, 78%))`,
-              }
-            : undefined
-        }
-      >
-        {
-          <header
-            className={
-              slot === "assistant" && !detached ? "dock-title wb-dock-actions" : "dock-title"
-            }
-            onPointerDown={(e) => {
-              if (!detached || e.button !== 0 || (e.target as Element).closest("button,select"))
-                return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              drag.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-              const dock = e.currentTarget.parentElement;
-              const box = dock?.offsetParent?.getBoundingClientRect();
-              if (box && dock)
-                setPos({
-                  x: Math.max(
-                    0,
-                    Math.min(box.width - dock.offsetWidth, e.clientX - drag.current.x - box.left),
-                  ),
-                  y: Math.max(
-                    0,
-                    Math.min(box.height - dock.offsetHeight, e.clientY - drag.current.y - box.top),
-                  ),
-                });
-            }}
-            onLostPointerCapture={() => {
-              drag.current = null;
-            }}
-          >
-            {(slot !== "assistant" || detached) && (
-              <div className="dock-title-copy">
-                <strong>{t[slot]}</strong>
+      {open && (
+        <section
+          ref={cardRef}
+          className={
+            isAssistant
+              ? "editor-dock detached wb-assistant-popup"
+              : "editor-dock detached wb-float-card wb-tool-popup"
+          }
+          data-editor-right-sidebar=""
+          data-popup-slot={slot}
+          data-rail-collapsed={railCollapsed ? "true" : "false"}
+          data-dragging={dragging ? "true" : "false"}
+          style={transformStyle}
+        >
+          {isAssistant ? (
+            <div className="wb-assistant-popup-head" title={tr.dragHint} {...handleProps}>
+              <span className="wb-float-grip" aria-hidden="true" />
+              <small>{t.floatDesc}</small>
+              <button
+                type="button"
+                data-no-drag=""
+                className="wb-icon-btn"
+                aria-label={t.closePanel}
+                title={t.closePanel}
+                onClick={close}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ) : (
+            <header className="wb-float-head" title={tr.dragHint} {...handleProps}>
+              <span className="wb-float-grip" aria-hidden="true" />
+              <div className="wb-float-title-group">
+                <div className="wb-float-title">{t[slot]}</div>
+                <div className="wb-float-subtitle">{t.floatDesc}</div>
               </div>
-            )}
-            {detached && <small>{t.floatDesc}</small>}
-            <button
-              aria-label={detached ? t.toggleRightSidebar : t.detachFloat}
-              title={detached ? t.toggleRightSidebar : t.detachFloat}
-              onClick={() => {
-                if (!open) select(slot);
-                setFloating(!floating);
-              }}
-            >
-              {detached ? <PanelRight /> : <ExternalLink />}
-            </button>
-            <button aria-label={t.closePanel} title={t.closePanel} onClick={close}>
-              <X />
-            </button>
-          </header>
-        }
-        {slot === "resources" && (
-          <div className="studio-list resources">
-            {resources?.map((folder) => (
-              <details open key={folder.id}>
-                <summary>
-                  {folder.directory}
-                  <small>{folder.files.length}</small>
-                </summary>
-                {folder.files.length ? (
-                  folder.files.map((path) => (
-                    <button
-                      key={path}
-                      title={path}
-                      onClick={() => openFile(path)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setMenu({ x: e.clientX, y: e.clientY, trigger: e.currentTarget, path });
-                      }}
-                    >
-                      <FileText />
-                      <span>{entryName(path)}</span>
-                    </button>
-                  ))
-                ) : (
-                  <p>{t.explorerEmpty}</p>
-                )}
-              </details>
-            ))}
-            {!resources?.length && <p>{t.noResources}</p>}
+              <div className="wb-float-actions" data-no-drag="">
+                <button
+                  type="button"
+                  className="wb-icon-btn"
+                  aria-label={t.closePanel}
+                  title={t.closePanel}
+                  onClick={close}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </header>
+          )}
+
+          {slot === "resources" && (
+            <div className="studio-list resources wb-float-body">
+              {resources?.map((folder) => (
+                <details open key={folder.id}>
+                  <summary>
+                    {folder.directory}
+                    <small>{folder.files.length}</small>
+                  </summary>
+                  {folder.files.length ? (
+                    folder.files.map((path) => (
+                      <button
+                        key={path}
+                        type="button"
+                        title={path}
+                        onClick={() => openFile(path)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setMenu({ x: e.clientX, y: e.clientY, trigger: e.currentTarget, path });
+                        }}
+                      >
+                        <FileText />
+                        <span>{entryName(path)}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <p>{t.explorerEmpty}</p>
+                  )}
+                </details>
+              ))}
+              {!resources?.length && <p>{t.noResources}</p>}
+            </div>
+          )}
+
+          {slot === "forge" && hasWork && (
+            <div className="wb-float-body">
+              <ForgeInspector
+                readOnly={readOnly}
+                workId={workId}
+                files={files}
+                ask={ask}
+                openFile={openFile}
+              />
+            </div>
+          )}
+
+          {isAssistant && <div className="assistant-host wb-assistant-popup-body">{children}</div>}
+        </section>
+      )}
+
+      <nav
+        className="right-rail wb-pill-dock"
+        data-collapsed={railCollapsed ? "true" : "false"}
+        aria-label={tr.railAria}
+        data-workbench-rail=""
+      >
+        <div className="wb-pill-dock-body" aria-hidden={railCollapsed}>
+          <div className="wb-pill-rail">
+            <div className="wb-pill-scroll">
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={t.resources}
+                aria-label={t.resources}
+                aria-pressed={open && slot === "resources"}
+                disabled={!hasWork}
+                onClick={() => select("resources")}
+              >
+                <BookOpen />
+              </button>
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={t.forge}
+                aria-label={t.forge}
+                aria-pressed={open && slot === "forge"}
+                disabled={!hasWork}
+                onClick={() => select("forge")}
+              >
+                <Layers />
+              </button>
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={td.searchAll}
+                aria-label={td.searchAll}
+                aria-pressed={searchOpen}
+                disabled={!hasWork}
+                onClick={onToggleSearch}
+              >
+                <Search />
+              </button>
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={t.search}
+                aria-label={t.search}
+                disabled={!hasWork}
+                onClick={onQuickOpen}
+              >
+                <Compass />
+              </button>
+
+              <span className="wb-pill-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={tr.openStaffing}
+                aria-label={tr.openStaffing}
+                disabled={!hasWork}
+                onClick={onOpenStaffing}
+              >
+                <Waypoints />
+              </button>
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={td.find}
+                aria-label={td.find}
+                onClick={onOpenCollab}
+              >
+                <Users />
+              </button>
+              <button
+                type="button"
+                className="wb-pill-btn"
+                title={td.terminal}
+                aria-label={td.terminal}
+                aria-pressed={terminalOpen}
+                disabled={!hasWork}
+                onClick={onToggleTerminal}
+              >
+                <Terminal />
+              </button>
+            </div>
           </div>
-        )}
-        {open && slot === "forge" && (
-          <ForgeInspector
-            readOnly={readOnly}
-            workId={workId}
-            files={files}
-            ask={ask}
-            openFile={openFile}
-          />
-        )}
-        <div className="assistant-host" hidden={slot !== "assistant"}>
-          {children}
-        </div>
-      </section>
-      {
-        <nav className="studio-rail right-rail" aria-label="工作区侧栏" data-workbench-rail="">
+
           <button
+            type="button"
+            className="wb-pill-fab"
             title={t.assistant}
             aria-label={t.assistant}
             aria-pressed={open && slot === "assistant"}
@@ -179,24 +283,21 @@ export function EditorRightSidebar({
           >
             <Sparkles />
           </button>
-          <button
-            title={t.resources}
-            aria-label={t.resources}
-            aria-pressed={open && slot === "resources"}
-            onClick={() => select("resources")}
-          >
-            <BookOpen />
-          </button>
-          <button
-            title={t.forge}
-            aria-label={t.forge}
-            aria-pressed={open && slot === "forge"}
-            onClick={() => select("forge")}
-          >
-            <PanelsTopLeft />
-          </button>
-        </nav>
-      }
+        </div>
+
+        <button
+          type="button"
+          className="wb-pill-edge-toggle"
+          data-rail-toggle=""
+          aria-expanded={!railCollapsed}
+          aria-label={railCollapsed ? tr.expandRail : tr.collapseRail}
+          title={railCollapsed ? tr.expandRail : tr.collapseRail}
+          onClick={() => setRailCollapsed((v) => !v)}
+        >
+          {railCollapsed ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
+        </button>
+      </nav>
+
       {menu && (
         <FileAreaContextMenu
           x={menu.x}

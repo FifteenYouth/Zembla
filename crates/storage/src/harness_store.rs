@@ -36,6 +36,8 @@ use zembla_core::harness::{
 pub struct ReconcileSummary {
     pub runs_marked_reconcile: usize,
     pub attempts_marked_unknown: usize,
+    pub approvals_expired: usize,
+    pub change_sets_marked_reconciling: usize,
 }
 
 /// 在作品库中新建本书岗位（自动校验作品边界与岗位树防环）。
@@ -241,9 +243,13 @@ pub fn save_desk_thread(db: &WorkDb, work_id: &WorkId, payload: &str) -> Result<
 }
 
 pub fn list_desk_threads(db: &WorkDb, work_id: &WorkId) -> Result<Vec<String>> {
+    page_desk_threads(db, work_id, 0)
+}
+
+pub fn page_desk_threads(db: &WorkDb, work_id: &WorkId, offset: u32) -> Result<Vec<String>> {
     db.with_conn(|conn|{
-        let mut stmt=conn.prepare("SELECT payload FROM desk_threads WHERE work_id=?1 ORDER BY updated_at DESC,rowid DESC LIMIT 100")?;
-        let rows=stmt.query_map([work_id.as_str()],|row| row.get(0))?;
+        let mut stmt=conn.prepare("SELECT payload FROM desk_threads WHERE work_id=?1 ORDER BY updated_at DESC,thread_id DESC LIMIT 100 OFFSET ?2")?;
+        let rows=stmt.query_map(params![work_id.as_str(),offset],|row| row.get(0))?;
         let mut result=Vec::new();
         let mut total=0;
         for row in rows {
@@ -682,20 +688,51 @@ pub fn list_workflow_steps(db: &WorkDb, run_id: &WorkflowRunId) -> Result<Vec<Wo
     })
 }
 
-/// 持久化一条 `WorkflowAttempt`。
+/// 持久化一条 `WorkflowAttempt`（校验步骤归属、运行未终结与实例代次一致）。
 pub fn create_workflow_attempt(db: &WorkDb, attempt: &WorkflowAttempt) -> Result<()> {
     let attempt_no = i64::from(attempt.attempt_number);
+    let gen_i64 = i64::try_from(attempt.work_instance_generation.value())
+        .map_err(|_| Error::DbState("作品实例代次溢出".into()))?;
     db.with_conn(|conn| {
-        conn.execute(
+        let tx = conn.transaction()?;
+        let row: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT s.run_id, r.work_instance_generation, r.status
+                 FROM workflow_steps s
+                 JOIN workflow_runs r ON r.id = s.run_id
+                 WHERE s.id = ?1",
+                [attempt.step_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((step_run_id, run_gen, run_status_raw)) = row else {
+            return Err(Error::InvalidPath("尝试关联的步骤不存在。".into()));
+        };
+        if step_run_id != attempt.run_id.as_str() {
+            return Err(Error::InvalidPath(
+                "尝试与步骤所属工作流运行不匹配。".into(),
+            ));
+        }
+        let run_status = WorkflowRunStatus::parse(&run_status_raw)?;
+        if run_status.is_terminal() {
+            return Err(Error::Conflict("工作流运行已终结，不能创建新尝试。".into()));
+        }
+        if run_gen != gen_i64 {
+            return Err(Error::Conflict(
+                "尝试的作品实例代次与当前工作流运行不一致。".into(),
+            ));
+        }
+        tx.execute(
             "INSERT INTO workflow_attempts (
-                id, run_id, step_id, attempt_number, assistant_id, assignment_id,
-                context_snapshot_id, prompt_assembly_id, tool_grant_id, status,
+                id, run_id, step_id, work_instance_generation, attempt_number, assistant_id,
+                assignment_id, context_snapshot_id, prompt_assembly_id, tool_grant_id, status,
                 created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 attempt.id.as_str(),
                 attempt.run_id.as_str(),
                 attempt.step_id.as_str(),
+                gen_i64,
                 attempt_no,
                 attempt.assistant_id.as_ref().map(AssistantId::as_str),
                 attempt.assignment_id.as_ref().map(AssignmentId::as_str),
@@ -716,6 +753,7 @@ pub fn create_workflow_attempt(db: &WorkDb, attempt: &WorkflowAttempt) -> Result
                 &attempt.updated_at,
             ],
         )?;
+        tx.commit()?;
         Ok(())
     })
 }
@@ -846,6 +884,22 @@ pub fn reconcile_interrupted_runs(
             )?;
         }
 
+        // 将上一实例遗留的待批审批一律失效，禁止跨打开实例复用旧审批
+        summary.approvals_expired = tx.execute(
+            "UPDATE harness_approvals
+             SET outcome = 'expired', decided_at = COALESCE(decided_at, ?1)
+             WHERE work_id = ?2 AND outcome = 'pending' AND work_instance_id != ?3",
+            params![reconciled_at, work_id.as_str(), new_instance_id.as_str()],
+        )?;
+
+        // 将上一实例遗留的已批准未确认变更集置为 reconciling，须先对账磁盘绝不盲重放
+        summary.change_sets_marked_reconciling = tx.execute(
+            "UPDATE harness_change_sets
+             SET status = 'reconciling', updated_at = ?1
+             WHERE work_id = ?2 AND status = 'approved' AND work_instance_id != ?3",
+            params![reconciled_at, work_id.as_str(), new_instance_id.as_str()],
+        )?;
+
         tx.commit()?;
         Ok(summary)
     })
@@ -863,6 +917,44 @@ pub enum IdempotentCreate<T> {
 pub struct CancelRunSummary {
     pub cancelled_steps: usize,
     pub interrupted_attempts: usize,
+}
+
+/// 只有作者在未执行或已暂停时可以修改目标。旧版本留档，已交付步骤不自动验收。
+pub fn revise_goal(
+    db: &WorkDb,
+    work: &WorkId,
+    run: &WorkflowRunId,
+    expected: &str,
+    next: &str,
+    now: &str,
+) -> Result<()> {
+    let next = next.trim();
+    if next.is_empty() || next.len() > 64000 || next == expected {
+        return Err(Error::InvalidPath("请输入新的有效目标。".into()));
+    }
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO workflow_goal_history(run_id,revision,goal_text,replaced_at)
+             SELECT id,goal_revision,goal_text,?4 FROM workflow_runs
+             WHERE work_id=?1 AND id=?2 AND goal_text=?3 AND status IN ('planned','paused')
+             AND NOT EXISTS (SELECT 1 FROM workflow_steps
+                 WHERE run_id=?2 AND status IN ('running','waiting'))",
+            params![work.as_str(), run.as_str(), expected, now],
+        )?;
+        if inserted != 1 {
+            return Err(Error::InvalidPath(
+                "目标已变化或仍有进行中的步骤，请刷新并暂停后重试。".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE workflow_runs SET goal_text=?1,goal_revision=goal_revision+1,updated_at=?2,
+             checkpoint_seq=checkpoint_seq+1 WHERE id=?3 AND work_id=?4",
+            params![next, now, run.as_str(), work.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// 暂停工作流运行，推进检查点并记录幂等事件。
@@ -1177,9 +1269,9 @@ pub fn get_attempt(
     db.with_conn(|conn| {
         let row = conn
             .query_row(
-                "SELECT a.id, a.run_id, a.step_id, a.attempt_number, a.assistant_id,
-                        a.assignment_id, a.context_snapshot_id, a.prompt_assembly_id,
-                        a.tool_grant_id, a.status, a.created_at, a.updated_at
+                "SELECT a.id, a.run_id, a.step_id, a.work_instance_generation, a.attempt_number,
+                        a.assistant_id, a.assignment_id, a.context_snapshot_id,
+                        a.prompt_assembly_id, a.tool_grant_id, a.status, a.created_at, a.updated_at
                  FROM workflow_attempts a
                  JOIN workflow_runs r ON r.id = a.run_id
                  WHERE a.id = ?1 AND r.work_id = ?2",
@@ -1190,14 +1282,15 @@ pub fn get_attempt(
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
-                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, i64>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, Option<String>>(7)?,
                         r.get::<_, Option<String>>(8)?,
-                        r.get::<_, String>(9)?,
+                        r.get::<_, Option<String>>(9)?,
                         r.get::<_, String>(10)?,
                         r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
                     ))
                 },
             )
@@ -1206,6 +1299,7 @@ pub fn get_attempt(
             id,
             run_id,
             step_id,
+            generation,
             attempt_number,
             assistant_id,
             assignment_id,
@@ -1219,12 +1313,15 @@ pub fn get_attempt(
         else {
             return Ok(None);
         };
+        let gen_val = u64::try_from(generation)
+            .map_err(|_| Error::DbState("数据库中的尝试实例代次非法".into()))?;
         let num = u32::try_from(attempt_number)
             .map_err(|_| Error::DbState("数据库中的尝试编号非法".into()))?;
         Ok(Some(WorkflowAttempt {
             id: AttemptId::parse(id)?,
             run_id: WorkflowRunId::parse(run_id)?,
             step_id: StepId::parse(step_id)?,
+            work_instance_generation: InstanceGeneration::new(gen_val)?,
             attempt_number: num,
             assistant_id: assistant_id.map(AssistantId::parse).transpose()?,
             assignment_id: assignment_id.map(AssignmentId::parse).transpose()?,
@@ -1393,7 +1490,7 @@ pub fn list_artifacts(
     })
 }
 
-/// 按 `(work_id, idempotency_key)` 幂等创建一条待审批记录。
+/// 按 `(work_id, idempotency_key)` 幂等创建一条待审批记录（绑定作品、实例、代次、步骤与尝试）。
 pub fn create_approval_request(
     db: &WorkDb,
     expected_work_id: &WorkId,
@@ -1402,6 +1499,13 @@ pub fn create_approval_request(
     if &decision.work_id != expected_work_id {
         return Err(Error::InvalidPath("拒绝跨作品创建审批记录。".into()));
     }
+    if decision.target_revision.trim().is_empty() {
+        return Err(Error::InvalidPath(
+            "审批记录必须绑定明确的 target_revision。".into(),
+        ));
+    }
+    let gen_i64 = i64::try_from(decision.work_instance_generation.value())
+        .map_err(|_| Error::DbState("作品实例代次溢出".into()))?;
     db.with_conn(|conn| {
         let tx = conn.transaction()?;
         if let Some(existing) = tx
@@ -1417,17 +1521,64 @@ pub fn create_approval_request(
             )?));
         }
 
+        let run_row: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT work_instance_id, work_instance_generation
+                 FROM workflow_runs WHERE id = ?1 AND work_id = ?2",
+                params![decision.run_id.as_str(), expected_work_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((run_inst, run_gen)) = run_row else {
+            return Err(Error::InvalidPath("审批关联的工作流运行不存在或不属于当前作品。".into()));
+        };
+        if run_inst != decision.work_instance_id.as_str() || run_gen != gen_i64 {
+            return Err(Error::Conflict("审批与工作流运行的实例或代次不一致。".into()));
+        }
+
+        let att_row: Option<(String, String, i64, String)> = tx
+            .query_row(
+                "SELECT run_id, step_id, work_instance_generation, status
+                 FROM workflow_attempts WHERE id = ?1",
+                [decision.attempt_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((att_run, att_step, att_gen, att_status_raw)) = att_row else {
+            return Err(Error::InvalidPath("审批关联的尝试记录不存在。".into()));
+        };
+        if att_run != decision.run_id.as_str()
+            || att_step != decision.step_id.as_str()
+            || att_gen != gen_i64
+        {
+            return Err(Error::Conflict("审批与尝试所属运行、步骤或代次不一致。".into()));
+        }
+        let att_status = AttemptStatus::parse(&att_status_raw)?;
+        if matches!(
+            att_status,
+            AttemptStatus::Expired
+                | AttemptStatus::Interrupted
+                | AttemptStatus::Rejected
+                | AttemptStatus::Unknown
+        ) {
+            return Err(Error::Conflict(format!(
+                "尝试已处于 {} 状态，拒绝登记新审批。",
+                att_status.as_str()
+            )));
+        }
+
         tx.execute(
             "INSERT INTO harness_approvals (
-                id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                id, work_id, work_instance_id, work_instance_generation, run_id, step_id, attempt_id,
                 operation_id, capability_id, target_summary, target_revision,
                 approval_mode, outcome, decided_by, reason, idempotency_key,
                 created_at, decided_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 decision.id.as_str(),
                 decision.work_id.as_str(),
                 decision.work_instance_id.as_str(),
+                gen_i64,
                 decision.run_id.as_str(),
                 decision.step_id.as_str(),
                 decision.attempt_id.as_str(),
@@ -1514,8 +1665,8 @@ pub fn get_approval(
     db.with_conn(|conn| {
         let row = conn
             .query_row(
-                "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
-                        operation_id, capability_id, target_summary, target_revision,
+                "SELECT id, work_id, work_instance_id, work_instance_generation, run_id, step_id,
+                        attempt_id, operation_id, capability_id, target_summary, target_revision,
                         approval_mode, outcome, decided_by, reason, idempotency_key,
                         created_at, decided_at
                  FROM harness_approvals
@@ -1526,7 +1677,7 @@ pub fn get_approval(
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
@@ -1535,11 +1686,12 @@ pub fn get_approval(
                         r.get::<_, String>(9)?,
                         r.get::<_, String>(10)?,
                         r.get::<_, String>(11)?,
-                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, String>(12)?,
                         r.get::<_, Option<String>>(13)?,
-                        r.get::<_, String>(14)?,
+                        r.get::<_, Option<String>>(14)?,
                         r.get::<_, String>(15)?,
-                        r.get::<_, Option<String>>(16)?,
+                        r.get::<_, String>(16)?,
+                        r.get::<_, Option<String>>(17)?,
                     ))
                 },
             )
@@ -1548,6 +1700,7 @@ pub fn get_approval(
             id,
             work_id,
             work_instance_id,
+            generation,
             run_id,
             step_id,
             attempt_id,
@@ -1566,10 +1719,13 @@ pub fn get_approval(
         else {
             return Ok(None);
         };
+        let gen_val = u64::try_from(generation)
+            .map_err(|_| Error::DbState("数据库中的审批实例代次非法".into()))?;
         Ok(Some(ApprovalDecision {
             id: ApprovalDecisionId::parse(id)?,
             work_id: WorkId::parse(work_id)?,
             work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+            work_instance_generation: InstanceGeneration::new(gen_val)?,
             run_id: WorkflowRunId::parse(run_id)?,
             step_id: StepId::parse(step_id)?,
             attempt_id: AttemptId::parse(attempt_id)?,
@@ -1588,7 +1744,7 @@ pub fn get_approval(
     })
 }
 
-/// 按 `(work_id, idempotency_key)` 幂等创建一条 `ChangeSet`（含 `patch_json` 载荷）。
+/// 按 `(work_id, idempotency_key)` 幂等创建一条 `ChangeSet`（绑定作品、实例、代次、步骤、尝试与 `base_hash`）。
 pub fn create_change_set(
     db: &WorkDb,
     expected_work_id: &WorkId,
@@ -1603,6 +1759,8 @@ pub fn create_change_set(
             "变更集必须记录明确的 base_hash。".into(),
         ));
     }
+    let gen_i64 = i64::try_from(change_set.work_instance_generation.value())
+        .map_err(|_| Error::DbState("作品实例代次溢出".into()))?;
     let patch_json = serde_json::to_string(patch_payload)?;
     db.with_conn(|conn| {
         let tx = conn.transaction()?;
@@ -1620,16 +1778,63 @@ pub fn create_change_set(
             return Ok(IdempotentCreate::Duplicate(ChangeSetId::parse(existing)?));
         }
 
+        let run_row: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT work_instance_id, work_instance_generation
+                 FROM workflow_runs WHERE id = ?1 AND work_id = ?2",
+                params![change_set.run_id.as_str(), expected_work_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((run_inst, run_gen)) = run_row else {
+            return Err(Error::InvalidPath("变更集关联的工作流运行不存在或不属于当前作品。".into()));
+        };
+        if run_inst != change_set.work_instance_id.as_str() || run_gen != gen_i64 {
+            return Err(Error::Conflict("变更集与工作流运行的实例或代次不一致。".into()));
+        }
+
+        let att_row: Option<(String, String, i64, String)> = tx
+            .query_row(
+                "SELECT run_id, step_id, work_instance_generation, status
+                 FROM workflow_attempts WHERE id = ?1",
+                [change_set.attempt_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((att_run, att_step, att_gen, att_status_raw)) = att_row else {
+            return Err(Error::InvalidPath("变更集关联的尝试记录不存在。".into()));
+        };
+        if att_run != change_set.run_id.as_str()
+            || att_step != change_set.step_id.as_str()
+            || att_gen != gen_i64
+        {
+            return Err(Error::Conflict("变更集与尝试所属运行、步骤或代次不一致。".into()));
+        }
+        let att_status = AttemptStatus::parse(&att_status_raw)?;
+        if matches!(
+            att_status,
+            AttemptStatus::Expired
+                | AttemptStatus::Interrupted
+                | AttemptStatus::Rejected
+                | AttemptStatus::Unknown
+        ) {
+            return Err(Error::Conflict(format!(
+                "尝试已处于 {} 状态，拒绝登记新变更集。",
+                att_status.as_str()
+            )));
+        }
+
         tx.execute(
             "INSERT INTO harness_change_sets (
-                id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                id, work_id, work_instance_id, work_instance_generation, run_id, step_id, attempt_id,
                 target_path, operation_kind, base_hash, snapshot_id, patch_json,
                 idempotency_key, status, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 change_set.id.as_str(),
                 change_set.work_id.as_str(),
                 change_set.work_instance_id.as_str(),
+                gen_i64,
                 change_set.run_id.as_str(),
                 change_set.step_id.as_str(),
                 change_set.attempt_id.as_str(),
@@ -1658,8 +1863,8 @@ pub fn get_change_set_with_payload(
     db.with_conn(|conn| {
         let row = conn
             .query_row(
-                "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
-                        target_path, operation_kind, base_hash, snapshot_id, patch_json,
+                "SELECT id, work_id, work_instance_id, work_instance_generation, run_id, step_id,
+                        attempt_id, target_path, operation_kind, base_hash, snapshot_id, patch_json,
                         idempotency_key, status, created_at, updated_at
                  FROM harness_change_sets
                  WHERE id = ?1 AND work_id = ?2",
@@ -1669,18 +1874,19 @@ pub fn get_change_set_with_payload(
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, String>(7)?,
                         r.get::<_, String>(8)?,
-                        r.get::<_, Option<String>>(9)?,
-                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, Option<String>>(10)?,
                         r.get::<_, String>(11)?,
                         r.get::<_, String>(12)?,
                         r.get::<_, String>(13)?,
                         r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
                     ))
                 },
             )
@@ -1689,6 +1895,7 @@ pub fn get_change_set_with_payload(
             id,
             work_id,
             work_instance_id,
+            generation,
             run_id,
             step_id,
             attempt_id,
@@ -1705,12 +1912,15 @@ pub fn get_change_set_with_payload(
         else {
             return Ok(None);
         };
+        let gen_val = u64::try_from(generation)
+            .map_err(|_| Error::DbState("数据库中的变更集实例代次非法".into()))?;
         let payload: Value = serde_json::from_str(&patch_json)?;
         Ok(Some((
             ChangeSet {
                 id: ChangeSetId::parse(id)?,
                 work_id: WorkId::parse(work_id)?,
                 work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                work_instance_generation: InstanceGeneration::new(gen_val)?,
                 run_id: WorkflowRunId::parse(run_id)?,
                 step_id: StepId::parse(step_id)?,
                 attempt_id: AttemptId::parse(attempt_id)?,
@@ -1843,9 +2053,9 @@ pub fn list_attempts(
 ) -> Result<Vec<WorkflowAttempt>> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT a.id, a.run_id, a.step_id, a.attempt_number, a.assistant_id,
-                    a.assignment_id, a.context_snapshot_id, a.prompt_assembly_id,
-                    a.tool_grant_id, a.status, a.created_at, a.updated_at
+            "SELECT a.id, a.run_id, a.step_id, a.work_instance_generation, a.attempt_number,
+                    a.assistant_id, a.assignment_id, a.context_snapshot_id,
+                    a.prompt_assembly_id, a.tool_grant_id, a.status, a.created_at, a.updated_at
              FROM workflow_attempts a
              JOIN workflow_runs r ON r.id = a.run_id
              WHERE a.run_id = ?1 AND r.work_id = ?2
@@ -1857,14 +2067,15 @@ pub fn list_attempts(
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
-                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<String>>(7)?,
                 r.get::<_, Option<String>>(8)?,
-                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -1873,6 +2084,7 @@ pub fn list_attempts(
                 id,
                 run_id,
                 step_id,
+                generation,
                 attempt_number,
                 assistant_id,
                 assignment_id,
@@ -1883,12 +2095,15 @@ pub fn list_attempts(
                 created_at,
                 updated_at,
             ) = row?;
+            let gen_val = u64::try_from(generation)
+                .map_err(|_| Error::DbState("数据库中的尝试实例代次非法".into()))?;
             let num = u32::try_from(attempt_number)
                 .map_err(|_| Error::DbState("数据库中的尝试编号非法".into()))?;
             out.push(WorkflowAttempt {
                 id: AttemptId::parse(id)?,
                 run_id: WorkflowRunId::parse(run_id)?,
                 step_id: StepId::parse(step_id)?,
+                work_instance_generation: InstanceGeneration::new(gen_val)?,
                 attempt_number: num,
                 assistant_id: assistant_id.map(AssistantId::parse).transpose()?,
                 assignment_id: assignment_id.map(AssignmentId::parse).transpose()?,
@@ -1916,8 +2131,8 @@ pub fn list_approvals(
 ) -> Result<Vec<ApprovalDecision>> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
-                    operation_id, capability_id, target_summary, target_revision,
+            "SELECT id, work_id, work_instance_id, work_instance_generation, run_id, step_id,
+                    attempt_id, operation_id, capability_id, target_summary, target_revision,
                     approval_mode, outcome, decided_by, reason, idempotency_key,
                     created_at, decided_at
              FROM harness_approvals
@@ -1929,7 +2144,7 @@ pub fn list_approvals(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
@@ -1938,11 +2153,12 @@ pub fn list_approvals(
                 r.get::<_, String>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, String>(11)?,
-                r.get::<_, Option<String>>(12)?,
+                r.get::<_, String>(12)?,
                 r.get::<_, Option<String>>(13)?,
-                r.get::<_, String>(14)?,
+                r.get::<_, Option<String>>(14)?,
                 r.get::<_, String>(15)?,
-                r.get::<_, Option<String>>(16)?,
+                r.get::<_, String>(16)?,
+                r.get::<_, Option<String>>(17)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -1951,6 +2167,7 @@ pub fn list_approvals(
                 id,
                 work_id,
                 work_instance_id,
+                generation,
                 run_id,
                 step_id,
                 attempt_id,
@@ -1966,10 +2183,13 @@ pub fn list_approvals(
                 created_at,
                 decided_at,
             ) = row?;
+            let gen_val = u64::try_from(generation)
+                .map_err(|_| Error::DbState("数据库中的审批实例代次非法".into()))?;
             out.push(ApprovalDecision {
                 id: ApprovalDecisionId::parse(id)?,
                 work_id: WorkId::parse(work_id)?,
                 work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                work_instance_generation: InstanceGeneration::new(gen_val)?,
                 run_id: WorkflowRunId::parse(run_id)?,
                 step_id: StepId::parse(step_id)?,
                 attempt_id: AttemptId::parse(attempt_id)?,
@@ -1998,8 +2218,8 @@ pub fn list_change_sets(
 ) -> Result<Vec<ChangeSet>> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
-                    target_path, operation_kind, base_hash, snapshot_id,
+            "SELECT id, work_id, work_instance_id, work_instance_generation, run_id, step_id,
+                    attempt_id, target_path, operation_kind, base_hash, snapshot_id,
                     idempotency_key, status, created_at, updated_at
              FROM harness_change_sets
              WHERE work_id = ?1 AND run_id = ?2
@@ -2010,17 +2230,18 @@ pub fn list_change_sets(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, String>(7)?,
                 r.get::<_, String>(8)?,
-                r.get::<_, Option<String>>(9)?,
-                r.get::<_, String>(10)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(10)?,
                 r.get::<_, String>(11)?,
                 r.get::<_, String>(12)?,
                 r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -2029,6 +2250,7 @@ pub fn list_change_sets(
                 id,
                 work_id,
                 work_instance_id,
+                generation,
                 run_id,
                 step_id,
                 attempt_id,
@@ -2041,10 +2263,89 @@ pub fn list_change_sets(
                 created_at,
                 updated_at,
             ) = row?;
+            let gen_val = u64::try_from(generation)
+                .map_err(|_| Error::DbState("数据库中的变更集实例代次非法".into()))?;
             out.push(ChangeSet {
                 id: ChangeSetId::parse(id)?,
                 work_id: WorkId::parse(work_id)?,
                 work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                work_instance_generation: InstanceGeneration::new(gen_val)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_id: AttemptId::parse(attempt_id)?,
+                target_path,
+                operation_kind,
+                base_hash,
+                snapshot_id,
+                idempotency_key: IdempotencyKey::parse(idempotency_key)?,
+                status: parse_change_set_status(&status)?,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 列出作品下所有处于 `reconciling`（结果未知待对账）状态的变更集。
+pub fn list_reconciling_change_sets(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+) -> Result<Vec<ChangeSet>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, work_instance_id, work_instance_generation, run_id, step_id,
+                    attempt_id, target_path, operation_kind, base_hash, snapshot_id,
+                    idempotency_key, status, created_at, updated_at
+             FROM harness_change_sets
+             WHERE work_id = ?1 AND status = 'reconciling'
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([expected_work_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                work_instance_id,
+                generation,
+                run_id,
+                step_id,
+                attempt_id,
+                target_path,
+                operation_kind,
+                base_hash,
+                snapshot_id,
+                idempotency_key,
+                status,
+                created_at,
+                updated_at,
+            ) = row?;
+            let gen_val = u64::try_from(generation)
+                .map_err(|_| Error::DbState("数据库中的变更集实例代次非法".into()))?;
+            out.push(ChangeSet {
+                id: ChangeSetId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                work_instance_generation: InstanceGeneration::new(gen_val)?,
                 run_id: WorkflowRunId::parse(run_id)?,
                 step_id: StepId::parse(step_id)?,
                 attempt_id: AttemptId::parse(attempt_id)?,
@@ -2379,6 +2680,66 @@ mod tests {
     }
 
     #[test]
+    fn paged_threads_and_goal_revisions_are_scoped() {
+        let db = WorkDb::open_in_memory().unwrap();
+        let work_a = WorkId::parse("wrk_alpha").unwrap();
+        let other = WorkId::parse("wrk_beta").unwrap();
+        for i in 0..105 {
+            let raw = serde_json::json!({"req":{"id":format!("thread_{i:03}"),"workId":work_a.as_str()},"revision":1});
+            save_desk_thread(&db, &work_a, &raw.to_string()).unwrap();
+        }
+        let page = page_desk_threads(&db, &work_a, 0).unwrap();
+        let rest = page_desk_threads(&db, &work_a, 100).unwrap();
+        assert_eq!((page.len(), rest.len()), (100, 5));
+        assert!(rest.iter().all(|r| !page.contains(r)));
+        let run_id = WorkflowRunId::generate();
+        let inst_1 = WorkInstanceId::parse("wki_test").unwrap();
+        let run = WorkflowRun {
+            id: run_id.clone(),
+            work_id: work_a.clone(),
+            work_instance_id: inst_1.clone(),
+            work_instance_generation: InstanceGeneration::INITIAL,
+            workflow_definition_id: None,
+            definition_revision: None,
+            thread_id: None,
+            goal_id: None,
+            goal_revision: Revision::INITIAL,
+            goal_text: "核对第十四章借书卡去向".into(),
+            baseline: WorkflowBaseline {
+                work_id: work_a.clone(),
+                work_revision: Revision::INITIAL,
+                branch: "main".into(),
+                cutoff_chapter: Some("正文/14-还书.md".into()),
+                captured_at: "2026-12-29T00:00:00Z".into(),
+            },
+            status: WorkflowRunStatus::Planned,
+            checkpoint_seq: 0,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        };
+        create_workflow_run(&db, &work_a, &run).unwrap();
+
+        let before = &run.goal_text;
+        let now = &run.updated_at;
+        assert!(revise_goal(&db, &other, &run_id, before, "新目标", now).is_err());
+        revise_goal(&db, &work_a, &run_id, before, "新目标", now).unwrap();
+        assert!(revise_goal(&db, &work_a, &run_id, before, "旧视图提交", now).is_err());
+        let saved = get_workflow_run(&db, &work_a, &run_id).unwrap().unwrap();
+        assert_eq!(saved.goal_revision.value(), 2);
+        assert_eq!(saved.goal_text, "新目标");
+        let prior: String = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT goal_text FROM workflow_goal_history WHERE run_id=?1",
+                    [run_id.as_str()],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(&prior, before);
+    }
+
+    #[test]
     fn recovers_run_after_reopen_marks_unknown_attempts_and_deduplicates_events() {
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("project.db");
@@ -2495,6 +2856,7 @@ mod tests {
                 id: attempt_id.clone(),
                 run_id: run_id.clone(),
                 step_id: step_id.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
                 attempt_number: 1,
                 assistant_id: Some(asg.assistant_id.clone()),
                 assignment_id: Some(asg.id.clone()),

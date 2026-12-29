@@ -16,6 +16,8 @@ export type SettingsSectionId =
   | "web_search"
   | "privacy"
   | "updates"
+  | "assistant_lib"
+  | "role_templates"
   | "agents";
 
 export type SettingsScope = "studio" | "book";

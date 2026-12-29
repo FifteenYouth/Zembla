@@ -177,6 +177,12 @@
 .preferences-links [data-section="agents"] {
   --ic: #ee5276;
 }
+.preferences-links [data-section="assistant_lib"] {
+  --ic: #d96b43;
+}
+.preferences-links [data-section="role_templates"] {
+  --ic: #6366f1;
+}
 .preferences-links [data-section="web_search"] {
   --ic: #17a9c7;
 }

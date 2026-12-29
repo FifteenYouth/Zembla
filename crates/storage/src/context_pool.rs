@@ -200,6 +200,16 @@ pub fn upsert_work_memory(
         "excludedInCurrentScope": record.excluded_in_current_scope,
     }))?;
     db.with_conn(|conn| {
+        let existing_status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM work_memory_entries WHERE id = ?1",
+                [record.entry.id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing_status.as_deref() == Some("forgotten") {
+            return Err(Error::Conflict("已遗忘的记忆条目禁止复活。".into()));
+        }
         conn.execute(
             "INSERT INTO work_memory_entries (
                 id, work_id, scope_kind, owner_id, topic, statement, source_kind,
@@ -645,8 +655,7 @@ pub fn query_scoped_index(
                 continue;
             }
             let disclosure = disclosure_raw.and_then(|n| u32::try_from(n).ok());
-            if visibility.blind_read
-                && let (Some(cutoff), Some(disc)) = (cutoff_chapter_order, disclosure)
+            if let (Some(cutoff), Some(disc)) = (cutoff_chapter_order, disclosure)
                 && disc > cutoff
             {
                 continue;
@@ -692,12 +701,11 @@ pub fn read_verified_excerpt(
             "目标文件不在当前可见范围或作品边界内，拒绝核读。".into(),
         ));
     }
-    if visibility.blind_read
-        && let (Some(cutoff), Some(ch)) = (cutoff_chapter_order, chapter_order)
+    if let (Some(cutoff), Some(ch)) = (cutoff_chapter_order, chapter_order)
         && ch > cutoff
     {
         return Err(Error::InvalidPath(
-            "目标章节超过盲读截止点，拒绝核读。".into(),
+            "目标章节超过剧情披露截止点，拒绝核读。".into(),
         ));
     }
     let wp = WorkPath::new(relative_path)?;
@@ -717,8 +725,13 @@ pub fn read_verified_excerpt(
     })
 }
 
-/// 持久化 `ContextSnapshot`。
+/// 持久化 `ContextSnapshot`（校验快照与可见范围的作品归属一致）。
 pub fn save_context_snapshot(db: &WorkDb, snapshot: &ContextSnapshot) -> Result<()> {
+    if snapshot.work_id != snapshot.visibility.work_id {
+        return Err(Error::InvalidPath(
+            "上下文快照与可见范围所属作品不一致，拒绝保存。".into(),
+        ));
+    }
     let work_rev = i64::try_from(snapshot.work_revision.value())
         .map_err(|_| Error::DbState("作品版本号溢出".into()))?;
     let visibility_json = serde_json::to_string(&snapshot.visibility)?;
@@ -757,6 +770,29 @@ pub fn save_prompt_assembly(
     let budget_json = serde_json::to_string(&manifest.budget)?;
     let segments_json = serde_json::to_string(&manifest.segments)?;
     db.with_conn(|conn| {
+        if let Some(att_id) = attempt_id {
+            let row: Option<(String, String, String)> = conn
+                .query_row(
+                    "SELECT r.work_id, a.run_id, a.step_id
+                     FROM workflow_attempts a
+                     JOIN workflow_runs r ON r.id = a.run_id
+                     WHERE a.id = ?1",
+                    [att_id.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((att_work, att_run, att_step)) = row else {
+                return Err(Error::InvalidPath("装配清单关联的尝试不存在。".into()));
+            };
+            if att_work != work_id.as_str()
+                || run_id.is_some_and(|r| r.as_str() != att_run)
+                || step_id.is_some_and(|s| s.as_str() != att_step)
+            {
+                return Err(Error::InvalidPath(
+                    "装配清单与尝试所属作品、运行或步骤不匹配。".into(),
+                ));
+            }
+        }
         conn.execute(
             "INSERT INTO harness_prompt_assemblies (
                 id, work_id, run_id, step_id, attempt_id, protocol_revision,

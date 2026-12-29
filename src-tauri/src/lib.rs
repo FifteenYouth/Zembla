@@ -320,6 +320,7 @@ pub fn build_bindings() -> tauri_specta::Builder<tauri::Wry> {
             commands::harness::harness_create_assignment,
             commands::harness::harness_create_workflow_run,
             commands::harness::harness_control_run,
+            commands::harness::harness_revise_goal,
             commands::harness::harness_answer_question,
             commands::harness::harness_desk_threads,
             commands::harness::harness_save_desk_thread,

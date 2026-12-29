@@ -10,6 +10,10 @@ const tr = zhCN.harness.contextRing;
 
 export function ContextWindowPopover({
   activePath,
+  reservedOutput,
+  sources,
+  draftSources,
+  onRemoveSource,
   model,
   breakdown,
   telemetry,
@@ -20,6 +24,10 @@ export function ContextWindowPopover({
   onCompact,
 }: {
   activePath: string | null;
+  reservedOutput?: number;
+  sources?: string[];
+  draftSources?: string[];
+  onRemoveSource?: (i: number) => void;
   model: string;
   breakdown: ContextBreakdown;
   telemetry: SessionTelemetry;
@@ -146,6 +154,28 @@ export function ContextWindowPopover({
               <span className="truncate">{activePath}</span>
             </div>
           )}
+          {sources && (
+            <small>
+              {telemetry.reported ? zhCN.desk.realUsage : zhCN.desk.estimatedUsage} ·{" "}
+              {breakdown.thresholdPercent}%
+            </small>
+          )}
+          {(!!sources?.length || !!draftSources?.length) && (
+            <details>
+              <summary>{zhCN.desk.material}</summary>
+              {sources?.map((s, i) => (
+                <div key={i}>{s}</div>
+              ))}
+              {draftSources?.map((s, i) => (
+                <div key={i}>
+                  {s}
+                  <button type="button" onClick={() => onRemoveSource?.(i)}>
+                    {zhCN.desk.remove}
+                  </button>
+                </div>
+              ))}
+            </details>
+          )}
           <div className="context-balance">
             <strong data-limit={nearLimit}>{clampedPct}%</strong>
             <span className="truncate" title={model}>
@@ -179,7 +209,7 @@ export function ContextWindowPopover({
             <span>{tr.reservedOutput}</span>
             <span>
               {formatCompactTokens(
-                Math.max(0, breakdown.limitTokens - breakdown.usedTokens),
+                reservedOutput ?? Math.max(0, breakdown.limitTokens - breakdown.usedTokens),
               )}
             </span>
           </div>

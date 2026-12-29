@@ -798,6 +798,8 @@ pub(crate) struct PendingChange {
     path: WorkPath,
     area: conversations::Area,
     change: PendingAction,
+    work_id: String,
+    instance_generation: u64,
     db: Weak<WorkDb>,
 }
 
@@ -2095,6 +2097,8 @@ pub async fn agent_propose_change(
                 path: file,
                 area,
                 change,
+                work_id: work.manifest().id.clone(),
+                instance_generation: work.instance_generation().value(),
                 db: Arc::downgrade(work.db()),
             },
         );
@@ -2124,6 +2128,8 @@ pub async fn agent_apply_change(
             .get(&change_id)
             .filter(|proposal| {
                 (proposal.area == area || proposal.area == conversations::Area::Guide)
+                    && proposal.work_id == work.manifest().id
+                    && proposal.instance_generation == work.instance_generation().value()
                     && proposal.db.ptr_eq(&Arc::downgrade(work.db()))
             })
             .ok_or_else(|| AppError::new(ErrorCode::NotFound, "文稿提议已失效，请重新生成。"))?;

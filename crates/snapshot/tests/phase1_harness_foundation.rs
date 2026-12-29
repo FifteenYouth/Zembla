@@ -178,6 +178,7 @@ fn phase1_idempotent_approval_commit_with_snapshot_and_cross_work_denial() {
             id: attempt_id.clone(),
             run_id: run_id.clone(),
             step_id: step_id.clone(),
+            work_instance_generation: InstanceGeneration::INITIAL,
             attempt_number: 1,
             assistant_id: None,
             assignment_id: None,
@@ -201,6 +202,7 @@ fn phase1_idempotent_approval_commit_with_snapshot_and_cross_work_denial() {
         id: cs_id.clone(),
         work_id: book_a.work_id.clone(),
         work_instance_id: inst_a.clone(),
+        work_instance_generation: InstanceGeneration::INITIAL,
         run_id: run_id.clone(),
         step_id: step_id.clone(),
         attempt_id: attempt_id.clone(),
@@ -235,6 +237,7 @@ fn phase1_idempotent_approval_commit_with_snapshot_and_cross_work_denial() {
         id: approval_id.clone(),
         work_id: book_a.work_id.clone(),
         work_instance_id: inst_a.clone(),
+        work_instance_generation: InstanceGeneration::INITIAL,
         run_id: run_id.clone(),
         step_id: step_id.clone(),
         attempt_id: attempt_id.clone(),
@@ -599,6 +602,7 @@ fn phase1_crash_reconcile_stale_guard_reassign_and_cancel_propagation() {
                 id: attempt_1_id.clone(),
                 run_id: run_id.clone(),
                 step_id: step_edit_id.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
                 attempt_number: 1,
                 assistant_id: Some(writer_1.clone()),
                 assignment_id: Some(asg_1),
@@ -620,6 +624,7 @@ fn phase1_crash_reconcile_stale_guard_reassign_and_cancel_propagation() {
                 id: cs_crash_id.clone(),
                 work_id: book.work_id.clone(),
                 work_instance_id: inst_1.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
                 run_id: run_id.clone(),
                 step_id: step_edit_id.clone(),
                 attempt_id: attempt_1_id.clone(),
@@ -655,6 +660,7 @@ fn phase1_crash_reconcile_stale_guard_reassign_and_cancel_propagation() {
                 id: cs_stale_id.clone(),
                 work_id: book.work_id.clone(),
                 work_instance_id: inst_1.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
                 run_id: run_id.clone(),
                 step_id: step_edit_id.clone(),
                 attempt_id: attempt_1_id.clone(),
@@ -695,6 +701,7 @@ fn phase1_crash_reconcile_stale_guard_reassign_and_cancel_propagation() {
                 id: attempt_2_id.clone(),
                 run_id: run_id.clone(),
                 step_id: step_edit_id.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
                 attempt_number: 2,
                 assistant_id: Some(writer_2.clone()),
                 assignment_id: Some(asg_2),
@@ -858,4 +865,309 @@ fn phase1_crash_reconcile_stale_guard_reassign_and_cancel_propagation() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn r0_generation_binding_revoked_approval_and_crash_reconcile() {
+    let book_a = setup_work("甲书同名", "正文/01-开篇.md", "# 开篇\n\n甲书原文。\n");
+    let book_b = setup_work("乙书同名", "正文/01-开篇.md", "# 开篇\n\n乙书原文。\n");
+    let db_a = WorkDb::open(&book_a.db_path).unwrap();
+    let db_b = WorkDb::open(&book_b.db_path).unwrap();
+    let inst_1 = WorkInstanceId::generate();
+    let inst_2 = WorkInstanceId::generate();
+    let gen_1 = InstanceGeneration::INITIAL;
+    let gen_2 = gen_1.next().unwrap();
+
+    let run_id = WorkflowRunId::generate();
+    let step_id = StepId::generate();
+    let attempt_id = AttemptId::generate();
+    create_workflow_run(
+        &db_a,
+        &book_a.work_id,
+        &WorkflowRun {
+            id: run_id.clone(),
+            work_id: book_a.work_id.clone(),
+            work_instance_id: inst_1.clone(),
+            work_instance_generation: gen_1,
+            workflow_definition_id: None,
+            definition_revision: None,
+            thread_id: None,
+            goal_id: None,
+            goal_revision: Revision::INITIAL,
+            goal_text: "R0 核验".into(),
+            baseline: WorkflowBaseline {
+                work_id: book_a.work_id.clone(),
+                work_revision: Revision::INITIAL,
+                branch: "main".into(),
+                cutoff_chapter: None,
+                captured_at: "2026-12-29T00:00:00Z".into(),
+            },
+            status: WorkflowRunStatus::Running,
+            checkpoint_seq: 1,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    create_workflow_step(
+        &db_a,
+        &WorkflowStep {
+            id: step_id.clone(),
+            run_id: run_id.clone(),
+            step_key: "r0-step".into(),
+            title: "改开篇".into(),
+            work_role_id: None,
+            assignment_id: None,
+            depends_on: vec![],
+            status: StepStatus::Running,
+            wait_reason: None,
+            active_attempt_id: Some(attempt_id.clone()),
+            accepted_artifact_id: None,
+            revision: Revision::INITIAL,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    create_workflow_attempt(
+        &db_a,
+        &WorkflowAttempt {
+            id: attempt_id.clone(),
+            run_id: run_id.clone(),
+            step_id: step_id.clone(),
+            work_instance_generation: gen_1,
+            attempt_number: 1,
+            assistant_id: None,
+            assignment_id: None,
+            context_snapshot_id: None,
+            prompt_assembly_id: None,
+            tool_grant_id: None,
+            status: AttemptStatus::Delivering,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+
+    // 代次不匹配的 ChangeSet 拒绝落库
+    let wp = WorkPath::new("正文/01-开篇.md").unwrap();
+    let base_bytes = book_a.root.read(&wp).unwrap();
+    let base_hash = blake3::hash(&base_bytes).to_hex().to_string();
+    let wrong_gen_cs = ChangeSet {
+        id: ChangeSetId::generate(),
+        work_id: book_a.work_id.clone(),
+        work_instance_id: inst_1.clone(),
+        work_instance_generation: gen_2,
+        run_id: run_id.clone(),
+        step_id: step_id.clone(),
+        attempt_id: attempt_id.clone(),
+        target_path: "正文/01-开篇.md".into(),
+        operation_kind: "edit".into(),
+        base_hash: base_hash.clone(),
+        snapshot_id: None,
+        idempotency_key: IdempotencyKey::parse("cs:r0:wrong-gen").unwrap(),
+        status: ChangeSetStatus::Proposed,
+        created_at: "2026-12-29T00:00:01Z".into(),
+        updated_at: "2026-12-29T00:00:01Z".into(),
+    };
+    assert!(
+        create_change_set(
+            &db_a,
+            &book_a.work_id,
+            &wrong_gen_cs,
+            &json!({ "next_content": "# 开篇\n\n错代次。\n" }),
+        )
+        .is_err()
+    );
+
+    // 正常登记一条已批准但待提交的 ChangeSet + 一条仍 pending 的旧审批
+    let cs_id = ChangeSetId::generate();
+    create_change_set(
+        &db_a,
+        &book_a.work_id,
+        &ChangeSet {
+            id: cs_id.clone(),
+            work_instance_generation: gen_1,
+            idempotency_key: IdempotencyKey::parse("cs:r0:crash-approved").unwrap(),
+            status: ChangeSetStatus::Approved,
+            ..wrong_gen_cs
+        },
+        &json!({ "next_content": "# 开篇\n\n甲书新稿。\n" }),
+    )
+    .unwrap();
+    let apr_pending = ApprovalDecisionId::generate();
+    create_approval_request(
+        &db_a,
+        &book_a.work_id,
+        &ApprovalDecision {
+            id: apr_pending.clone(),
+            work_id: book_a.work_id.clone(),
+            work_instance_id: inst_1.clone(),
+            work_instance_generation: gen_1,
+            run_id: run_id.clone(),
+            step_id: step_id.clone(),
+            attempt_id: attempt_id.clone(),
+            operation_id: OperationId::generate(),
+            capability_id: CapabilityId::parse("cap_write_doc").unwrap(),
+            target_summary: "修改甲书开篇".into(),
+            target_revision: base_hash.clone(),
+            mode: ApprovalMode::Strict,
+            outcome: ApprovalOutcome::Pending,
+            decided_by: None,
+            reason: None,
+            idempotency_key: IdempotencyKey::parse("apr:r0:pending").unwrap(),
+            created_at: "2026-12-29T00:00:01Z".into(),
+            decided_at: None,
+        },
+    )
+    .unwrap();
+    let apr_revoked = ApprovalDecisionId::generate();
+    create_approval_request(
+        &db_a,
+        &book_a.work_id,
+        &ApprovalDecision {
+            id: apr_revoked.clone(),
+            work_id: book_a.work_id.clone(),
+            work_instance_id: inst_1.clone(),
+            work_instance_generation: gen_1,
+            run_id: run_id.clone(),
+            step_id: step_id.clone(),
+            attempt_id: attempt_id.clone(),
+            operation_id: OperationId::generate(),
+            capability_id: CapabilityId::parse("cap_write_doc").unwrap(),
+            target_summary: "撤权测试".into(),
+            target_revision: base_hash.clone(),
+            mode: ApprovalMode::Strict,
+            outcome: ApprovalOutcome::Pending,
+            decided_by: None,
+            reason: None,
+            idempotency_key: IdempotencyKey::parse("apr:r0:revoked").unwrap(),
+            created_at: "2026-12-29T00:00:01Z".into(),
+            decided_at: None,
+        },
+    )
+    .unwrap();
+    decide_approval(
+        &db_a,
+        &book_a.work_id,
+        &apr_revoked,
+        ApprovalOutcome::Approved,
+        "author",
+        None,
+        "2026-12-29T00:00:02Z",
+    )
+    .unwrap();
+    decide_approval(
+        &db_a,
+        &book_a.work_id,
+        &apr_revoked,
+        ApprovalOutcome::Revoked,
+        "author",
+        Some("撤销授权"),
+        "2026-12-29T00:00:03Z",
+    )
+    .unwrap();
+
+    // 撤权与切乙书都必须拒绝提交
+    let cap_a = full_write_cap_input(&book_a.work_id, &inst_1, gen_1);
+    let vis_a = MaterialVisibility {
+        work_id: book_a.work_id.clone(),
+        work_instance_id: inst_1.clone(),
+        allowed_prefixes: vec!["正文".into()],
+        cutoff_chapter: None,
+        blind_read: false,
+    };
+    assert!(
+        commit_change_set(HarnessCommitContext {
+            root: &book_a.root,
+            db: &db_a,
+            manifest: &book_a.manifest,
+            expected_work_id: &book_a.work_id,
+            expected_instance_id: &inst_1,
+            expected_generation: gen_1,
+            change_set_id: &cs_id,
+            capability_input: &cap_a,
+            visibility: &vis_a,
+            approval_mode: ApprovalMode::Strict,
+            approval_decision_id: Some(&apr_revoked),
+            auto_verdict: None,
+            committed_at: "2026-12-29T00:00:04Z",
+        })
+        .is_err()
+    );
+    assert!(
+        commit_change_set(HarnessCommitContext {
+            root: &book_b.root,
+            db: &db_b,
+            manifest: &book_b.manifest,
+            expected_work_id: &book_b.work_id,
+            expected_instance_id: &inst_1,
+            expected_generation: gen_1,
+            change_set_id: &cs_id,
+            capability_input: &full_write_cap_input(&book_b.work_id, &inst_1, gen_1),
+            visibility: &vis_a,
+            approval_mode: ApprovalMode::Full,
+            approval_decision_id: None,
+            auto_verdict: None,
+            committed_at: "2026-12-29T00:00:04Z",
+        })
+        .is_err()
+    );
+    assert_eq!(
+        book_b.root.read(&wp).unwrap(),
+        "# 开篇\n\n乙书原文。\n".as_bytes()
+    );
+
+    // 模拟写后回执前崩溃：先写入磁盘与 1 次写前快照，数据库仍停在 Approved
+    save_file(
+        &book_a.root,
+        &db_a,
+        &book_a.manifest,
+        &wp,
+        "# 开篇\n\n甲书新稿。\n",
+        &base_hash,
+    )
+    .unwrap();
+    let rec = reconcile_interrupted_runs(&db_a, &book_a.work_id, &inst_2, "2026-12-29T01:00:00Z")
+        .unwrap();
+    assert_eq!(rec.approvals_expired, 1);
+    assert_eq!(rec.change_sets_marked_reconciling, 1);
+
+    let verdict = reconcile_change_set(
+        &book_a.root,
+        &db_a,
+        &book_a.work_id,
+        &cs_id,
+        "2026-12-29T01:00:01Z",
+    )
+    .unwrap();
+    assert_eq!(verdict, ChangeSetReconcileVerdict::AlreadyAppliedOnDisk);
+
+    // 再次提交返回 AlreadyApplied，绝不二次写盘或增建快照
+    let file_id = agent::document_id(&book_a.root, &db_a, &book_a.manifest, &wp).unwrap();
+    let snaps_before = list_snapshots(&db_a, &file_id).unwrap().len();
+    let second = commit_change_set(HarnessCommitContext {
+        root: &book_a.root,
+        db: &db_a,
+        manifest: &book_a.manifest,
+        expected_work_id: &book_a.work_id,
+        expected_instance_id: &inst_2,
+        expected_generation: gen_2,
+        change_set_id: &cs_id,
+        capability_input: &full_write_cap_input(&book_a.work_id, &inst_2, gen_2),
+        visibility: &MaterialVisibility {
+            work_instance_id: inst_2.clone(),
+            ..vis_a
+        },
+        approval_mode: ApprovalMode::Strict,
+        approval_decision_id: None,
+        auto_verdict: None,
+        committed_at: "2026-12-29T01:00:02Z",
+    })
+    .unwrap();
+    assert!(matches!(
+        second,
+        HarnessCommitOutcome::AlreadyApplied { .. }
+    ));
+    assert_eq!(list_snapshots(&db_a, &file_id).unwrap().len(), snaps_before);
 }

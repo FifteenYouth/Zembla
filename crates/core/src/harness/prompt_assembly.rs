@@ -592,18 +592,16 @@ pub fn assemble_prompt(
                 stripped_for_blind_read.push(format!("material:out_of_prefix:{}", mat.source_path));
                 continue;
             }
-            if vis.blind_read {
-                let past_cutoff = match (req.cutoff_chapter_order, mat.chapter_order) {
-                    (Some(cutoff), Some(ch)) => ch > cutoff,
-                    _ => false,
-                };
-                if past_cutoff || mat.spoiler_tagged {
-                    stripped_for_blind_read.push(format!(
-                        "material:past_cutoff_or_spoiler:{}",
-                        mat.evidence_id.as_str()
-                    ));
-                    continue;
-                }
+            let past_cutoff = match (req.cutoff_chapter_order, mat.chapter_order) {
+                (Some(cutoff), Some(ch)) => ch > cutoff,
+                _ => false,
+            };
+            if past_cutoff || (vis.blind_read && mat.spoiler_tagged) {
+                stripped_for_blind_read.push(format!(
+                    "material:past_cutoff_or_spoiler:{}",
+                    mat.evidence_id.as_str()
+                ));
+                continue;
             }
         }
 

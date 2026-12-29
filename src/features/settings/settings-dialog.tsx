@@ -1,3 +1,4 @@
+import {activeHarnessPrefs,DEFAULT_HARNESS_PREFS as harnessDefaults} from "../harness/store";
 import {
   BookOpen,
   Bot,
@@ -10,6 +11,7 @@ import {
   MessageSquare,
   Moon,
   Palette,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -17,10 +19,12 @@ import {
   Sparkles,
   Sun,
   Users,
+  Waypoints,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { zhCN } from "../../i18n/zh-CN";
+import { useDraggableFloat } from "../harness/use-draggable-float";
 import { useHarnessStore } from "../harness/store";
 import { AgentSettings } from "./agent-settings";
 import {
@@ -96,6 +100,22 @@ const NAV_SECTIONS: NavSectionDef[] = [
     subtitle: sr.pages.protection.subtitle,
     bookOverridable: false,
     Icon: HardDrive,
+  },
+  {
+    id: "assistant_lib",
+    group: "collaboration",
+    label: sr.pages.assistant_lib.label,
+    subtitle: sr.pages.assistant_lib.subtitle,
+    bookOverridable: false,
+    Icon: Users,
+  },
+  {
+    id: "role_templates",
+    group: "collaboration",
+    label: sr.pages.role_templates.label,
+    subtitle: sr.pages.role_templates.subtitle,
+    bookOverridable: false,
+    Icon: Waypoints,
   },
   {
     id: "chief",
@@ -179,7 +199,7 @@ type SearchEntry = {
   bookOverridable: boolean;
 };
 
-const SEARCH_ENTRIES: SearchEntry[] = [
+const searchCatalog:SearchEntry[] = [
   { id: "reopen", section: "general", label: t.reopen, keywords: "重开 启动 最近作品 reopen", bookOverridable: false },
   { id: "remember", section: "general", label: t.remember, keywords: "光标 阅读位置 进度 remember", bookOverridable: false },
   { id: "parent_dir", section: "general", label: t.parentDir, keywords: "新书 默认目录 folder", bookOverridable: false },
@@ -220,6 +240,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
   { id: "auto_update", section: "updates", label: t.autoUpdate, keywords: "自动更新 检查更新 版本 update", bookOverridable: false },
 ];
 
+const SEARCH_ENTRIES=searchCatalog.filter(e=>!(e.id in harnessDefaults)||activeHarnessPrefs.has(e.id));
 const palettes = [
   { label: t.light, Icon: Sun, ids: ["apricot", "bamboo", "glacier"] },
   { label: t.dark, Icon: Moon, ids: ["ember", "lagoon", "iris"] },
@@ -253,6 +274,10 @@ export function SettingsDialog({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const saving = usePreferences((s) => s.saving);
   const prefsSaving = useHarnessStore((s) => s.prefsSaving);
+  const { cardRef: floatRef, dragging, transformStyle, handleProps } = useDraggableFloat({
+    enabled: true,
+    padding: 8,
+  });
 
   useEffect(() => {
     void useHarnessStore.getState().loadPreferences();
@@ -370,10 +395,21 @@ export function SettingsDialog({
             searchInputRef.current?.focus();
           }
         }}
-        className="preferences-window"
+        className="preferences-window wb-settings-float"
+        data-dragging={dragging ? "true" : "false"}
+        style={transformStyle}
       >
         <nav aria-label={t.categories} className="preferences-nav">
-          <div className="preferences-title">
+          <div
+            className="preferences-title"
+            title={zhCN.harness.r3.dragHint}
+            ref={(el) => {
+              if (el?.closest("dialog")) {
+                floatRef.current = el.closest("dialog") as unknown as HTMLDivElement;
+              }
+            }}
+            {...handleProps}
+          >
             <button
               type="button"
               aria-label={t.close}
@@ -627,6 +663,8 @@ export function SettingsDialog({
                     />
                   )}
                   {section === "updates" && <UpdatesPage />}
+                  {section === "assistant_lib" && <AssistantLibrarySettingsPage />}
+                  {section === "role_templates" && <RoleTemplatesSettingsPage />}
                   {section === "agents" && agentsMounted && (
                     <AgentSettings subtab={agentSubtab} onSubtabChange={setAgentSubtab} />
                   )}
@@ -743,6 +781,244 @@ function PaletteSettings({ groupId }: { groupId: string }) {
         >
           {t.resetTheme}
         </button>
+      </div>
+    </div>
+  );
+}
+
+function AssistantLibrarySettingsPage() {
+  const tr = zhCN.harness.r3;
+  const studio = useHarnessStore((s) => s.studio);
+  const workOverviews = useHarnessStore((s) => s.workOverviews);
+  const addAssistant = useHarnessStore((s) => s.addAssistant);
+  const editAssistant = useHarnessStore((s) => s.editAssistant);
+  const loading = useHarnessStore((s) => s.loading);
+  const assistants = studio?.assistants ?? [];
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [persona, setPersona] = useState("");
+  const [instructions, setInstructions] = useState("");
+
+  function countSeatedBooks(astId: string): number {
+    let count = 0;
+    for (const overview of Object.values(workOverviews)) {
+      if (overview.assignments.some((a) => a.assistant_id === astId && a.status === "active")) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function startCreate(seed?: { name: string; persona: string; instructions: string }) {
+    setEditingId("");
+    setName(seed ? `${seed.name} · 副本` : "");
+    setPersona(seed?.persona ?? "");
+    setInstructions(seed?.instructions ?? "");
+  }
+
+  function startEdit(astId: string) {
+    const ast = assistants.find((a) => a.id === astId);
+    if (!ast) return;
+    setEditingId(ast.id);
+    setName(ast.display_name);
+    setPersona(ast.personal_persona ?? "");
+    setInstructions(ast.personal_instructions ?? "");
+  }
+
+  async function save() {
+    if (!name.trim()) return;
+    if (editingId) {
+      await editAssistant(editingId, name.trim(), instructions, persona);
+    } else {
+      await addAssistant(name.trim(), instructions);
+    }
+    if (!useHarnessStore.getState().error) setEditingId(null);
+  }
+
+  return (
+    <div className="wb-settings-assets">
+      <div className="wb-settings-assets-head">
+        <button type="button" className="agent-btn-primary" onClick={() => startCreate()}>
+          <Plus size={14} />
+          {tr.assistantLibCreate}
+        </button>
+      </div>
+
+      {editingId !== null && (
+        <form
+          className="wb-settings-asset-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <label>
+            {zhCN.desk.personName}
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={zhCN.desk.personName}
+            />
+          </label>
+          {editingId && (
+            <small className="text-ink-faint">
+              {tr.assistantLibEditImpact(countSeatedBooks(editingId))}
+            </small>
+          )}
+          <label>
+            {tr.assistantLibPersona}
+            <textarea
+              rows={3}
+              value={persona}
+              onChange={(e) => setPersona(e.target.value)}
+              placeholder={tr.assistantLibPersona}
+            />
+          </label>
+          <label>
+            {tr.assistantLibInstructions}
+            <textarea
+              rows={3}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              placeholder={zhCN.desk.voice}
+            />
+          </label>
+          <div className="wb-controls justify-end">
+            <button type="button" className="agent-btn" onClick={() => setEditingId(null)}>
+              {zhCN.desk.cancel}
+            </button>
+            <button type="submit" className="agent-btn-primary" disabled={!name.trim() || loading}>
+              {zhCN.desk.save}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="wb-library">
+        {assistants.map((ast) => {
+          const isDefault = studio?.default_assistant_id === ast.id;
+          const bookCount = countSeatedBooks(ast.id);
+          return (
+            <article key={ast.id}>
+              <i>{ast.display_name.slice(0, 1)}</i>
+              <div>
+                <strong>
+                  {ast.display_name}
+                  {isDefault && <span className="wb-pill-soft ml-2">{tr.assistantLibDefault}</span>}
+                </strong>
+                <small>{tr.assistantLibEditImpact(bookCount)}</small>
+                <p>{ast.personal_persona || ast.personal_instructions || tr.noBioYet}</p>
+              </div>
+              <div className="wb-controls">
+                <button type="button" onClick={() => startEdit(ast.id)}>
+                  {zhCN.desk.edit}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    startCreate({
+                      name: ast.display_name,
+                      persona: ast.personal_persona ?? "",
+                      instructions: ast.personal_instructions ?? "",
+                    })
+                  }
+                >
+                  {tr.assistantLibDuplicate}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+        {assistants.length === 0 && <p>{tr.assistantLibEmpty}</p>}
+      </div>
+    </div>
+  );
+}
+
+function RoleTemplatesSettingsPage() {
+  const tr = zhCN.harness.r3;
+  const templates = useHarnessStore((s) => s.roleTemplates);
+  const loadRoleTemplates = useHarnessStore((s) => s.loadRoleTemplates);
+  const addRoleTemplate = useHarnessStore((s) => s.addRoleTemplate);
+  const loading = useHarnessStore((s) => s.loading);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [resp, setResp] = useState("");
+  const [deliv, setDeliv] = useState("");
+  const [prompt, setPrompt] = useState("");
+
+  useEffect(() => {
+    void loadRoleTemplates();
+  }, [loadRoleTemplates]);
+
+  return (
+    <div className="wb-settings-assets">
+      <div className="wb-settings-assets-head">
+        <button type="button" className="agent-btn-primary" onClick={() => setCreating(true)}>
+          <Plus size={14} />
+          {tr.roleTemplatesCreate}
+        </button>
+      </div>
+
+      {creating && (
+        <form
+          className="wb-settings-asset-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name.trim()) return;
+            void addRoleTemplate(name.trim(), "standard", resp, prompt, deliv).then(() => {
+              if (!useHarnessStore.getState().error) {
+                setCreating(false);
+                setName("");
+                setResp("");
+                setDeliv("");
+                setPrompt("");
+              }
+            });
+          }}
+        >
+          <label>
+            {zhCN.harness.roleWorkbench.fields.roleName}
+            <input required value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label>
+            {zhCN.harness.roleWorkbench.fields.roleResp}
+            <textarea rows={2} value={resp} onChange={(e) => setResp(e.target.value)} />
+          </label>
+          <label>
+            {zhCN.harness.roleWorkbench.fields.roleDeliverable}
+            <input value={deliv} onChange={(e) => setDeliv(e.target.value)} />
+          </label>
+          <label>
+            {zhCN.harness.roleWorkbench.fields.rolePrompt}
+            <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          </label>
+          <div className="wb-controls justify-end">
+            <button type="button" className="agent-btn" onClick={() => setCreating(false)}>
+              {zhCN.desk.cancel}
+            </button>
+            <button type="submit" className="agent-btn-primary" disabled={!name.trim() || loading}>
+              {zhCN.desk.save}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="wb-library">
+        {templates.map((tpl) => (
+          <article key={tpl.id}>
+            <i>{tpl.name.slice(0, 1)}</i>
+            <div>
+              <strong>{tpl.name}</strong>
+              <small>
+                {tpl.source} · v{tpl.revision}
+              </small>
+              <p>{tpl.responsibilities}</p>
+            </div>
+          </article>
+        ))}
+        {templates.length === 0 && <p>{tr.roleTemplatesEmpty}</p>}
       </div>
     </div>
   );

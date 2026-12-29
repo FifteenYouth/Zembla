@@ -6,13 +6,17 @@ use crate::{
     work_session::{OpenError, WorkSession},
 };
 use std::{fs::File, io, path::PathBuf, sync::Arc};
-use zembla_core::work::Manifest;
+use zembla_core::{
+    harness::ids::{InstanceGeneration, WorkInstanceId},
+    work::Manifest,
+};
 
 /// 每个应用实例至多持有一个作品；失败时保留原会话。
 #[derive(Debug, Default)]
 pub struct WorkManager {
     active: Option<WorkSession>,
     active_path: Option<PathBuf>,
+    next_generation: u64,
 }
 
 /// 已打开作品的信息。记录最近作品失败不会使打开失败。
@@ -57,7 +61,20 @@ impl WorkManager {
         init_db: impl FnOnce(&Manifest) -> Result<Arc<WorkDb>, OpenError>,
         settings: &SettingsStore,
     ) -> Result<OpenedWork, OpenError> {
-        let session = WorkSession::try_open_with_db(lock_file, load_manifest, init_db)?;
+        let next_gen_num = self
+            .next_generation
+            .checked_add(1)
+            .ok_or_else(|| OpenError::Storage(crate::Error::DbState("作品实例代次溢出".into())))?;
+        let generation = InstanceGeneration::new(next_gen_num)
+            .map_err(|e| OpenError::Storage(crate::Error::from(e)))?;
+        let instance_id = WorkInstanceId::generate();
+        let session = WorkSession::try_open_with_db_and_generation(
+            lock_file,
+            load_manifest,
+            init_db,
+            instance_id,
+            generation,
+        )?;
         let manifest = session.manifest();
         let id = manifest.id.clone();
         let title = manifest.title.clone();
@@ -70,6 +87,7 @@ impl WorkManager {
                 extra: Default::default(),
             })
             .is_ok();
+        self.next_generation = next_gen_num;
         self.active_path = Some(PathBuf::from(&path));
         self.active = Some(session);
         Ok(OpenedWork {
@@ -201,5 +219,41 @@ mod tests {
             .unwrap();
         assert!(!opened.recent_saved && manager.active().is_some());
         assert_eq!(fs::read(path).unwrap(), b"broken");
+    }
+    #[test]
+    fn reopen_increments_instance_generation_and_failed_open_keeps_previous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(tmp.path().join("settings.json"));
+        let lock = tmp.path().join("book.lock");
+        let mut manager = WorkManager::new();
+        manager
+            .open("book".into(), file(&lock), || Ok(manifest()), &settings)
+            .unwrap();
+        let first_id = manager.active().unwrap().instance_id().clone();
+        let first_gen = manager.active().unwrap().instance_generation();
+        assert_eq!(first_gen, InstanceGeneration::INITIAL);
+
+        let bad_lock = tmp.path().join("bad.lock");
+        assert!(
+            manager
+                .open(
+                    "bad".into(),
+                    file(&bad_lock),
+                    || Ok(b"invalid".to_vec()),
+                    &settings
+                )
+                .is_err()
+        );
+        assert_eq!(manager.active().unwrap().instance_id(), &first_id);
+        assert_eq!(manager.active().unwrap().instance_generation(), first_gen);
+
+        manager.close();
+        manager
+            .open("book".into(), file(&lock), || Ok(manifest()), &settings)
+            .unwrap();
+        let second_id = manager.active().unwrap().instance_id().clone();
+        let second_gen = manager.active().unwrap().instance_generation();
+        assert_ne!(second_id, first_id);
+        assert_eq!(second_gen.value(), first_gen.value() + 1);
     }
 }

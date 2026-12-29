@@ -1,4 +1,4 @@
-import {pick} from "./desk-actions";
+import { pick } from "./desk-actions";
 /**
  * 本书分工与请求装配工作台（交互逻辑取自 `role-lab.html` / `studio-experience-lab.html` / `memory-lab.html`，
  * 视觉严格沿用微火原生 Mac 实色层级与语义变量）。
@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   BookOpen,
   EyeOff,
+  Maximize2,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -32,9 +33,13 @@ type WorkbenchTab = "role" | "assistant" | "assignment" | "materials";
 export function RoleWorkbench({
   work,
   onBackToChat,
+  floating = false,
+  onToggleFullscreen,
 }: {
   work: WorkInfo;
   onBackToChat: () => void;
+  floating?: boolean;
+  onToggleFullscreen?: (() => void) | undefined;
 }) {
   const studio = useHarnessStore((s) => s.studio);
   const overview = useHarnessStore((s) => s.workOverviews[work.id]);
@@ -69,7 +74,7 @@ export function RoleWorkbench({
     undefined,
   );
   const [addingAssistant, setAddingAssistant] = useState(false);
-  const [previewVisible,showPreview]=useState(false);
+  const [previewVisible, showPreview] = useState(false);
   const [notice, setNotice] = useState("");
 
   const activeRole: HarnessWorkRole | null =
@@ -89,7 +94,9 @@ export function RoleWorkbench({
     null;
 
   // 表单草稿状态（以选中对象 key 重置）
-  const roleFormKey = activeRole ? `${activeRole.id}:${activeRole.name}:${activeRole.responsibilities}` : "none";
+  const roleFormKey = activeRole
+    ? `${activeRole.id}:${activeRole.name}:${activeRole.responsibilities}`
+    : "none";
   const [draftRoleKey, setDraftRoleKey] = useState(roleFormKey);
   const [roleName, setRoleName] = useState(activeRole?.name ?? "");
   const [roleResp, setRoleResp] = useState(activeRole?.responsibilities ?? "");
@@ -110,10 +117,12 @@ export function RoleWorkbench({
     : "none";
   const [draftAstKey, setDraftAstKey] = useState(astFormKey);
   const [astName, setAstName] = useState(activeAssistant?.display_name ?? "");
+  const [persona, setPersona] = useState(activeAssistant?.personal_persona ?? "");
   const [astInst, setAstInst] = useState(activeAssistant?.personal_instructions ?? "");
   if (draftAstKey !== astFormKey) {
     setDraftAstKey(astFormKey);
     setAstName(activeAssistant?.display_name ?? "");
+    setPersona(activeAssistant?.personal_persona ?? "");
     setAstInst(activeAssistant?.personal_instructions ?? "");
   }
 
@@ -180,6 +189,7 @@ export function RoleWorkbench({
             personal_instructions: astInst,
           }
         : null,
+      persona,
       fallbackAssistantName: "未指派",
       assignment: simulateCrossBook ? null : (roleAssignments[0] ?? null),
       taskType: stage === "review" ? "review" : "draft",
@@ -228,6 +238,7 @@ export function RoleWorkbench({
     roleDeliv,
     astName,
     astInst,
+    persona,
     stage,
     simulateCrossBook,
     simulateBlindRead,
@@ -308,26 +319,56 @@ export function RoleWorkbench({
     <section
       className="flex min-h-0 flex-1 flex-col bg-bg text-ink"
       data-role-workbench=""
+      data-floating-workbench={floating ? "" : undefined}
       data-workbench-mode={tab}
     >
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-panel/60 px-5 py-3" data-workbench-header="">
+      <header
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-panel/60 px-5 py-3"
+        data-workbench-header=""
+      >
         <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onBackToChat}
-            className="agent-btn agent-btn-sm"
-          >
-            <ArrowLeft size={13} />
-            {trw.backToChat}
-          </button>
+          {!floating && (
+            <button type="button" onClick={onBackToChat} className="agent-btn agent-btn-sm">
+              <ArrowLeft size={13} />
+              {trw.backToChat}
+            </button>
+          )}
           <div className="min-w-0">
             <h2 className="truncate text-[14px] font-semibold text-ink">
               {work.title} · {zhCN.desk.pages.roles}
             </h2>
-
+            {activeRole && activeAssistant && (
+              <p className="truncate text-[11.5px] text-ink-soft">
+                {zhCN.harness.r3.staffingPreviewLead(
+                  activeAssistant.display_name,
+                  roleAssignments[0]?.display_alias ?? null,
+                  activeRole.name,
+                  activeRole.responsibilities,
+                )}
+              </p>
+            )}
           </div>
         </div>
-        <button className="agent-btn" aria-pressed={previewVisible} onClick={()=>showPreview(!previewVisible)}>{trw.preview.heading}</button>
+        <div className="flex shrink-0 items-center gap-2">
+          {floating && onToggleFullscreen && (
+            <button
+              type="button"
+              className="agent-btn agent-btn-sm"
+              title={zhCN.harness.r3.staffingFullscreen}
+              onClick={onToggleFullscreen}
+            >
+              <Maximize2 size={12} />
+              {zhCN.harness.r3.staffingFullscreen}
+            </button>
+          )}
+          <button
+            className="agent-btn agent-btn-sm"
+            aria-pressed={previewVisible}
+            onClick={() => showPreview(!previewVisible)}
+          >
+            {trw.preview.heading}
+          </button>
+        </div>
         {notice && (
           <span role="status" className="agent-pill agent-pill-accent">
             {notice}
@@ -336,14 +377,20 @@ export function RoleWorkbench({
       </header>
 
       {error && (
-        <div role="alert" className="border-b border-line bg-panel px-5 py-2 text-[12px] text-danger">
+        <div
+          role="alert"
+          className="border-b border-line bg-panel px-5 py-2 text-[12px] text-danger"
+        >
           {error}
         </div>
       )}
 
       <div className="grid min-h-0 flex-1 wb-role-grid divide-x divide-line">
         {/* 左栏：本书岗位树 + 编辑室助手库 */}
-        <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto bg-panel/50 p-3" data-workbench-tree="">
+        <aside
+          className="flex min-h-0 flex-col gap-4 overflow-y-auto bg-panel/50 p-3"
+          data-workbench-tree=""
+        >
           <div>
             <div className="mb-2 flex items-center justify-between px-1">
               <span className="text-[11.5px] font-semibold text-ink-soft">{trw.rolesHeading}</span>
@@ -435,8 +482,22 @@ export function RoleWorkbench({
         </aside>
 
         {/* 中栏：岗位 / 助手 / 分工与技能 / 工具与资料 编辑器 */}
-        <div className="min-h-0 overflow-y-auto p-5" data-workbench-editor="" hidden={previewVisible}>
-          {!activeRole && tab==="role" && addingRoleParentId===undefined && <div className="wb-intro"><h1>{zhCN.desk.pages.roles}</h1><p>{zhCN.desk.unassigned}</p>{!work.read_only&&<button className="wb-primary" onClick={()=>setAddingRoleParentId(null)}>{zhCN.desk.newRole}</button>}</div>}
+        <div
+          className="min-h-0 overflow-y-auto p-5"
+          data-workbench-editor=""
+          hidden={previewVisible}
+        >
+          {!activeRole && tab === "role" && addingRoleParentId === undefined && (
+            <div className="wb-intro">
+              <h1>{zhCN.desk.pages.roles}</h1>
+              <p>{zhCN.desk.unassigned}</p>
+              {!work.read_only && (
+                <button className="wb-primary" onClick={() => setAddingRoleParentId(null)}>
+                  {zhCN.desk.newRole}
+                </button>
+              )}
+            </div>
+          )}
           {addingRoleParentId !== undefined ? (
             <form
               className="mx-auto max-w-lg space-y-3 rounded-[12px] border border-line bg-surface p-4"
@@ -678,7 +739,7 @@ export function RoleWorkbench({
                   className="space-y-3 rounded-[12px] border border-line bg-surface p-4"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void editAssistant(activeAssistant.id, astName, astInst).then(() =>
+                    void editAssistant(activeAssistant.id, astName, astInst, persona).then(() =>
                       setNotice(trw.fields.savedNotice),
                     );
                   }}
@@ -692,6 +753,15 @@ export function RoleWorkbench({
                     <input
                       value={astName}
                       onChange={(e) => setAstName(e.target.value)}
+                      className="studio-dialog-input"
+                    />
+                  </label>
+                  <label className="block text-[12px] text-ink-soft">
+                    {zhCN.desk.persona}
+                    <textarea
+                      rows={4}
+                      value={persona}
+                      onChange={(e) => setPersona(e.target.value)}
                       className="studio-dialog-input"
                     />
                   </label>
@@ -740,7 +810,17 @@ export function RoleWorkbench({
                                   槽位：{asg.slot_key}
                                 </span>
                               </span>
-                              {asg.status==="active"&&ast?<button className="agent-btn" type="button" onClick={()=>pick(work.id,"agent","assignment:"+asg.id)}>{zhCN.desk.ask}</button>:<span className="agent-pill">{asg.status}</span>}
+                              {asg.status === "active" && ast ? (
+                                <button
+                                  className="agent-btn"
+                                  type="button"
+                                  onClick={() => pick(work.id, "agent", "assignment:" + asg.id)}
+                                >
+                                  {zhCN.desk.ask}
+                                </button>
+                              ) : (
+                                <span className="agent-pill">{asg.status}</span>
+                              )}
                             </li>
                           );
                         })}
@@ -840,7 +920,11 @@ export function RoleWorkbench({
         </div>
 
         {/* 右栏：实时「本次请求预览」（真实调用 Phase 2 assemblePrompt） */}
-        <aside className="min-h-0 overflow-y-auto bg-panel/35 p-4 text-[12px]" hidden={!previewVisible} data-workbench-preview="">
+        <aside
+          className="min-h-0 overflow-y-auto bg-panel/35 p-4 text-[12px]"
+          hidden={!previewVisible}
+          data-workbench-preview=""
+        >
           <div className="mb-3 flex items-center justify-between gap-2">
             <strong className="text-[13px] text-ink">{trw.preview.heading}</strong>
             <select
@@ -891,7 +975,9 @@ export function RoleWorkbench({
             <div className="rounded-[10px] border border-line bg-surface p-3">
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-faint">
                 <span>{trw.preview.segmentsHeading}</span>
-                <span className="font-mono">{previewAssembly.result.manifest.protocolRevision}</span>
+                <span className="font-mono">
+                  {previewAssembly.result.manifest.protocolRevision}
+                </span>
               </div>
               <div className="space-y-2">
                 {previewAssembly.result.segments.map((seg) => (

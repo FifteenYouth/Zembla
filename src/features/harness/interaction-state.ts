@@ -1,6 +1,7 @@
 import { zhCN } from "../../i18n/zh-CN";
 import { create } from "zustand";
 import type { HarnessStudioOverview, HarnessWorkOverview } from "../../ipc/client";
+import type { IsolationPolicy } from "../agent/runtime/contracts";
 
 export const assistantPickerEvent = "zembla-open-assistant-picker";
 
@@ -54,6 +55,8 @@ export interface InteractionRequest {
   leadId?: string;
   instruction?: string;
   skillId?: string;
+  isolation?: Partial<IsolationPolicy>;
+  goalId?: string;
   status: InteractionRequestStatus;
   createdAt: string;
 }

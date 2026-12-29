@@ -369,16 +369,16 @@ describe("Phase 4: New Studio Shell & Harness UI Acceptance", () => {
     act(() => agentTab.click());
     await flush();
 
-    // 验收 4：编辑室导航不是旧固定六区角色入口（只有 Folio / Atlas / 资产入口，没有旧 6 个固定区域按钮）
+    // 验收 4：底部轻导航不再平铺旧四分类与固定 Folio/Atlas 名字，而是紧凑直达助手库 / 资产 / 本书分工
     const navButtons = Array.from(
       container.querySelectorAll<HTMLButtonElement>("[data-harness-studio-nav] button"),
     );
     expect(navButtons).toHaveLength(3);
     expect(container.querySelector("[data-harness-studio-nav]")?.textContent).toContain(
-      zhCN.harness.folioLabel,
+      zhCN.harness.r3.assistantLibTitle,
     );
     expect(container.querySelector("[data-harness-studio-nav]")?.textContent).toContain(
-      zhCN.harness.atlasLabel,
+      zhCN.harness.r3.openStaffing,
     );
 
     // 验收 3：两部作品按 <details> 垂直折叠展示，绝不在顶栏平铺拥挤标签
@@ -386,12 +386,17 @@ describe("Phase 4: New Studio Shell & Harness UI Acceptance", () => {
     expect(workGroups).toHaveLength(2);
     expect(container.querySelector(".editor-tabs")).toBeNull();
 
-    // 验收 2：清晰区分并显示 建议 / 已创建 / 已安排 / 已执行 / 已验收 五态徽章
+    // 验收 2：切到本书目标与任务，清晰区分并显示 建议 / 已创建 / 已安排 / 已执行 / 已验收 五态徽章
     expect(mapStatusToAuthorStage("proposed")).toBe("suggested");
     expect(mapStatusToAuthorStage("pending")).toBe("created");
     expect(mapStatusToAuthorStage("running")).toBe("scheduled");
     expect(mapStatusToAuthorStage("awaiting_review")).toBe("executed");
     expect(mapStatusToAuthorStage("completed")).toBe("accepted");
+    const goalLink = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(`[data-work-group="${bookA.id}"] button`),
+    ).find((b) => b.textContent?.includes(zhCN.harness.r3.goalsShortcut))!;
+    act(() => goalLink.click());
+    await flush();
     const inspector = container.querySelector("[data-harness-workflow-inspector]")!;
     expect(inspector.textContent).toContain(zhCN.harness.stages.suggested);
     expect(inspector.textContent).toContain(zhCN.harness.stages.created);
@@ -413,14 +418,20 @@ describe("Phase 4: New Studio Shell & Harness UI Acceptance", () => {
     expect(banner?.textContent).toContain("正在看《雨停之前》的任务");
     expect(banner?.textContent).toContain("稿纸仍停留在《灰塔钟声》");
 
-    // 打开本书分工与请求装配工作台并验证盲读隔离与换书预览
+    // 打开本书分工浮窗卡（不切换 Editor 作品）并验证请求装配预览
     const roleBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>("[data-harness-studio-nav] button"),
-    ).find((b) => b.textContent?.includes(zhCN.harness.roleWorkbenchBtn))!;
+    ).find((b) => b.textContent?.includes(zhCN.harness.r3.openStaffing))!;
     act(() => roleBtn.click());
     await flush();
+    expect(container.querySelector('[data-testid="staffing-float-card"]')).not.toBeNull();
     expect(container.querySelector("[data-role-workbench]")).not.toBeNull();
     expect(container.textContent).toContain(zhCN.harness.roleWorkbench.preview.heading);
+    const closeStaffing = container.querySelector<HTMLButtonElement>(
+      `[data-testid="staffing-float-card"] button[aria-label="${zhCN.settings.close}"]`,
+    )!;
+    act(() => closeStaffing.click());
+    await flush();
 
     // 打开本书偏好：验证标题显示目标书名，且搜索「命令行」不暴露本机开关
     const bookPrefBtn = container.querySelector<HTMLButtonElement>(

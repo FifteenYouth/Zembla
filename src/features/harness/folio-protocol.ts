@@ -1,3 +1,4 @@
+import { z } from "zod";
 /**
  * 阶段 4C：主编 Folio 主动协作规划、内置操作指南目录与 Atlas 无书创造预览。
  *
@@ -9,10 +10,7 @@
  *   提炼或新建的 Skill 仅作为指南文本，绝不自动获得工具执行授权。
  */
 
-import type {
-  HarnessStudioOverview,
-  HarnessWorkOverview,
-} from "../../ipc/client";
+import type { HarnessStudioOverview, HarnessWorkOverview } from "../../ipc/client";
 import type { EditorIntent } from "../agent/runtime/contracts";
 import {
   validateEditorProposalAgainstHost,
@@ -45,7 +43,7 @@ export const BUILTIN_HARNESS_GUIDES: readonly BuiltinGuideEntry[] = [
     body: [
       "1. 先辨别请求是构思讨论、局部改稿还是整书正式交付；仅正式交付才检查基本岗位。",
       "2. 优先复用本书已有有效任职；尊重作者自任（authorKeeps）与作者锁空岗位。",
-      "3. 仅补缺失的核心岗位（架构师、主笔），并通过宿主幂等补位动作落盘，按 workId+needId+slotKey 去重。",
+      "3. 按交付需要仅补缺失的岗位，并通过宿主幂等补位动作落盘，按 workId+needId+slotKey 去重。",
       "4. 任何建议在获得宿主回执前，只能标记为「建议」，不得宣称已创建或已安排。",
     ].join("\n"),
   },
@@ -141,28 +139,69 @@ export interface FolioProactivePlan {
   nextStepHint: string;
 }
 
-export function classifyFolioIntent(input: string): EditorIntent {
-  const text = input.trim();
-  if (!text) return "discussion";
-  if (/(在哪里|怎么打开|设置在哪|快捷键|路径在哪)/.test(text)) {
-    return "product_location";
+export const teamProposalSchema = z
+  .object({
+    intent: z.literal("deliver_book"),
+    firstDeliverable: z.string().trim().min(1).max(600),
+    roles: z
+      .array(
+        z.object({
+          key: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
+          name: z.string().trim().min(1).max(60),
+          responsibilities: z.string().trim().min(1).max(500),
+          deliverable: z.string().trim().min(1).max(500),
+          assistantName: z.string().trim().min(1).max(60),
+          existingRoleId: z.string().optional(),
+        }),
+      )
+      .max(8),
+    steps: z
+      .array(z.object({ title: z.string().trim().min(1).max(160), roleKey: z.string() }))
+      .min(1)
+      .max(16),
+  })
+  .refine(
+    (p) =>
+      new Set(p.roles.map((r) => r.key)).size === p.roles.length &&
+      new Set(p.roles.map((r) => r.name)).size === p.roles.length &&
+      !p.roles.some((r) => r.key === "chief") &&
+      p.steps.every((s) => s.roleKey === "chief" || p.roles.some((r) => r.key === s.roleKey)),
+  );
+export type TeamProposal = z.infer<typeof teamProposalSchema>;
+export function parseTeamProposal(text: string) {
+  try {
+    const parsed = teamProposalSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
-  if (/(只聊聊|先讨论|构思一下|头脑风暴|不想建书|先不建|不急着开写|先不写)/.test(text)) {
-    return "discussion";
-  }
-  if (/(润色|改写这段|修改这句|精修选区|改一下这句话)/.test(text)) {
-    return "local_polish";
-  }
-  if (/(帮我写一本|写一部|创作一本|开一本|连载|长篇|轻小说|整本书|立项|从零开始写)/.test(text)) {
-    return "deliver_book";
-  }
-  return "discussion";
 }
-
-/**
- * 结合当前作品、团队现状、作者自任选择与编辑室策略，生成可确认的主编分工与首份交付建议。
- * 该函数纯只读，绝不产生副作用；只有作者确认后才调用幂等补位与建单 IPC。
- */
+export function chiefContext(
+  book: HarnessWorkOverview | undefined,
+  locked: string[],
+  declined: boolean,
+) {
+  return [
+    "根据本轮原话独立判断。普通问答、讨论和局部改稿直接回答，不招人。只有作者明确委托整书交付，且未拒绝分工，才可单独返回以下 JSON 提议，不得自称已执行。",
+    '{"intent":"deliver_book","firstDeliverable":"首份交付说明","roles":[{"key":"英文岗位键","name":"岗位","responsibilities":"职责","deliverable":"标准","assistantName":"建议称呼","existingRoleId":"已有岗位才填"}],"steps":[{"title":"交付步骤","roleKey":"岗位键或 chief"}]}',
+    "必须复用已任职的岗位。尊重作者锁空和自任。团队快照：" +
+      JSON.stringify({
+        declined,
+        locked,
+        roles:
+          book?.roles
+            .filter((r) => r.status === "active")
+            .map((r) => ({
+              id: r.id,
+              name: r.name,
+              kind: r.kind,
+              filled: book.assignments.some(
+                (a) => a.work_role_id === r.id && a.status === "active",
+              ),
+            })) ?? [],
+      }),
+  ].join("\n");
+}
 export function buildFolioProactivePlan(params: {
   prompt: string;
   workId: string | null;
@@ -170,65 +209,53 @@ export function buildFolioProactivePlan(params: {
   overview: HarnessWorkOverview | undefined;
   allowAutoStaffing: boolean;
   authorKeepsRoles?: readonly string[];
+  lockedRoles?: readonly string[];
   hasConfiguredModel: boolean;
+  proposal?: TeamProposal | null;
 }): FolioProactivePlan {
-  const {
-    prompt,
-    workId,
-    studio,
-    overview,
-    allowAutoStaffing,
-    authorKeepsRoles = [],
-    hasConfiguredModel,
-  } = params;
-
-  const intent = classifyFolioIntent(prompt);
-  const roles = overview?.roles.filter((r) => r.status === "active") ?? [];
-  const assignments = overview?.assignments.filter((a) => a.status === "active") ?? [];
-  const assistants = studio?.assistants.filter((a) => a.status === "active") ?? [];
-
-  const findActiveHolder = (match: (name: string, kind: string) => boolean) => {
-    const role = roles.find((r) => match(r.name, r.kind));
-    if (!role) return null;
-    const asg = assignments.find((a) => a.work_role_id === role.id);
-    if (!asg) return { role, holder: null };
-    const ast = assistants.find((a) => a.id === asg.assistant_id);
-    return { role, holder: asg.display_alias || ast?.display_name || asg.slot_key };
-  };
-
-  const architect = findActiveHolder((n) => n.includes("架构"));
-  const writer = findActiveHolder((n) => n.includes("主笔"));
-  const chief = findActiveHolder((_, k) => k === "editor_in_chief");
-
-  const authorKeepsSet = new Set(authorKeepsRoles);
-  const requiredSlots: RequiredRoleSlotState[] = [
-    {
-      roleKey: "architect",
-      displayName: "架构师",
-      workRoleId: architect?.role.id ?? null,
-      hasActiveAssignment: Boolean(architect?.holder),
-      lockedEmptyByAuthor: false,
-      ownedByAuthor: authorKeepsSet.has("architect"),
-    },
-    {
-      roleKey: "writer",
-      displayName: "主笔",
-      workRoleId: writer?.role.id ?? null,
-      hasActiveAssignment: Boolean(writer?.holder),
-      lockedEmptyByAuthor: false,
-      ownedByAuthor: authorKeepsSet.has("writer"),
-    },
-  ];
-
+  const { workId, overview, proposal, authorKeepsRoles = [], lockedRoles = [] } = params;
+  const intent = proposal?.intent ?? "discussion";
+  const existingStaffSummary: string[] = [];
+  const requiredSlots: RequiredRoleSlotState[] = (proposal?.roles ?? []).map((r) => {
+    const role = overview?.roles.find(
+      (v) =>
+        v.status === "active" && (r.existingRoleId ? v.id === r.existingRoleId : v.name === r.name),
+    );
+    const filled =
+      !!role &&
+      !!overview?.assignments.some(
+        (a) =>
+          a.status === "active" &&
+          a.work_role_id === role.id &&
+          params.studio?.assistants.some((p) => p.id === a.assistant_id && p.status === "active"),
+      );
+    const ownedByAuthor = authorKeepsRoles.includes(r.key);
+    const lockedEmptyByAuthor =
+      lockedRoles.includes(r.key) ||
+      lockedRoles.includes(r.name) ||
+      (!!role && lockedRoles.includes(role.id));
+    if (filled || ownedByAuthor || lockedEmptyByAuthor)
+      existingStaffSummary.push(
+        r.name + "：" + (filled ? "直接复用" : ownedByAuthor ? "作者自任" : "保持空缺"),
+      );
+    return {
+      roleKey: r.key,
+      displayName: r.name,
+      workRoleId: role?.id ?? null,
+      hasActiveAssignment: filled,
+      lockedEmptyByAuthor,
+      ownedByAuthor,
+    };
+  });
   const evaluation = validateEditorProposalAgainstHost(
     {
       workId,
       goalRevision: 1,
       requiredSlots,
-      allowAutoStaffing,
-      toolRecommendationsEnabled: true,
-      installedToolIds: new Set(["official.timeline_objects"]),
-      availableTrialToolIds: new Set(["official.timeline_objects"]),
+      allowAutoStaffing: params.allowAutoStaffing,
+      toolRecommendationsEnabled: false,
+      installedToolIds: new Set(),
+      availableTrialToolIds: new Set(),
       rejectedToolIdsForGoal: new Set(),
       answeredQuestionTopics: new Set(),
       openQuestionTopics: new Set(),
@@ -236,97 +263,46 @@ export function buildFolioProactivePlan(params: {
     },
     {
       intent,
-      deliverable: prompt.trim(),
-      staffingProposals:
-        intent === "deliver_book" && workId
-          ? requiredSlots
-              .filter((s) => !s.hasActiveAssignment && !s.ownedByAuthor)
-              .map((s) => ({
-                roleKey: s.roleKey,
-                slotKey: s.roleKey === "architect" ? "main-arc" : "main-draft",
-                proposedDisplayName: s.roleKey === "architect" ? "澪" : "晴",
-                rationale: `正式创作需要${s.displayName}承担对应环节`,
-              }))
-          : [],
-      authorKeeps: [...authorKeepsSet],
+      deliverable: proposal?.firstDeliverable ?? params.prompt,
+      staffingProposals: (proposal?.roles ?? []).map((r) => ({
+        roleKey: r.key,
+        slotKey: "primary",
+        proposedDisplayName: r.assistantName,
+        rationale: r.responsibilities,
+      })),
+      authorKeeps: [...authorKeepsRoles],
       questions: [],
       toolRecommendations: [],
       actionClaims: [],
-      textAnswerReady: intent !== "deliver_book",
+      textAnswerReady: !proposal,
     },
   );
-
-  const existingStaffSummary: string[] = [];
-  if (chief?.holder) existingStaffSummary.push(`主编：${chief.holder}`);
-  if (architect?.holder) existingStaffSummary.push(`架构师：${architect.holder}（直接复用）`);
-  else if (authorKeepsSet.has("architect")) existingStaffSummary.push("架构师：作者自任");
-  if (writer?.holder) existingStaffSummary.push(`主笔：${writer.holder}（直接复用）`);
-  else if (authorKeepsSet.has("writer")) existingStaffSummary.push("主笔：作者自任");
-
   const missingRoles = evaluation.staffingProposals.map((prop) => {
-    const isArch = prop.roleKey === "architect";
+    const r = proposal!.roles.find((v) => v.key === prop.roleKey)!;
     return {
-      needId: `${prop.roleKey}-core`,
-      roleKey: prop.roleKey,
-      roleName: isArch ? "架构师" : "主笔",
-      responsibilities: isArch
-        ? "梳理世界观、人物弧线、分卷大纲与连续性核对。"
-        : "承接已确认的场景意图起草正文，保持人物声音与叙述节奏。",
-      deliverableSpec: isArch
-        ? "可审阅的题材定位、核心人物卡与首卷三幕骨架。"
-        : "可直接阅读与逐段修订的候选正文。",
-      suggestedAssistantName: isArch ? "澪" : "晴",
-      suggestedAssistantInstructions: isArch
-        ? "先看整体结构再落局部细节，区分已写事实与推测，给出影响最小的替代方案。"
-        : "承接上文声线与人物视角，善用具体动作和克制对白推进情绪，不擅自改动既定设定。",
+      needId: "role-" + r.name.normalize("NFC"),
+      roleKey: r.key,
+      roleName: r.name,
+      responsibilities: r.responsibilities,
+      deliverableSpec: r.deliverable,
+      suggestedAssistantName: r.assistantName,
+      suggestedAssistantInstructions: r.responsibilities,
       slotKey: prop.slotKey,
       ownedByAuthor: false,
     };
   });
-
-  const intentLabel =
-    intent === "deliver_book"
-      ? "整书正式创作"
-      : intent === "local_polish"
-        ? "局部改稿润色"
-        : intent === "product_location"
-          ? "界面与功能引导"
-          : "构思与方向讨论";
-
-  const firstDeliverable =
-    intent === "deliver_book"
-      ? "首份交付：题材风味锚点 + 2 位核心角色小传 + 第一卷三章大纲与开篇场景建议（均先作为草案交你拍板）"
-      : intent === "local_polish"
-        ? "首份交付：直接针对当前选区给出带对照的候选改写，不组建团队"
-        : "首份交付：梳理核心创意方向、冲突钩子与可选路线，不创建空作品或多余岗位";
-
-  const suggestedSteps =
-    intent === "deliver_book"
-      ? [
-          { stepKey: "anchor-outline", title: "拟定题材锚点与首卷骨架", roleKey: "architect" },
-          { stepKey: "opening-draft", title: "起草第一章开篇候选稿", roleKey: "writer" },
-          { stepKey: "chief-check", title: "主编对照原委托核验并交稿", roleKey: "chief" },
-        ]
-      : [];
-
   return {
     intent,
-    intentLabel,
+    intentLabel: proposal ? "整书正式创作" : "讨论",
     requiresWorkBinding: evaluation.requiresWorkSelectionBeforeExecution,
-    needsModelNotice: hasConfiguredModel
-      ? null
-      : "当前尚未配置可用模型：你的构思草稿、团队分工与本地手写均已保留，随时可在「设置 → 服务商与模型」配置后继续执行。",
-    firstDeliverable,
+    needsModelNotice: params.hasConfiguredModel ? null : "未配置模型，已保留草稿。",
+    firstDeliverable: proposal?.firstDeliverable ?? "",
     existingStaffSummary,
     missingRoles,
-    suggestedSteps,
+    suggestedSteps: (proposal?.steps ?? []).map((s, i) => ({ ...s, stepKey: "step-" + (i + 1) })),
     evaluation,
-    preservedOnReject: "若暂不采用此方案：你的原始构思草稿、现有作品文件与既有岗位均保持不变，不会写入任何文件。",
-    nextStepHint: evaluation.requiresWorkSelectionBeforeExecution
-      ? "下一步：你可以先继续在编辑室讨论构思；准备落盘开写时，点击「新建作品」或打开已有作品文件夹即可。"
-      : intent === "deliver_book"
-        ? "下一步：你可以切换某岗位由「我亲自担任」，确认目标后主编将按当前审批策略幂等补位并建立可恢复计划。"
-        : "下一步：直接发送继续讨论，或随时在需要时用 /goal 将想法升级为长期创作目标。",
+    preservedOnReject: "已保留原话题，不再为这个目标推荐补位。",
+    nextStepHint: "确认后按本书实际分工安排步骤。",
   };
 }
 
@@ -350,7 +326,8 @@ export function buildAtlasAssetPreview(
       title: `编辑室助手 · ${cleanName}`,
       scopeLabel: "作用范围：编辑室全局可用（可跨书任职，不携带任何单书事实或私密剧情）",
       inputsOutputs: "输入：作者要求 + 当前任职材料；输出：符合人格与指令的协作回复",
-      permissionDeclaration: "权限声明：仅注册独立身份档案，不自动获得任何作品文件写入或命令执行授权。",
+      permissionDeclaration:
+        "权限声明：仅注册独立身份档案，不自动获得任何作品文件写入或命令执行授权。",
     };
   }
   if (kind === "role_template") {
@@ -359,7 +336,8 @@ export function buildAtlasAssetPreview(
       title: `可复用岗位模板 · ${cleanName}`,
       scopeLabel: "作用范围：编辑室模板库（可供任意作品选用并定制本书要求）",
       inputsOutputs: "输入：本岗职责与授权材料；输出：按交付标准产出的阶段成果",
-      permissionDeclaration: "权限声明：模板只声明职责与交付规范，实际工具上限仍受作品边界与本轮审批模式约束。",
+      permissionDeclaration:
+        "权限声明：模板只声明职责与交付规范，实际工具上限仍受作品边界与本轮审批模式约束。",
     };
   }
   return {
@@ -367,6 +345,7 @@ export function buildAtlasAssetPreview(
     title: `技能指南 · ${cleanName}`,
     scopeLabel: "作用范围：编辑室技能库（按需发现并按可见范围加载正文）",
     inputsOutputs: "输入：当前任务与已授权材料；输出：遵循本指南步骤与验收要点的回答或草案",
-    permissionDeclaration: "权限声明：技能只是方法指南，保存或提炼后绝不自动获得文件写入、联网或命令执行权限。",
+    permissionDeclaration:
+      "权限声明：技能只是方法指南，保存或提炼后绝不自动获得文件写入、联网或命令执行权限。",
   };
 }

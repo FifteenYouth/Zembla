@@ -42,7 +42,7 @@ export function StudioMenu({
   }
   useEffect(() => {
     function outside(e: Event) {
-      if (!root.current?.contains(e.target as Node)) show(-1);
+      if (!(e.target instanceof Node) || !root.current?.contains(e.target)) show(-1);
     }
     function alt(e: KeyboardEvent) {
       if (

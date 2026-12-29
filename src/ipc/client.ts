@@ -451,7 +451,7 @@ const agentSessionSummarySchema = z.object({
   archived: z.boolean().optional(),
   pinned: z.boolean().optional(),
 });
-const messageAttachmentSchema = z.object({
+export const messageAttachmentSchema = z.object({
   path: z.string(),
   name: z.string(),
   kind: z.enum(["image", "document", "selection", "reference"]),
@@ -1491,6 +1491,7 @@ export const agentSavePapyrus = (
 // ── 阶段 4：新一代 Harness / StudioDb / ContextPool / Forge IPC 包装 ──
 
 const harnessAssistantSchema = z.object({
+  personal_persona:z.string().optional(),
   id: z.string(),
   display_name: z.string(),
   persona_doc_path: z.string(),
@@ -1508,6 +1509,7 @@ const harnessStudioWorkSchema = z.object({
 export type HarnessStudioWork = z.infer<typeof harnessStudioWorkSchema>;
 
 const harnessSkillItemSchema = z.object({
+  owner_scope_id:z.string().optional(),
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -1528,10 +1530,13 @@ const harnessMemoryItemSchema = z.object({
   statement: z.string(),
   status: z.string(),
   revision: z.number().int(),
+  disclosure_chapter_order: z.number().int().nullable().optional(),
+  spoiler_sensitive: z.boolean().optional(),
 });
 export type HarnessMemoryItem = z.infer<typeof harnessMemoryItemSchema>;
 
 const harnessStudioOverviewSchema = z.object({
+  default_assistant_id:z.string().nullable().optional(),
   studio_id: z.string(),
   studio_name: z.string(),
   assistants: z.array(harnessAssistantSchema),
@@ -1542,6 +1547,7 @@ const harnessStudioOverviewSchema = z.object({
 export type HarnessStudioOverview = z.infer<typeof harnessStudioOverviewSchema>;
 
 const harnessWorkRoleSchema = z.object({
+  role_template_id:z.string().nullable().optional(),
   id: z.string(),
   parent_work_role_id: z.string().nullable(),
   name: z.string(),
@@ -1554,6 +1560,7 @@ const harnessWorkRoleSchema = z.object({
 export type HarnessWorkRole = z.infer<typeof harnessWorkRoleSchema>;
 
 const harnessAssignmentSchema = z.object({
+  custom_instructions:z.string().optional(),
   id: z.string(),
   work_role_id: z.string(),
   assistant_id: z.string(),
@@ -1696,10 +1703,11 @@ export const harnessUpdateAssistant = async (
   assistantId: string,
   displayName: string,
   personalInstructions: string,
+  personalPersona?:string,
 ) =>
   harnessAssistantSchema.parse(
     await call(() =>
-      commands.harnessUpdateAssistant(assistantId, displayName, personalInstructions),
+      commands.harnessUpdateAssistant(assistantId, displayName, personalInstructions,personalPersona??null),
     ),
   );
 
@@ -1852,8 +1860,8 @@ export const harnessForgeReverseLookup = async (
     .array(harnessForgeProvenanceSchema)
     .parse(await call(() => commands.harnessForgeReverseLookup(sourcePath, cutoffChapterOrder)));
 
-export const deskThreads=async(workId:string)=>
-  z.array(z.string()).parse(await call(()=>commands.harnessDeskThreads(workId)));
+export const deskThreads=async(workId:string,offset=0)=>
+  z.array(z.string()).parse(await call(()=>commands.harnessDeskThreads(offset,workId)));
 export const saveDeskThread=(workId:string,payload:string)=>
   call(()=>commands.harnessSaveDeskThread(workId,payload));
 export const studioSkillBody=async(skillId:string)=>
@@ -1862,6 +1870,10 @@ export const studioSkillBody=async(skillId:string)=>
 const reconcileSummarySchema = z.object({
   runs_marked_reconcile: z.number().int(),
   attempts_marked_unknown: z.number().int(),
+  approvals_expired: z.number().int().optional().default(0),
+  change_sets_applied: z.number().int().optional().default(0),
+  change_sets_stale: z.number().int().optional().default(0),
+  change_sets_pending: z.number().int().optional().default(0),
 });
 export type HarnessReconcileSummary = z.infer<typeof reconcileSummarySchema>;
 
@@ -2149,3 +2161,5 @@ export const harnessListMigrationRuns = async (expectedWorkId: string) =>
   z
     .array(migrationRunSummarySchema)
     .parse(await call(() => commands.harnessListMigrationRuns(expectedWorkId)));
+
+export const reviseGoal=(workId:string,runId:string,expected:string,next:string)=>call(()=>commands.harnessReviseGoal(workId,runId,expected,next));

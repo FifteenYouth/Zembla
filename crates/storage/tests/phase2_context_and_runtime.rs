@@ -301,6 +301,8 @@ fn phase2_book_swap_assistant_swap_role_swap_and_forgetting() {
         assignment_id: Some(AssignmentId::generate()),
         run_id: None,
         step_id: None,
+        goal_id: None,
+        thread_id: None,
         task_type: "dialogue_draft".into(),
         visibility: Some(vis_a.clone()),
         explicit_skill_refs: BTreeSet::new(),
@@ -440,6 +442,8 @@ fn phase2_book_swap_assistant_swap_role_swap_and_forgetting() {
         assignment_id: None,
         run_id: None,
         step_id: None,
+        goal_id: None,
+        thread_id: None,
         task_type: "architecture_review".into(),
         visibility: Some(vis_b.clone()),
         explicit_skill_refs: BTreeSet::new(),
@@ -721,5 +725,221 @@ fn phase2_blind_read_index_invalidation_and_recoverable_open_questions() {
     assert_eq!(
         questions[0].answer_text.as_deref(),
         Some("保留第12章夹回动作")
+    );
+}
+
+#[test]
+fn r0_goal_thread_isolation_forgotten_no_resurrect_and_cutoff_without_blind_read() {
+    use zembla_core::harness::ids::{GoalId, ThreadId};
+    use zembla_storage::context_pool::forget_work_memory;
+
+    let book = build_book(
+        "互斥分支测试",
+        &[
+            ("正文/14-交接.md", "# 十四章\n\n停在码头。\n"),
+            ("正文/18-结局.md", "# 十八章\n\n灯塔熄灭，真相揭晓。\n"),
+        ],
+    );
+    let studio_db = StudioDb::open_in_memory().unwrap();
+    let studio_id = StudioId::generate();
+    studio_db
+        .upsert_studio(&Studio {
+            id: studio_id.clone(),
+            name: "测试编辑室".into(),
+            revision: Revision::INITIAL,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        })
+        .unwrap();
+
+    let goal_a = GoalId::generate();
+    let goal_b = GoalId::generate();
+    let thread_a = ThreadId::generate();
+    let thread_b = ThreadId::generate();
+
+    let mem_goal_a = MemoryRecordInput {
+        entry: MemoryEntry {
+            id: MemoryEntryId::generate(),
+            scope_kind: MemoryScopeKind::Goal,
+            owner_id: goal_a.as_str().into(),
+            topic: "ending".into(),
+            statement: "分支A结局：主角留在岛上".into(),
+            source_kind: "author_explicit".into(),
+            source_version: None,
+            evidence_ids: vec![],
+            status: MemoryStatus::Active,
+            revision: Revision::INITIAL,
+            superseded_by: None,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+        work_id: Some(book.work_id.clone()),
+        applicable_task_types: vec![],
+        condition_key: None,
+        disclosure_chapter_order: None,
+        spoiler_sensitive: false,
+        excluded_in_current_scope: false,
+    };
+    let mem_goal_b = MemoryRecordInput {
+        entry: MemoryEntry {
+            id: MemoryEntryId::generate(),
+            owner_id: goal_b.as_str().into(),
+            statement: "分支B结局：主角登船离开".into(),
+            ..mem_goal_a.entry.clone()
+        },
+        ..mem_goal_a.clone()
+    };
+    let mem_thread_a = MemoryRecordInput {
+        entry: MemoryEntry {
+            id: MemoryEntryId::generate(),
+            scope_kind: MemoryScopeKind::Thread,
+            owner_id: thread_a.as_str().into(),
+            topic: "draft.note".into(),
+            statement: "话题A草稿：保留雨声".into(),
+            ..mem_goal_a.entry.clone()
+        },
+        ..mem_goal_a.clone()
+    };
+    let mem_thread_b = MemoryRecordInput {
+        entry: MemoryEntry {
+            id: MemoryEntryId::generate(),
+            scope_kind: MemoryScopeKind::Thread,
+            owner_id: thread_b.as_str().into(),
+            topic: "draft.note".into(),
+            statement: "话题B草稿：改用大雾".into(),
+            ..mem_goal_a.entry.clone()
+        },
+        ..mem_goal_a.clone()
+    };
+    upsert_work_memory(&book.db, &book.work_id, &mem_goal_a).unwrap();
+    upsert_work_memory(&book.db, &book.work_id, &mem_goal_b).unwrap();
+    upsert_work_memory(&book.db, &book.work_id, &mem_thread_a).unwrap();
+    upsert_work_memory(&book.db, &book.work_id, &mem_thread_b).unwrap();
+
+    let records = list_work_memories(&book.db, &book.work_id).unwrap();
+    let exec_a = StepExecutionScope {
+        studio_id: studio_id.clone(),
+        work_id: Some(book.work_id.clone()),
+        work_role_id: None,
+        role_template_id: None,
+        assistant_id: None,
+        assignment_id: None,
+        run_id: None,
+        step_id: None,
+        goal_id: Some(goal_a),
+        thread_id: Some(thread_a),
+        task_type: "draft".into(),
+        visibility: None,
+        explicit_skill_refs: BTreeSet::new(),
+        cutoff_chapter_order: None,
+    };
+    let out_a = project_memories(
+        &exec_a,
+        ScopeRef::work(&book.work_id),
+        &records,
+        false,
+        "2026-12-29T00:01:00Z",
+    );
+    let texts_a: Vec<&str> = out_a.items.iter().map(|i| i.statement.as_str()).collect();
+    assert!(texts_a.contains(&"分支A结局：主角留在岛上"));
+    assert!(texts_a.contains(&"话题A草稿：保留雨声"));
+    assert!(!texts_a.contains(&"分支B结局：主角登船离开"));
+    assert!(!texts_a.contains(&"话题B草稿：改用大雾"));
+
+    // 遗忘后禁止通过 upsert 复活
+    forget_work_memory(
+        &book.db,
+        &book.work_id,
+        &mem_goal_a.entry.id,
+        "2026-12-29T00:02:00Z",
+    )
+    .unwrap();
+    assert!(upsert_work_memory(&book.db, &book.work_id, &mem_goal_a).is_err());
+
+    let studio_mem = MemoryRecordInput {
+        entry: MemoryEntry {
+            id: MemoryEntryId::generate(),
+            scope_kind: MemoryScopeKind::Author,
+            owner_id: studio_id.as_str().into(),
+            topic: "pref".into(),
+            statement: "旧偏好".into(),
+            source_kind: "author_explicit".into(),
+            source_version: None,
+            evidence_ids: vec![],
+            status: MemoryStatus::Active,
+            revision: Revision::INITIAL,
+            superseded_by: None,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+        work_id: None,
+        applicable_task_types: vec![],
+        condition_key: None,
+        disclosure_chapter_order: None,
+        spoiler_sensitive: false,
+        excluded_in_current_scope: false,
+    };
+    studio_db
+        .upsert_studio_memory(&studio_id, &studio_mem)
+        .unwrap();
+    studio_db
+        .forget_studio_memory(&studio_id, &studio_mem.entry.id, "2026-12-29T00:02:00Z")
+        .unwrap();
+    assert!(
+        studio_db
+            .upsert_studio_memory(&studio_id, &studio_mem)
+            .is_err()
+    );
+
+    // storyCutoff 独立于 blind_read：即便 blind_read = false，截止第 14 章仍拦截第 18 章索引与原文核读
+    upsert_index_record(
+        &book.db,
+        &book.work_id,
+        &IndexRecord {
+            id: IndexRecordId::generate(),
+            work_id: book.work_id.clone(),
+            record_kind: "event".into(),
+            canonical_name: "灯塔熄灭".into(),
+            aliases: vec![],
+            source_version: Revision::INITIAL,
+            stale: false,
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        },
+        "正文/18-结局.md",
+        Some(18),
+    )
+    .unwrap();
+    let vis_non_blind = MaterialVisibility {
+        work_id: book.work_id.clone(),
+        work_instance_id: WorkInstanceId::generate(),
+        allowed_prefixes: vec!["正文".into()],
+        cutoff_chapter: Some("第 14 章".into()),
+        blind_read: false,
+    };
+    let hits = query_scoped_index(&book.db, &vis_non_blind, Some(14), "灯塔").unwrap();
+    assert!(hits.is_empty());
+    assert!(
+        read_verified_excerpt(
+            &book.root,
+            &vis_non_blind,
+            &book.work_id,
+            "正文/18-结局.md",
+            Some(18),
+            Some(14),
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        read_verified_excerpt(
+            &book.root,
+            &vis_non_blind,
+            &book.work_id,
+            "正文/14-交接.md",
+            Some(14),
+            Some(14),
+            false,
+        )
+        .is_ok()
     );
 }

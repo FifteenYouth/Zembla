@@ -288,22 +288,52 @@ describe("App dual-mode studio shell", () => {
     expect(mocks.openFile).toHaveBeenCalledWith("正文/01-初入雨城/14-雨夜对谈.md");
   });
 
-  it("opens and closes a detachable liquid-glass floating panel from the Editor right sidebar", async () => {
+  it("opens and closes a default draggable floating popup card from the Editor pill rail", async () => {
     act(() => {
       root.render(<App initialWork={sampleWork} />);
     });
     await flush();
 
-    const detachBtn = container.querySelector<HTMLButtonElement>(
-      `button[aria-label="${zhCN.studio.detachFloat}"]`,
+    const fab = container.querySelector<HTMLButtonElement>(
+      `.right-rail button[aria-label="${zhCN.studio.assistant}"]`,
     );
-    expect(detachBtn).not.toBeNull();
+    expect(fab).not.toBeNull();
 
     act(() => {
-      detachBtn?.click();
+      fab?.click();
     });
+    await flush();
 
+    const popup = container.querySelector<HTMLElement>("[data-editor-right-sidebar]");
+    expect(popup).not.toBeNull();
+    expect(popup?.classList.contains("detached")).toBe(true);
     expect(container.textContent).toContain(zhCN.studio.floatDesc);
+
+    const rail = container.querySelector<HTMLElement>("[data-workbench-rail]");
+    const railBody = container.querySelector<HTMLElement>(".wb-pill-dock-body");
+    const railToggle = container.querySelector<HTMLButtonElement>("[data-rail-toggle]");
+    expect(rail?.getAttribute("data-collapsed")).toBe("false");
+    expect(railToggle?.getAttribute("aria-expanded")).toBe("true");
+    act(() => {
+      railToggle?.click();
+    });
+    expect(rail?.getAttribute("data-collapsed")).toBe("true");
+    expect(railBody?.getAttribute("aria-hidden")).toBe("true");
+    expect(railToggle?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      railToggle?.click();
+    });
+    expect(rail?.getAttribute("data-collapsed")).toBe("false");
+    expect(railBody?.getAttribute("aria-hidden")).toBe("false");
+    expect(railToggle?.getAttribute("aria-expanded")).toBe("true");
+
+    const closeBtn = popup?.querySelector<HTMLButtonElement>(
+      `button[aria-label="${zhCN.studio.closePanel}"]`,
+    );
+    act(() => {
+      closeBtn?.click();
+    });
+    expect(container.querySelector("[data-editor-right-sidebar]")).toBeNull();
   });
 });
 
@@ -446,14 +476,13 @@ describe("工作区文件菜单", () => {
       );
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click(zhCN.studio.toggleRightSidebar);
-    await click(zhCN.studio.toggleRightSidebar);
+    await click(zhCN.studio.closePanel, "[data-editor-right-sidebar] button");
+    await click(zhCN.studio.assistant, ".right-rail button");
     expect(composer()?.value).toBe("草稿甲");
     await click("Agent", "[role=tab]");
     expect(composer()?.value).toBe("草稿甲");
-    await click(zhCN.harness.folioLabel, "[data-harness-studio-nav] button");
+    await click(zhCN.harness.r3.freeTalkSection + " " + zhCN.harness.r3.newChatBtn);
     expect(composer()?.value).toBe("");
-    await click(zhCN.harness.atlasLabel, "[data-harness-studio-nav] button");
     await click("Editor", "[role=tab]");
     expect(composer()?.value).toBe("草稿甲");
     mocks.choose.mockResolvedValue("D:/作品乙");

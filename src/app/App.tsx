@@ -8,11 +8,6 @@ import {
   CodeXml,
   PenLine,
   NotebookPen,
-  Files,
-  Search,
-  Terminal,
-  Users,
-  PanelsTopLeft,
 } from "lucide-react";
 import { z } from "zod";
 import { zhCN } from "../i18n/zh-CN";
@@ -39,6 +34,11 @@ import { initializeAgentPermissions, useAgentPermissions } from "../features/age
 import { skillsChangedEvent } from "../features/agent/skills-context";
 import { EditorPane } from "../features/editor/EditorPane";
 import {
+  selectedReference,
+  workReference,
+} from "../features/agent/composer-attachments";
+import {
+  getEditorContextSnapshot,
   isMarkdownPath,
   registerFrontmatterSavedListener,
   useEditorStore,
@@ -54,13 +54,15 @@ import {
 import { SettingsDialog } from "../features/settings/settings-dialog";
 import { useAgentNames, usePreferences, normalizeAgentId } from "../features/settings/store";
 import { AgentStudioSidebar } from "../features/harness/AgentStudioSidebar";
+import { BookMenuPopover } from "../features/harness/BookMenuPopover";
+import { FloatingCard } from "../features/harness/FloatingCard";
 import { RoleWorkbench } from "../features/harness/RoleWorkbench";
 import { Conversation } from "../features/harness/Conversation";
-import { Inspector, WorkbenchPage } from "../features/harness/WorkbenchPages";
+import { InboxPage, Inspector, WorkbenchPage } from "../features/harness/WorkbenchPages";
 import { useDeskHistory } from "../features/harness/desk-history";
 import { studioId, suspendBook, useDesk } from "../features/harness/desk-run";
 import { SearchPane, BottomPanel } from "../features/workspace/EditorPanels";
-import { useHarnessStore } from "../features/harness/store";
+import { type AgentTargetWork, useHarnessStore } from "../features/harness/store";
 import { pick } from "../features/harness/desk-actions";
 import { AssistantPickerSheet } from "../features/harness/AssistantPickerSheet";
 import { useInteractionStore } from "../features/harness/interaction-state";
@@ -140,14 +142,17 @@ export function App({
   const [agentRightOpen, setAgentRightOpen] = useState(true);
   const [agentPanel, setAgentPanel] = useState<"history" | "chat">("chat");
   const [quick, setQuick] = useState(false);
+  const [bookMenuOpen, setBookMenuOpen] = useState(false);
+  const [agentFreeTalk, setAgentFreeTalk] = useState(false);
+  const [staffingModalWork, setStaffingModalWork] = useState<AgentTargetWork | null>(null);
   const [leftWidth, setLeftWidth] = useState(235);
-  const [rightWidth, setRightWidth] = useState(354);
   const [chosen, setChosen] = useState<WorkspaceArea | null>(null);
   const [startup, setStartup] = useState(startupFailed);
   const tree = useRef<TreeActions>(null);
   const agentTargetWork = useHarnessStore((s) => s.agentTargetWork);
   const agentStageView = useHarnessStore((s) => s.agentStageView);
   const setAgentStageView = useHarnessStore((s) => s.setAgentStageView);
+  const studioWorks = useHarnessStore((s) => s.studio?.works);
   const nav = useEditorTabs();
   const [epoch, setEpoch] = useState(0);
 
@@ -557,8 +562,68 @@ export function App({
     }
   }
 
+  async function attachDirectReference(detail: {
+    area?: WorkspaceArea;
+    snapshot?: ReturnType<typeof getEditorContextSnapshot>;
+    path?: string;
+  }) {
+    if (!work) return;
+    setEditorRightSlot("assistant");
+    setEditorRightOpen(true);
+    setMode("editor");
+    try {
+      const targetPath = detail.path ?? detail.snapshot?.active_path ?? null;
+      const snap = detail.snapshot ?? getEditorContextSnapshot();
+      const refArea = detail.area ?? inferAreaFromPath(folderState.folders, targetPath);
+      const ref =
+        detail.snapshot?.selection_text?.trim() && !detail.path
+          ? selectedReference(snap)
+          : targetPath
+            ? await workReference(work.id, refArea, targetPath, refArea === "material")
+            : undefined;
+      if (!ref) return;
+      if (!detail.path && !snap.dirty && ref.kind === "selection") {
+        ref.hash = useEditorStore.getState().baseHash ?? "";
+      }
+      const desk = useDesk.getState();
+      const currentTicketId = desk.current[work.id] ?? "";
+      const existingTicket = currentTicketId ? desk.tickets[currentTicketId] : undefined;
+      if (existingTicket) {
+        const dup = existingTicket.attachments.some(
+          (a) => a.path === ref.path && a.kind === ref.kind && a.excerpt === ref.excerpt,
+        );
+        if (!dup) {
+          desk.patch(existingTicket.req.id, {
+            attachments: [...existingTicket.attachments, ref],
+          });
+        }
+      } else {
+        const prev = desk.composer[work.id];
+        const prevList = prev?.attachments ?? [];
+        const dup = prevList.some(
+          (a) => a.path === ref.path && a.kind === ref.kind && a.excerpt === ref.excerpt,
+        );
+        if (!dup) {
+          useDesk.setState((s) => ({
+            composer: {
+              ...s.composer,
+              [work.id]: { ...prev, attachments: [...prevList, ref] },
+            },
+          }));
+        }
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : te.openFailed);
+    }
+  }
+
   function referenceFileInAgent(path: string) {
-    if (work) pick(work.id, "editor-file", undefined, undefined, path);
+    if (work) void attachDirectReference({ path });
+  }
+
+  function openStaffingFloat(target: AgentTargetWork) {
+    setStaffingModalWork(target);
+    void useHarnessStore.getState().loadWork(target.workId);
   }
 
   async function openFileInEditor(
@@ -932,31 +997,57 @@ export function App({
   const targetId = work ? (agentTargetWork?.workId ?? workId) : workId;
   const remote = agent && targetId !== workId;
   const page =
-    remote && !["team", "memory", "skills", "records", "roles"].includes(agentStageView)
+    remote && !["team", "memory", "skills", "records", "roles", "inbox"].includes(agentStageView)
       ? "tasks"
       : agentStageView;
   const chat = agent && page === "chat";
   const tools = agent && page === "tools";
+  const allKnownWorks = useMemo<AgentTargetWork[]>(() => {
+    const map = new Map<string, AgentTargetWork>();
+    for (const w of actions.recent) {
+      map.set(w.id, { workId: w.id, title: w.title, path: w.path });
+    }
+    for (const w of studioWorks ?? []) {
+      map.set(w.work_id, { workId: w.work_id, title: w.title, path: w.path });
+    }
+    if (work) {
+      map.set(work.id, { workId: work.id, title: work.title, path: work.path });
+    }
+    return [...map.values()];
+  }, [actions.recent, studioWorks, work]);
   function goChat() {
+    setAgentFreeTalk(false);
     useHarnessStore
       .getState()
       .selectAgentTargetWork(work ? { workId: work.id, title: work.title, path: work.path } : null);
     setAgentStageView("chat");
     setMode("agent");
   }
+  const chatWorkId = agent && agentFreeTalk ? studioId : workId;
+  const chatFiles = chatWorkId === studioId ? [] : files;
   const conversation = (
     <Conversation
-      key={workId}
-      workId={workId}
-      title={work?.title ?? td.noWork}
-      files={files}
-      path={activePath}
+      key={chatWorkId}
+      workId={chatWorkId}
+      title={chatWorkId === studioId ? td.noWork : (work?.title ?? td.noWork)}
+      files={chatFiles}
+      path={chatWorkId === studioId ? null : activePath}
       editor={!agent}
-      readOnly={!!work?.read_only}
+      readOnly={chatWorkId === studioId ? false : !!work?.read_only}
       modelSettings={() => showSettings("model")}
       expand={goChat}
+      navigate={openFileInEditor}
+      folders={chatWorkId === studioId ? [] : (folderState.folders ?? [])}
+      organize={organizeWork}
       area={(path) => inferAreaFromPath(folderState.folders, path)}
-      apply={(area, p) => applyAgentChange(area, p, { kind: "write" })}
+      apply={(area, p, signal) =>
+        applyAgentChange(
+          area,
+          p,
+          p.kind === "trash" ? { kind: "trash", confirmed_path: p.path } : { kind: "write" },
+          signal,
+        )
+      }
       goal={(text) => {
         setNewGoal(text);
         goChat();
@@ -976,7 +1067,7 @@ export function App({
     <div
       className="studio wb-shell"
       data-mode={agent ? "agent" : "editor"}
-      style={{ "--left": `${leftWidth}px`, "--right": `${rightWidth}px` } as React.CSSProperties}
+      style={{ "--left": `${leftWidth}px` } as React.CSSProperties}
       onContextMenu={(event) => {
         if (event.shiftKey) return;
         const target = event.target;
@@ -989,7 +1080,7 @@ export function App({
         event.preventDefault();
       }}
     >
-      <div inert={locked || closePendingPrompt || !!conflict}>
+      <div className="wb-titlebar-host" inert={locked || closePendingPrompt || !!conflict}>
         <TitleBar
           settings={openSettings}
           appearance={() => showSettings("palette")}
@@ -1000,21 +1091,25 @@ export function App({
               : work?.title
           }
           mode={agent ? "agent" : "editor"}
-          onModeChange={setMode}
+          onModeChange={(nextMode) => {
+            setBookMenuOpen(false);
+            setMode(nextMode);
+          }}
           left={showLeft}
           right={rightOpen}
           onLeft={toggleLeft}
           onRight={toggleRight}
+          bookMenuOpen={bookMenuOpen}
+          onBookMenu={() => setBookMenuOpen((v) => !v)}
           search={
             agent
               ? () => {
                   setLeftOpen(true);
                   requestAnimationFrame(() => {
-                    const list = document.querySelector<HTMLDetailsElement>(".wb-worklist");
-                    if (list) {
-                      list.open = true;
-                      list.querySelector("input")?.focus();
-                    }
+                    const input = document.querySelector<HTMLInputElement>(
+                      ".wb-nav [data-nav-search]",
+                    );
+                    input?.focus();
                   });
                 }
               : quickOpen
@@ -1030,6 +1125,30 @@ export function App({
               trash={actions.setTrash}
             />
           }
+        />
+        <BookMenuPopover
+          open={bookMenuOpen}
+          onClose={() => setBookMenuOpen(false)}
+          mode={agent ? "agent" : "editor"}
+          editorWork={work}
+          agentTargetWork={agentTargetWork}
+          recentWorks={actions.recent}
+          studioWorks={studioWorks ?? []}
+          onOpenStaffing={openStaffingFloat}
+          onOpenBookPrefs={(target) =>
+            openBookPreferences({ workId: target.workId, title: target.title })
+          }
+          onQuickOpenFile={quickOpen}
+          onSelectAgentTarget={(target) => {
+            setAgentFreeTalk(target === null);
+            useHarnessStore.getState().selectAgentTargetWork(target);
+            const nextId = target?.workId ?? studioId;
+            useDesk.getState().select(nextId, useDesk.getState().current[nextId] ?? "");
+            setAgentStageView(target && target.workId !== work?.id ? "tasks" : "chat");
+          }}
+          onSwitchEditorWork={(path) => void actions.openPath(path)}
+          onOpenFolder={openFolder}
+          onNewWork={() => void actions.chooseFolder("create")}
         />
       </div>
       {alert && (
@@ -1050,22 +1169,18 @@ export function App({
       )}
       {agent && work && agentTargetWork && agentTargetWork.workId !== work.id && (
         <div
-          className="flex items-center justify-between gap-3 border-b border-black/10 bg-black/[0.03] px-4 py-1.5 text-[12px] text-ink"
+          className="wb-context-banner"
           role="status"
           data-harness-context-banner=""
         >
           <span>{zhCN.harness.contextBanner(agentTargetWork.title, work.title)}</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="rounded bg-black/5 px-2 py-0.5 text-[11.5px] hover:bg-black/10"
-              onClick={() => setMode("editor")}
-            >
+          <div className="wb-context-banner-actions">
+            <button type="button" onClick={() => setMode("editor")}>
               {zhCN.harness.returnToEditor(work.title)}
             </button>
             <button
               type="button"
-              className="rounded bg-ink px-2 py-0.5 text-[11.5px] text-white"
+              className="wb-context-banner-primary"
               onClick={() => void actions.openPath(agentTargetWork.path)}
             >
               {zhCN.harness.switchEditorToWork(agentTargetWork.title)}
@@ -1074,51 +1189,6 @@ export function App({
         </div>
       )}
       <div className="studio-body" key={epoch} inert={closing || closePendingPrompt}>
-        {!agent && (
-          <nav className="wb-rail">
-            <button
-              title={td.files}
-              aria-pressed={showLeft && explorer === "files"}
-              onClick={() => {
-                setExplorer("files");
-                setLeftOpen(explorer !== "files" || !leftOpen);
-              }}
-            >
-              <Files />
-            </button>
-            {work && (
-              <>
-                <button
-                  title={td.searchAll}
-                  aria-pressed={showLeft && explorer === "search"}
-                  onClick={() => {
-                    setExplorer("search");
-                    setLeftOpen(explorer !== "search" || !leftOpen);
-                  }}
-                >
-                  <Search />
-                </button>
-                <button title={td.find} onClick={() => pick(work.id, "editor-file")}>
-                  <Users />
-                </button>
-                <button
-                  title={td.pages.forge}
-                  aria-pressed={editorRightOpen && editorRightSlot === "forge"}
-                  onClick={() => onSelectEditorRightSlot("forge")}
-                >
-                  <PanelsTopLeft />
-                </button>
-                <button
-                  title={td.terminal}
-                  aria-pressed={terminal}
-                  onClick={() => setTerminal(!terminal)}
-                >
-                  <Terminal />
-                </button>
-              </>
-            )}
-          </nav>
-        )}
         <div className="navigation" hidden={!showLeft}>
           {work && !agent && explorer === "search" && (
             <SearchPane
@@ -1164,9 +1234,13 @@ export function App({
             <AgentStudioSidebar
               editorWork={work}
               recentWorks={actions.recent}
+              agentFreeTalk={agentFreeTalk}
+              onFreeTalkChange={setAgentFreeTalk}
               onOpenBookPreferences={(target) =>
                 openBookPreferences({ workId: target.workId, title: target.title })
               }
+              onOpenStaffing={openStaffingFloat}
+              onOpenSettingsSection={(sec) => showSettings(sec, "studio", null)}
               onSwitchEditorWork={(path) => void actions.openPath(path)}
             />
           )}
@@ -1260,15 +1334,40 @@ export function App({
           )}
         </main>
         {chat && (
-          <div className="wb-stage" data-zero-work-studio={!work ? "" : undefined}>
+          <div className="wb-stage" data-zero-work-studio={!work || agentFreeTalk ? "" : undefined}>
             {conversation}
-            {agentRightOpen && <Inspector id={workId} files={files} open={openPath} />}
+            {agentRightOpen && <Inspector id={chatWorkId} files={chatFiles} open={openPath} />}
           </div>
+        )}
+        {agent && page === "inbox" && (
+          <InboxPage
+            works={allKnownWorks}
+            onJumpToTicket={(targetWorkId, ticketId, targetBook) => {
+              if (targetWorkId === studioId) {
+                useHarnessStore.getState().selectAgentTargetWork(null);
+                useDesk.getState().select(studioId, ticketId);
+                setAgentStageView("chat");
+              } else {
+                if (targetBook) {
+                  useHarnessStore.getState().selectAgentTargetWork(targetBook);
+                }
+                useDesk.getState().select(targetWorkId, ticketId);
+                setAgentStageView(targetWorkId === workId ? "chat" : "tasks");
+              }
+            }}
+            onOpenGoal={(targetWorkId, targetBook) => {
+              if (targetBook) {
+                useHarnessStore.getState().selectAgentTargetWork(targetBook);
+              }
+              setAgentStageView("tasks");
+              void useHarnessStore.getState().loadWork(targetWorkId);
+            }}
+          />
         )}
         {agent && page === "roles" && work && (
           <RoleWorkbench key={work.id} work={work} onBackToChat={() => setAgentStageView("chat")} />
         )}
-        {agent && !chat && !tools && page !== "roles" && (
+        {agent && !chat && !tools && page !== "roles" && page !== "inbox" && (
           <WorkbenchPage
             key={page + targetId}
             id={targetId}
@@ -1281,15 +1380,13 @@ export function App({
             seed={seed}
           />
         )}
-        {work && !agent && editorRightOpen && (
-          <ResizeHandle side="right" width={rightWidth} change={setRightWidth} />
-        )}
-        {work && !agent && (
+        {!agent && (
           <EditorRightSidebar
-            workId={work.id}
+            workId={workId}
+            hasWork={!!work}
             files={files}
-            readOnly={work.read_only}
-            ask={(text) => pick(work.id, "forge", undefined, text)}
+            readOnly={!!work?.read_only}
+            ask={(text) => pick(workId, "forge", undefined, text)}
             slot={editorRightSlot}
             open={editorRightOpen}
             select={onSelectEditorRightSlot}
@@ -1297,6 +1394,23 @@ export function App({
             folders={folderState.folders}
             openFile={openPath}
             onReferenceFile={referenceFileInAgent}
+            searchOpen={showLeft && explorer === "search"}
+            terminalOpen={terminal}
+            onToggleSearch={() => {
+              if (!work) return;
+              setExplorer("search");
+              setLeftOpen(explorer !== "search" || !leftOpen);
+            }}
+            onQuickOpen={quickOpen}
+            onOpenStaffing={() => {
+              if (work) {
+                openStaffingFloat({ workId: work.id, title: work.title, path: work.path });
+              }
+            }}
+            onOpenCollab={() => pick(chatWorkId, work ? "editor-file" : "agent")}
+            onToggleTerminal={() => {
+              if (work) setTerminal((v) => !v);
+            }}
           >
             {editorRightSlot === "assistant" && conversation}
           </EditorRightSidebar>
@@ -1362,15 +1476,57 @@ export function App({
         />
       )}
       <AssistantPickerSheet
-        files={files}
-        workId={workId}
+        files={chatFiles}
+        workId={chatWorkId}
+        onDirectReference={(detail) => {
+          void attachDirectReference(detail);
+        }}
         onConfirm={(req) => {
-          if (req.workId !== workId) return;
+          if (req.workId !== chatWorkId) return;
           useDesk.getState().open(req);
-          if (agent) goChat();
-          else showAssistant();
+          if (agent) {
+            setAgentStageView("chat");
+            setMode("agent");
+          } else {
+            showAssistant();
+          }
         }}
       />
+      {staffingModalWork && (
+        <FloatingCard
+          title={`${staffingModalWork.title} · ${zhCN.harness.r3.openStaffing}`}
+          ariaLabel={`${staffingModalWork.title} · ${zhCN.harness.r3.openStaffing}`}
+          testId="staffing-float-card"
+          width="min(920px, calc(100vw - 48px))"
+          height="min(680px, calc(100vh - 72px))"
+          zIndex={45}
+          resettable
+          bodyClassName="p-0 flex flex-col min-h-0"
+          onClose={() => setStaffingModalWork(null)}
+        >
+          <RoleWorkbench
+            key={staffingModalWork.workId}
+            floating
+            work={{
+              id: staffingModalWork.workId,
+              title: staffingModalWork.title,
+              path: staffingModalWork.path,
+              read_only: work?.id === staffingModalWork.workId ? work.read_only : false,
+              recent_saved: true,
+            }}
+            onBackToChat={() => setStaffingModalWork(null)}
+            onToggleFullscreen={
+              work?.id === staffingModalWork.workId
+                ? () => {
+                    setStaffingModalWork(null);
+                    setMode("agent");
+                    setAgentStageView("roles");
+                  }
+                : undefined
+            }
+          />
+        </FloatingCard>
+      )}
       {actions.dialogs}
       {pendingTrash && (
         <dialog

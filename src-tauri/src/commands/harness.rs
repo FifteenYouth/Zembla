@@ -62,11 +62,11 @@ use zembla_storage::{
         create_change_set, create_work_role, create_workflow_attempt, create_workflow_run,
         create_workflow_step, decide_approval, get_attempt, get_book_preferences, get_workflow_run,
         list_approvals, list_artifacts, list_assignments, list_attempts, list_change_sets,
-        list_harness_events, list_migration_runs, list_work_roles, list_workflow_steps,
-        pause_workflow_run, reassign_step, reconcile_interrupted_runs, resume_workflow_run,
-        save_artifact, save_book_preferences, staff_role_idempotent, transition_attempt_status,
-        transition_step_status, transition_workflow_run_status, update_change_set_status,
-        update_work_role,
+        list_harness_events, list_migration_runs, list_reconciling_change_sets, list_work_roles,
+        list_workflow_steps, pause_workflow_run, reassign_step, reconcile_interrupted_runs,
+        resume_workflow_run, save_artifact, save_book_preferences, staff_role_idempotent,
+        transition_attempt_status, transition_step_status, transition_workflow_run_status,
+        update_change_set_status, update_work_role,
     },
     migration::{
         ExecuteMigrationParams, MigrationRollbackLedger, execute_legacy_migration,
@@ -86,17 +86,16 @@ fn now_iso_stamp() -> String {
     format!("ts-{secs}")
 }
 
-fn process_instance_id(services: &WorkServices) -> Result<WorkInstanceId, AppError> {
-    let raw = services
-        .process_instance_id
-        .get_or_init(|| WorkInstanceId::generate().as_str().to_owned());
-    WorkInstanceId::parse(raw.clone())
-        .map_err(|err| AppError::new(ErrorCode::Internal, err.to_string()))
-}
+type ActiveWorkSessionTuple = (
+    PathBuf,
+    Arc<WorkDb>,
+    Manifest,
+    WorkId,
+    WorkInstanceId,
+    InstanceGeneration,
+);
 
-fn active_work_handle(
-    services: &WorkServices,
-) -> Result<(PathBuf, Arc<WorkDb>, Manifest, WorkId), AppError> {
+fn active_work_session(services: &WorkServices) -> Result<ActiveWorkSessionTuple, AppError> {
     let mgr = services
         .manager
         .lock()
@@ -112,7 +111,52 @@ fn active_work_handle(
     let manifest = active.manifest().clone();
     let work_id = WorkId::parse(&manifest.id)
         .map_err(|err| AppError::new(ErrorCode::Internal, err.to_string()))?;
+    let inst_id = active.instance_id().clone();
+    let inst_gen = active.instance_generation();
+    Ok((root_path, db, manifest, work_id, inst_id, inst_gen))
+}
+
+fn active_work_handle(
+    services: &WorkServices,
+) -> Result<(PathBuf, Arc<WorkDb>, Manifest, WorkId), AppError> {
+    let (root_path, db, manifest, work_id, _, _) = active_work_session(services)?;
     Ok((root_path, db, manifest, work_id))
+}
+
+fn desk_session(
+    services: &WorkServices,
+    expected_work_id: &str,
+    write: bool,
+) -> Result<
+    (
+        PathBuf,
+        Arc<WorkDb>,
+        WorkId,
+        WorkInstanceId,
+        InstanceGeneration,
+    ),
+    AppError,
+> {
+    let mgr = services
+        .manager
+        .lock()
+        .map_err(|_| AppError::new(ErrorCode::Internal, "作品状态暂时不可用。"))?;
+    let work = mgr
+        .active()
+        .filter(|w| w.manifest().id == expected_work_id && !(write && w.read_only()))
+        .ok_or_else(|| AppError::new(ErrorCode::Conflict, "作品已切换或不可写。"))?;
+    let root_path = mgr
+        .active_path()
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound, "无法获取当前作品目录。"))?
+        .clone();
+    Ok((
+        root_path,
+        Arc::clone(work.db()),
+        WorkId::parse(expected_work_id)
+            .map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?,
+        work.instance_id().clone(),
+        work.instance_generation(),
+    ))
 }
 
 fn open_studio_db(app: &AppHandle, services: &WorkServices) -> Result<Arc<StudioDb>, AppError> {
@@ -180,6 +224,7 @@ fn ensure_default_studio(studio_db: &StudioDb) -> Result<Studio, AppError> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AssistantDto {
+    pub personal_persona: String,
     pub id: String,
     pub display_name: String,
     pub persona_doc_path: String,
@@ -197,6 +242,7 @@ pub struct StudioWorkItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SkillItemDto {
+    pub owner_scope_id: String,
     pub id: String,
     pub name: String,
     pub description: String,
@@ -217,10 +263,13 @@ pub struct MemoryItemDto {
     pub statement: String,
     pub status: String,
     pub revision: u32,
+    pub disclosure_chapter_order: Option<u32>,
+    pub spoiler_sensitive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct StudioOverviewDto {
+    pub default_assistant_id: Option<String>,
     pub studio_id: String,
     pub studio_name: String,
     pub assistants: Vec<AssistantDto>,
@@ -231,6 +280,7 @@ pub struct StudioOverviewDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct WorkRoleDto {
+    pub role_template_id: Option<String>,
     pub id: String,
     pub parent_work_role_id: Option<String>,
     pub name: String,
@@ -243,6 +293,7 @@ pub struct WorkRoleDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AssignmentDto {
+    pub custom_instructions: String,
     pub id: String,
     pub work_role_id: String,
     pub assistant_id: String,
@@ -379,6 +430,7 @@ pub struct CreateWorkflowStepInput {
 
 fn role_to_dto(r: WorkRole) -> WorkRoleDto {
     WorkRoleDto {
+        role_template_id: r.role_template_id.map(|id| id.as_str().to_owned()),
         id: r.id.as_str().to_owned(),
         parent_work_role_id: r.parent_work_role_id.map(|id| id.as_str().to_owned()),
         name: r.name,
@@ -408,14 +460,17 @@ pub async fn harness_studio_overview(
         let assistants = studio_db
             .list_assistants(&studio.id)?
             .into_iter()
-            .map(|a| AssistantDto {
-                id: a.id.as_str().to_owned(),
-                display_name: a.display_name,
-                persona_doc_path: a.persona_doc_path,
-                personal_instructions: a.personal_instructions,
-                status: format!("{:?}", a.status).to_lowercase(),
+            .map(|a| {
+                Ok(AssistantDto {
+                    personal_persona: studio_db.assistant_persona(&studio.id, &a.id)?,
+                    id: a.id.as_str().to_owned(),
+                    display_name: a.display_name,
+                    persona_doc_path: a.persona_doc_path,
+                    personal_instructions: a.personal_instructions,
+                    status: format!("{:?}", a.status).to_lowercase(),
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, AppError>>()?;
         let skills = studio_db
             .list_skill_definitions(&studio.id)?
             .into_iter()
@@ -424,6 +479,7 @@ pub async fn harness_studio_overview(
                 name: s.definition.name,
                 description: s.definition.description,
                 source_kind: s.definition.source_kind,
+                owner_scope_id: s.definition.owner_scope.id,
                 owner_scope_kind: format!("{:?}", s.definition.owner_scope.kind).to_lowercase(),
                 command_slug: s.definition.command_slug,
                 trigger_mode: "on_demand".into(),
@@ -442,6 +498,8 @@ pub async fn harness_studio_overview(
                 statement: m.entry.statement,
                 status: format!("{:?}", m.entry.status).to_lowercase(),
                 revision: u32::try_from(m.entry.revision.value()).unwrap_or(1),
+                disclosure_chapter_order: m.disclosure_chapter_order,
+                spoiler_sensitive: m.spoiler_sensitive,
             })
             .collect();
         let works = settings
@@ -456,6 +514,7 @@ pub async fn harness_studio_overview(
             })
             .collect();
         Ok(StudioOverviewDto {
+            default_assistant_id: studio_db.default_assistant_id(&studio.id)?,
             studio_id: studio.id.as_str().to_owned(),
             studio_name: studio.name,
             assistants,
@@ -499,6 +558,7 @@ pub async fn harness_create_assistant(
         };
         studio_db.create_assistant(&assistant)?;
         Ok(AssistantDto {
+            personal_persona: String::new(),
             id: assistant.id.as_str().to_owned(),
             display_name: assistant.display_name,
             persona_doc_path: assistant.persona_doc_path,
@@ -518,6 +578,7 @@ pub async fn harness_update_assistant(
     assistant_id: String,
     display_name: String,
     personal_instructions: String,
+    personal_persona: Option<String>,
 ) -> Result<AssistantDto, AppError> {
     let parsed_id = AssistantId::parse(assistant_id)
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
@@ -529,9 +590,11 @@ pub async fn harness_update_assistant(
             &parsed_id,
             &display_name,
             &personal_instructions,
+            personal_persona.as_deref(),
             &now_iso_stamp(),
         )?;
         Ok(AssistantDto {
+            personal_persona: studio_db.assistant_persona(&studio.id, &parsed_id)?,
             id: updated.id.as_str().to_owned(),
             display_name: updated.display_name,
             persona_doc_path: updated.persona_doc_path,
@@ -590,6 +653,7 @@ pub async fn harness_save_studio_skill(
             description: entry.definition.description,
             source_kind: entry.definition.source_kind,
             owner_scope_kind: "studio".into(),
+            owner_scope_id: studio.id.as_str().to_owned(),
             command_slug: entry.definition.command_slug,
             trigger_mode: "on_demand".into(),
             enabled: true,
@@ -666,6 +730,8 @@ pub async fn harness_save_studio_memory(
             statement: record.entry.statement,
             status: "active".into(),
             revision: 1,
+            disclosure_chapter_order: None,
+            spoiler_sensitive: false,
         })
     })
     .await
@@ -778,6 +844,7 @@ pub async fn harness_work_overview(
                 assistant_id: a.assistant_id.as_str().to_owned(),
                 slot_key: a.slot_key,
                 display_alias: a.display_alias,
+                custom_instructions: a.custom_instructions,
                 status: format!("{:?}", a.status).to_lowercase(),
             })
             .collect();
@@ -853,6 +920,7 @@ pub async fn harness_work_overview(
                 name: b.skill_id.as_str().to_owned(),
                 description: format!("绑定目标：{:?}", b.target_scope.kind),
                 source_kind: "work_binding".into(),
+                owner_scope_id: b.target_scope.id,
                 owner_scope_kind: format!("{:?}", b.target_scope.kind).to_lowercase(),
                 command_slug: None,
                 trigger_mode: format!("{:?}", b.trigger_mode).to_lowercase(),
@@ -871,6 +939,8 @@ pub async fn harness_work_overview(
                 statement: m.entry.statement,
                 status: format!("{:?}", m.entry.status).to_lowercase(),
                 revision: u32::try_from(m.entry.revision.value()).unwrap_or(1),
+                disclosure_chapter_order: m.disclosure_chapter_order,
+                spoiler_sensitive: m.spoiler_sensitive,
             })
             .collect();
 
@@ -1036,6 +1106,7 @@ pub async fn harness_create_assignment(
             assistant_id: asg.assistant_id.as_str().to_owned(),
             slot_key: asg.slot_key,
             display_alias: asg.display_alias,
+            custom_instructions: asg.custom_instructions,
             status: "active".into(),
         })
     })
@@ -1053,16 +1124,15 @@ pub async fn harness_create_workflow_run(
     if goal_text.trim().is_empty() {
         return Err(AppError::new(ErrorCode::Parse, "任务目标不能为空。"));
     }
-    let (_, db, _, work_id) = active_work_handle(&services)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, _, work_id, inst_id, inst_gen) = active_work_session(&services)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         let run_id = WorkflowRunId::generate();
         let run = WorkflowRun {
             id: run_id.clone(),
             work_id: work_id.clone(),
-            work_instance_id: proc_inst,
-            work_instance_generation: InstanceGeneration::INITIAL,
+            work_instance_id: inst_id,
+            work_instance_generation: inst_gen,
             workflow_definition_id: None,
             definition_revision: None,
             thread_id: None,
@@ -1144,8 +1214,7 @@ pub async fn harness_control_run(
 ) -> Result<String, AppError> {
     let parsed_run = WorkflowRunId::parse(run_id)
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
-    let (_, db, _, work_id) = active_work_handle(&services)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, _, work_id, inst_id, inst_gen) = active_work_session(&services)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         match action.as_str() {
@@ -1154,14 +1223,7 @@ pub async fn harness_control_run(
                 Ok(s.as_str().to_owned())
             }
             "resume" => {
-                let r = resume_workflow_run(
-                    &db,
-                    &work_id,
-                    &parsed_run,
-                    &proc_inst,
-                    InstanceGeneration::INITIAL,
-                    &now,
-                )?;
+                let r = resume_workflow_run(&db, &work_id, &parsed_run, &inst_id, inst_gen, &now)?;
                 Ok(r.status.as_str().to_owned())
             }
             "cancel" => {
@@ -1501,13 +1563,16 @@ fn desk_db(
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_desk_threads(
+    offset: Option<u32>,
     services: State<'_, WorkServices>,
     expected_work_id: String,
 ) -> Result<Vec<String>, AppError> {
     let (db, work) = desk_db(&services, &expected_work_id, false)?;
     super::agent::blocking(move || {
-        Ok(zembla_storage::harness_store::list_desk_threads(
-            &db, &work,
+        Ok(zembla_storage::harness_store::page_desk_threads(
+            &db,
+            &work,
+            offset.unwrap_or_default(),
         )?)
     })
     .await
@@ -1536,6 +1601,10 @@ pub async fn harness_save_desk_thread(
 pub struct ReconcileSummaryDto {
     pub runs_marked_reconcile: u32,
     pub attempts_marked_unknown: u32,
+    pub approvals_expired: u32,
+    pub change_sets_applied: u32,
+    pub change_sets_stale: u32,
+    pub change_sets_pending: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1686,14 +1755,40 @@ pub async fn harness_reconcile_runs(
     services: State<'_, WorkServices>,
     expected_work_id: String,
 ) -> Result<ReconcileSummaryDto, AppError> {
-    let (db, work_id) = desk_db(&services, &expected_work_id, false)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (root_path, db, work_id, inst_id, _) = desk_session(&services, &expected_work_id, false)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
-        let summary = reconcile_interrupted_runs(&db, &work_id, &proc_inst, &now)?;
+        let summary = reconcile_interrupted_runs(&db, &work_id, &inst_id, &now)?;
+        let mut change_sets_applied = 0u32;
+        let mut change_sets_stale = 0u32;
+        let mut change_sets_pending = 0u32;
+        if let Ok(root) = WorkRoot::new(&root_path) {
+            let reconciling = list_reconciling_change_sets(&db, &work_id)?;
+            for cs in reconciling {
+                if let Ok(verdict) =
+                    zembla_snapshot::reconcile_change_set(&root, &db, &work_id, &cs.id, &now)
+                {
+                    match verdict {
+                        zembla_core::harness::scheduler::ChangeSetReconcileVerdict::AlreadyAppliedOnDisk => {
+                            change_sets_applied = change_sets_applied.saturating_add(1);
+                        }
+                        zembla_core::harness::scheduler::ChangeSetReconcileVerdict::StaleExternalModification => {
+                            change_sets_stale = change_sets_stale.saturating_add(1);
+                        }
+                        zembla_core::harness::scheduler::ChangeSetReconcileVerdict::NotAppliedYet => {
+                            change_sets_pending = change_sets_pending.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
         Ok(ReconcileSummaryDto {
             runs_marked_reconcile: u32::try_from(summary.runs_marked_reconcile).unwrap_or(0),
             attempts_marked_unknown: u32::try_from(summary.attempts_marked_unknown).unwrap_or(0),
+            approvals_expired: u32::try_from(summary.approvals_expired).unwrap_or(0),
+            change_sets_applied,
+            change_sets_stale,
+            change_sets_pending,
         })
     })
     .await
@@ -1728,8 +1823,7 @@ pub async fn harness_start_step_attempt(
         prompt_assembly_id,
         tool_grant_id,
     } = input;
-    let (db, work_id) = desk_db(&services, &expected_work_id, true)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, work_id, proc_inst, inst_gen) = desk_session(&services, &expected_work_id, true)?;
     let parsed_run =
         WorkflowRunId::parse(run_id).map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?;
     let parsed_step =
@@ -1789,14 +1883,7 @@ pub async fn harness_start_step_attempt(
             run.status,
             WorkflowRunStatus::Paused | WorkflowRunStatus::NeedsReconcile
         ) {
-            let _ = resume_workflow_run(
-                &db,
-                &work_id,
-                &parsed_run,
-                &proc_inst,
-                InstanceGeneration::INITIAL,
-                &now,
-            )?;
+            let _ = resume_workflow_run(&db, &work_id, &parsed_run, &proc_inst, inst_gen, &now)?;
         }
 
         let prior = list_attempts(&db, &work_id, &parsed_run)?;
@@ -1808,6 +1895,7 @@ pub async fn harness_start_step_attempt(
             id: attempt_id.clone(),
             run_id: parsed_run.clone(),
             step_id: parsed_step.clone(),
+            work_instance_generation: inst_gen,
             attempt_number,
             assistant_id: parsed_assistant,
             assignment_id: parsed_assignment,
@@ -1929,8 +2017,7 @@ pub async fn harness_finish_step_attempt(
         evidence_ids,
         idempotency_key,
     } = input;
-    let (db, work_id) = desk_db(&services, &expected_work_id, true)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, work_id, proc_inst, inst_gen) = desk_session(&services, &expected_work_id, true)?;
     let parsed_run =
         WorkflowRunId::parse(run_id).map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?;
     let parsed_step =
@@ -1949,6 +2036,15 @@ pub async fn harness_finish_step_attempt(
             return Err(AppError::new(
                 ErrorCode::Conflict,
                 "尝试与步骤或工作流运行不匹配。",
+            ));
+        }
+        let Some(run) = get_workflow_run(&db, &work_id, &parsed_run)? else {
+            return Err(AppError::new(ErrorCode::NotFound, "目标工作流运行不存在。"));
+        };
+        if run.work_instance_generation != inst_gen || attempt.work_instance_generation != inst_gen {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "作品打开代次已变更，拒绝旧代次尝试的迟到回执。",
             ));
         }
         // 迟到回执拦截：已过期、已中断、已拒绝或状态未知的尝试不得推进步骤或产出交付
@@ -2201,8 +2297,7 @@ pub async fn harness_record_approval(
         approval_mode,
         idempotency_key,
     } = input;
-    let (db, work_id) = desk_db(&services, &expected_work_id, true)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, work_id, proc_inst, inst_gen) = desk_session(&services, &expected_work_id, true)?;
     let parsed_run =
         WorkflowRunId::parse(run_id).map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?;
     let parsed_step =
@@ -2226,6 +2321,7 @@ pub async fn harness_record_approval(
             id: ApprovalDecisionId::generate(),
             work_id: work_id.clone(),
             work_instance_id: proc_inst,
+            work_instance_generation: inst_gen,
             run_id: parsed_run,
             step_id: parsed_step,
             attempt_id: parsed_attempt,
@@ -2322,8 +2418,7 @@ pub async fn harness_record_change_set(
         patch_json,
         idempotency_key,
     } = input;
-    let (db, work_id) = desk_db(&services, &expected_work_id, true)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, work_id, proc_inst, inst_gen) = desk_session(&services, &expected_work_id, true)?;
     let parsed_run =
         WorkflowRunId::parse(run_id).map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?;
     let parsed_step =
@@ -2341,6 +2436,7 @@ pub async fn harness_record_change_set(
             id: ChangeSetId::generate(),
             work_id: work_id.clone(),
             work_instance_id: proc_inst,
+            work_instance_generation: inst_gen,
             run_id: parsed_run,
             step_id: parsed_step,
             attempt_id: parsed_attempt,
@@ -2618,6 +2714,8 @@ pub async fn harness_save_work_memory(
             statement: record.entry.statement,
             status: format!("{parsed_status:?}").to_lowercase(),
             revision: 1,
+            disclosure_chapter_order,
+            spoiler_sensitive: record.spoiler_sensitive,
         })
     })
     .await
@@ -2784,8 +2882,7 @@ pub async fn harness_search_context_pool(
     blind_read: bool,
     cutoff_chapter_order: Option<u32>,
 ) -> Result<Vec<ContextPoolHitDto>, AppError> {
-    let (db, work_id) = desk_db(&services, &expected_work_id, false)?;
-    let proc_inst = process_instance_id(&services)?;
+    let (_, db, work_id, proc_inst, _) = desk_session(&services, &expected_work_id, false)?;
     super::agent::blocking(move || {
         let vis = MaterialVisibility {
             work_id: work_id.clone(),
@@ -2884,6 +2981,7 @@ pub async fn harness_staff_role_idempotent(
                 assistant_id: res.assignment.assistant_id.as_str().to_owned(),
                 slot_key: res.assignment.slot_key,
                 display_alias: res.assignment.display_alias,
+                custom_instructions: res.assignment.custom_instructions,
                 status: format!("{:?}", res.assignment.status).to_lowercase(),
             },
             deduplicated: res.deduplicated,
@@ -3055,44 +3153,11 @@ pub async fn harness_execute_migration(
     let settings = super::work::settings(&app, &services)?;
     let studio_db = open_studio_db(&app, &services)?;
     let (expected_db, _) = desk_db(&services, &expected_work_id, true)?;
-    let (root_path, db, manifest, work_id) = active_work_handle(&services)?;
+    let (root_path, db, manifest, _work_id) = active_work_handle(&services)?;
     if !Arc::ptr_eq(&expected_db, &db) {
         return Err(AppError::new(ErrorCode::Conflict, "作品已切换或不可写。"));
     }
     super::agent::blocking(move || {
-        // 幂等保护：若已存在 completed 迁移且未回滚，不重复创建助手/岗位/技能对象
-        let existing = list_migration_runs(&db, &work_id)?;
-        if let Some(prev) = existing
-            .iter()
-            .find(|r| r["status"].as_str() == Some("completed"))
-        {
-            let ledger: MigrationRollbackLedger =
-                serde_json::from_value(prev["rollback_ledger"].clone()).unwrap_or_default();
-            let hashes_len = prev["markdown_hashes"]
-                .as_object()
-                .map(|m| m.len())
-                .unwrap_or(0);
-            let review_len = prev["review_queue"]
-                .as_array()
-                .map(|a| a.len())
-                .unwrap_or(0);
-            return Ok(MigrationExecuteResultDto {
-                migration_id: prev["id"].as_str().unwrap_or_default().to_owned(),
-                work_id: work_id.as_str().to_owned(),
-                markdown_files_verified: u32::try_from(hashes_len).unwrap_or(0),
-                assistants_migrated: u32::try_from(ledger.created_assistant_ids.len()).unwrap_or(0),
-                roles_migrated: u32::try_from(ledger.created_work_role_ids.len()).unwrap_or(0),
-                skills_migrated: u32::try_from(ledger.created_work_skill_binding_ids.len())
-                    .unwrap_or(0),
-                historical_papyrus_runs_migrated: u32::try_from(
-                    ledger.created_historical_run_ids.len(),
-                )
-                .unwrap_or(0),
-                review_item_count: u32::try_from(review_len).unwrap_or(0),
-                deduplicated: true,
-            });
-        }
-
         let studio = ensure_default_studio(&studio_db)?;
         let root = WorkRoot::new(&root_path)?;
         let profiles = settings.agent_profiles()?;
@@ -3118,7 +3183,7 @@ pub async fn harness_execute_migration(
             )
             .unwrap_or(0),
             review_item_count: u32::try_from(report.review_queue.len()).unwrap_or(0),
-            deduplicated: false,
+            deduplicated: report.deduplicated,
         })
     })
     .await
@@ -3181,6 +3246,32 @@ pub async fn harness_list_migration_runs(
             })
             .collect();
         Ok(rows)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn harness_revise_goal(
+    services: State<'_, WorkServices>,
+    expected_work_id: String,
+    run_id: String,
+    expected_goal: String,
+    next_goal: String,
+) -> Result<(), AppError> {
+    let (db, work) = desk_db(&services, &expected_work_id, true)?;
+    let run =
+        WorkflowRunId::parse(run_id).map_err(|e| AppError::new(ErrorCode::Parse, e.to_string()))?;
+    super::agent::blocking(move || {
+        zembla_storage::harness_store::revise_goal(
+            &db,
+            &work,
+            &run,
+            &expected_goal,
+            &next_goal,
+            &now_iso_stamp(),
+        )?;
+        Ok(())
     })
     .await
 }
