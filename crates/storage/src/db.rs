@@ -29,10 +29,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../migrations/0007_conversation_organization.sql"),
     ),
     (8, include_str!("../migrations/0008_conversation_usage.sql")),
+    (
+        9,
+        include_str!("../migrations/0009_harness_runtime_objects.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 8;
+pub const LATEST_SCHEMA_VERSION: i32 = 9;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
@@ -126,7 +130,7 @@ fn apply_migrations(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-fn ensure_not_link(path: &Path) -> Result<()> {
+pub(crate) fn ensure_not_link(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
@@ -237,6 +241,17 @@ mod tests {
                 "proposals",
                 "file_ops",
                 "file_op_steps",
+                "work_roles",
+                "assignments",
+                "work_skill_bindings",
+                "work_memory_entries",
+                "workflow_runs",
+                "workflow_steps",
+                "workflow_attempts",
+                "harness_artifacts",
+                "harness_change_sets",
+                "harness_approvals",
+                "harness_events",
             ] {
                 let count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -425,6 +440,44 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(comp_count, 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn migrates_v8_database_to_v9_without_touching_legacy_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            for &(_, sql) in &MIGRATIONS[..8] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            conn.execute(
+                "INSERT INTO files (id, path, kind) VALUES ('01LEGACY', '正文/第一章.md', 'manuscript')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO work_decisions (id, content, source_conversation_id, updated_at) VALUES ('dec-1', '保留悬念', 'conv-1', '2026-12-28')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = WorkDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+        db.with_conn(|conn| {
+            let file_count: i64 = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
+            let decision_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM work_decisions", [], |r| r.get(0))?;
+            let runs_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM workflow_runs", [], |r| r.get(0))?;
+            assert_eq!(file_count, 1);
+            assert_eq!(decision_count, 1);
+            assert_eq!(runs_count, 0);
             Ok(())
         })
         .unwrap();

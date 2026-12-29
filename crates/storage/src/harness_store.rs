@@ -1,0 +1,1911 @@
+//! 作品级 Harness 核心对象与双层 Runtime 最小持久化仓储（基于 `WorkDb`）。
+//!
+//! 严格校验作品边界、岗位树防环、状态机迁移、幂等事件去重与重启后中断运行核对。
+
+use crate::{
+    Error, Result,
+    db::WorkDb,
+    studio_db::{
+        EventAppendOutcome, lifecycle_as_str, parse_lifecycle, parse_revision, parse_role_kind,
+        role_kind_as_str,
+    },
+};
+use rusqlite::{OptionalExtension, params};
+use serde_json::Value;
+use zembla_core::harness::{
+    capability::ApprovalMode,
+    identity::{
+        Assignment, WorkRole, normalize_entity_name, validate_assignment_work_boundary,
+        validate_role_parent,
+    },
+    ids::{
+        ApprovalDecisionId, ArtifactId, AssignmentId, AssistantId, AttemptId, CapabilityId,
+        ChangeSetId, ContextSnapshotId, EventId, EvidenceId, GoalId, IdempotencyKey,
+        InstanceGeneration, OperationId, PromptAssemblyId, RoleTemplateId, StepId, ThreadId,
+        ToolGrantId, WorkId, WorkInstanceId, WorkRoleId, WorkflowDefinitionId, WorkflowRunId,
+    },
+    runtime::{
+        ApprovalDecision, ApprovalOutcome, Artifact, AttemptStatus, ChangeSet, ChangeSetStatus,
+        HarnessEvent, StepStatus, WaitReason, WorkflowAttempt, WorkflowBaseline, WorkflowRun,
+        WorkflowRunStatus, WorkflowStep,
+    },
+};
+
+/// 重启恢复核对汇总。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReconcileSummary {
+    pub runs_marked_reconcile: usize,
+    pub attempts_marked_unknown: usize,
+}
+
+/// 在作品库中新建本书岗位（自动校验作品边界与岗位树防环）。
+pub fn create_work_role(db: &WorkDb, expected_work_id: &WorkId, role: &WorkRole) -> Result<()> {
+    if &role.work_id != expected_work_id {
+        return Err(Error::InvalidPath("拒绝跨作品创建岗位。".into()));
+    }
+    let clean_name = normalize_entity_name(&role.name, "本书岗位名称")?;
+    let existing = list_work_roles(db, expected_work_id)?;
+    validate_role_parent(role, role.parent_work_role_id.as_ref(), &existing)?;
+
+    let template_rev = role
+        .template_revision
+        .map(|r| i64::try_from(r.value()))
+        .transpose()
+        .map_err(|_| Error::DbState("模板版本号溢出".into()))?;
+    let rev = i64::try_from(role.revision.value())
+        .map_err(|_| Error::DbState("岗位版本号溢出".into()))?;
+
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO work_roles (
+                id, work_id, role_template_id, template_revision, parent_work_role_id,
+                name, kind, responsibilities, custom_prompt, deliverable_spec,
+                handoff_summary, status, revision, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                role.id.as_str(),
+                role.work_id.as_str(),
+                role.role_template_id.as_ref().map(RoleTemplateId::as_str),
+                template_rev,
+                role.parent_work_role_id.as_ref().map(WorkRoleId::as_str),
+                clean_name,
+                role_kind_as_str(role.kind),
+                &role.responsibilities,
+                &role.custom_prompt,
+                &role.deliverable_spec,
+                &role.handoff_summary,
+                lifecycle_as_str(role.status),
+                rev,
+                &role.created_at,
+                &role.updated_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn list_work_roles(db: &WorkDb, work_id: &WorkId) -> Result<Vec<WorkRole>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, role_template_id, template_revision, parent_work_role_id,
+                    name, kind, responsibilities, custom_prompt, deliverable_spec,
+                    handoff_summary, status, revision, created_at, updated_at
+             FROM work_roles
+             WHERE work_id = ?1
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([work_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, i64>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                role_template_id,
+                template_rev,
+                parent_work_role_id,
+                name,
+                kind,
+                responsibilities,
+                custom_prompt,
+                deliverable_spec,
+                handoff_summary,
+                status,
+                rev,
+                created_at,
+                updated_at,
+            ) = row?;
+            out.push(WorkRole {
+                id: WorkRoleId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                role_template_id: role_template_id.map(RoleTemplateId::parse).transpose()?,
+                template_revision: template_rev.map(parse_revision).transpose()?,
+                parent_work_role_id: parent_work_role_id.map(WorkRoleId::parse).transpose()?,
+                name,
+                kind: parse_role_kind(&kind)?,
+                responsibilities,
+                custom_prompt,
+                deliverable_spec,
+                handoff_summary,
+                status: parse_lifecycle(&status)?,
+                revision: parse_revision(rev)?,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 创建本书任职记录（严格拒绝跨作品任职或指向不存在的本书岗位）。
+pub fn create_assignment(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    assignment: &Assignment,
+) -> Result<()> {
+    let roles = list_work_roles(db, expected_work_id)?;
+    let Some(role) = roles.iter().find(|r| r.id == assignment.work_role_id) else {
+        return Err(Error::InvalidPath(
+            "目标岗位不存在或不属于当前作品，拒绝创建任职。".into(),
+        ));
+    };
+    validate_assignment_work_boundary(assignment, role, expected_work_id)?;
+
+    let rev = i64::try_from(assignment.revision.value())
+        .map_err(|_| Error::DbState("任职版本号溢出".into()))?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO assignments (
+                id, work_id, work_role_id, assistant_id, slot_key, display_alias,
+                custom_instructions, status, revision, started_at, ended_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                assignment.id.as_str(),
+                assignment.work_id.as_str(),
+                assignment.work_role_id.as_str(),
+                assignment.assistant_id.as_str(),
+                &assignment.slot_key,
+                &assignment.display_alias,
+                &assignment.custom_instructions,
+                lifecycle_as_str(assignment.status),
+                rev,
+                &assignment.started_at,
+                &assignment.ended_at,
+                &assignment.updated_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn list_assignments(db: &WorkDb, work_id: &WorkId) -> Result<Vec<Assignment>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, work_role_id, assistant_id, slot_key, display_alias,
+                    custom_instructions, status, revision, started_at, ended_at, updated_at
+             FROM assignments
+             WHERE work_id = ?1
+             ORDER BY started_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([work_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, String>(11)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                work_role_id,
+                assistant_id,
+                slot_key,
+                display_alias,
+                custom_instructions,
+                status,
+                rev,
+                started_at,
+                ended_at,
+                updated_at,
+            ) = row?;
+            out.push(Assignment {
+                id: AssignmentId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                work_role_id: WorkRoleId::parse(work_role_id)?,
+                assistant_id: AssistantId::parse(assistant_id)?,
+                slot_key,
+                display_alias,
+                custom_instructions,
+                status: parse_lifecycle(&status)?,
+                revision: parse_revision(rev)?,
+                started_at,
+                ended_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 持久化一条新的 `WorkflowRun`。
+pub fn create_workflow_run(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run: &WorkflowRun,
+) -> Result<()> {
+    if &run.work_id != expected_work_id || &run.baseline.work_id != expected_work_id {
+        return Err(Error::InvalidPath("拒绝跨作品创建工作流运行。".into()));
+    }
+    let generation = i64::try_from(run.work_instance_generation.value())
+        .map_err(|_| Error::DbState("作品实例代次溢出".into()))?;
+    let def_rev = run
+        .definition_revision
+        .map(|r| i64::try_from(r.value()))
+        .transpose()
+        .map_err(|_| Error::DbState("方案版本号溢出".into()))?;
+    let goal_rev = i64::try_from(run.goal_revision.value())
+        .map_err(|_| Error::DbState("目标版本号溢出".into()))?;
+    let checkpoint_seq =
+        i64::try_from(run.checkpoint_seq).map_err(|_| Error::DbState("检查点序号溢出".into()))?;
+    let baseline_json = serde_json::to_string(&run.baseline)?;
+
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO workflow_runs (
+                id, work_id, work_instance_id, work_instance_generation,
+                workflow_definition_id, definition_revision, thread_id, goal_id,
+                goal_revision, goal_text, baseline_json, status, checkpoint_seq,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                run.id.as_str(),
+                run.work_id.as_str(),
+                run.work_instance_id.as_str(),
+                generation,
+                run.workflow_definition_id
+                    .as_ref()
+                    .map(WorkflowDefinitionId::as_str),
+                def_rev,
+                run.thread_id.as_ref().map(ThreadId::as_str),
+                run.goal_id.as_ref().map(GoalId::as_str),
+                goal_rev,
+                &run.goal_text,
+                baseline_json,
+                run.status.as_str(),
+                checkpoint_seq,
+                &run.created_at,
+                &run.updated_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn get_workflow_run(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+) -> Result<Option<WorkflowRun>> {
+    db.with_conn(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, work_id, work_instance_id, work_instance_generation,
+                        workflow_definition_id, definition_revision, thread_id, goal_id,
+                        goal_revision, goal_text, baseline_json, status, checkpoint_seq,
+                        created_at, updated_at
+                 FROM workflow_runs
+                 WHERE id = ?1 AND work_id = ?2",
+                params![run_id.as_str(), expected_work_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, i64>(12)?,
+                        r.get::<_, String>(13)?,
+                        r.get::<_, String>(14)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            work_id,
+            work_instance_id,
+            generation,
+            workflow_definition_id,
+            def_rev,
+            thread_id,
+            goal_id,
+            goal_rev,
+            goal_text,
+            baseline_json,
+            status,
+            checkpoint_seq,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let gen_val = u64::try_from(generation)
+            .map_err(|_| Error::DbState("数据库中的实例代次非法".into()))?;
+        let seq_val = u64::try_from(checkpoint_seq)
+            .map_err(|_| Error::DbState("数据库中的检查点序号非法".into()))?;
+        let baseline: WorkflowBaseline = serde_json::from_str(&baseline_json)?;
+        Ok(Some(WorkflowRun {
+            id: WorkflowRunId::parse(id)?,
+            work_id: WorkId::parse(work_id)?,
+            work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+            work_instance_generation: InstanceGeneration::new(gen_val)?,
+            workflow_definition_id: workflow_definition_id
+                .map(WorkflowDefinitionId::parse)
+                .transpose()?,
+            definition_revision: def_rev.map(parse_revision).transpose()?,
+            thread_id: thread_id.map(ThreadId::parse).transpose()?,
+            goal_id: goal_id.map(GoalId::parse).transpose()?,
+            goal_revision: parse_revision(goal_rev)?,
+            goal_text,
+            baseline,
+            status: WorkflowRunStatus::parse(&status)?,
+            checkpoint_seq: seq_val,
+            created_at,
+            updated_at,
+        }))
+    })
+}
+
+/// 按状态机合法规则更新 `WorkflowRun` 状态并推进检查点序号。
+pub fn transition_workflow_run_status(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+    next: WorkflowRunStatus,
+    updated_at: &str,
+) -> Result<WorkflowRunStatus> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current_raw: Option<String> = tx
+            .query_row(
+                "SELECT status FROM workflow_runs WHERE id = ?1 AND work_id = ?2",
+                params![run_id.as_str(), expected_work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_raw) = current_raw else {
+            return Err(Error::InvalidPath(
+                "工作流运行不存在或不属于当前作品。".into(),
+            ));
+        };
+        let current = WorkflowRunStatus::parse(&current_raw)?;
+        let validated = current.transition(next)?;
+        tx.execute(
+            "UPDATE workflow_runs
+             SET status = ?1, checkpoint_seq = checkpoint_seq + 1, updated_at = ?2
+             WHERE id = ?3 AND work_id = ?4",
+            params![
+                validated.as_str(),
+                updated_at,
+                run_id.as_str(),
+                expected_work_id.as_str()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(validated)
+    })
+}
+
+/// 持久化一条 `WorkflowStep`。
+pub fn create_workflow_step(db: &WorkDb, step: &WorkflowStep) -> Result<()> {
+    let depends_on_json = serde_json::to_string(&step.depends_on)?;
+    let wait_reason_json = step
+        .wait_reason
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let rev = i64::try_from(step.revision.value())
+        .map_err(|_| Error::DbState("步骤版本号溢出".into()))?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO workflow_steps (
+                id, run_id, step_key, title, work_role_id, assignment_id,
+                depends_on_json, status, wait_reason_json, active_attempt_id,
+                accepted_artifact_id, revision, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                step.id.as_str(),
+                step.run_id.as_str(),
+                &step.step_key,
+                &step.title,
+                step.work_role_id.as_ref().map(WorkRoleId::as_str),
+                step.assignment_id.as_ref().map(AssignmentId::as_str),
+                depends_on_json,
+                step.status.as_str(),
+                wait_reason_json,
+                step.active_attempt_id.as_ref().map(AttemptId::as_str),
+                step.accepted_artifact_id.as_ref().map(ArtifactId::as_str),
+                rev,
+                &step.created_at,
+                &step.updated_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn list_workflow_steps(db: &WorkDb, run_id: &WorkflowRunId) -> Result<Vec<WorkflowStep>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, run_id, step_key, title, work_role_id, assignment_id,
+                    depends_on_json, status, wait_reason_json, active_attempt_id,
+                    accepted_artifact_id, revision, created_at, updated_at
+             FROM workflow_steps
+             WHERE run_id = ?1
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([run_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, i64>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                run_id,
+                step_key,
+                title,
+                work_role_id,
+                assignment_id,
+                depends_on_json,
+                status,
+                wait_reason_json,
+                active_attempt_id,
+                accepted_artifact_id,
+                rev,
+                created_at,
+                updated_at,
+            ) = row?;
+            let depends_on: Vec<StepId> = serde_json::from_str(&depends_on_json)?;
+            let wait_reason: Option<WaitReason> = wait_reason_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?;
+            out.push(WorkflowStep {
+                id: StepId::parse(id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_key,
+                title,
+                work_role_id: work_role_id.map(WorkRoleId::parse).transpose()?,
+                assignment_id: assignment_id.map(AssignmentId::parse).transpose()?,
+                depends_on,
+                status: StepStatus::parse(&status)?,
+                wait_reason,
+                active_attempt_id: active_attempt_id.map(AttemptId::parse).transpose()?,
+                accepted_artifact_id: accepted_artifact_id.map(ArtifactId::parse).transpose()?,
+                revision: parse_revision(rev)?,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 持久化一条 `WorkflowAttempt`。
+pub fn create_workflow_attempt(db: &WorkDb, attempt: &WorkflowAttempt) -> Result<()> {
+    let attempt_no = i64::from(attempt.attempt_number);
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO workflow_attempts (
+                id, run_id, step_id, attempt_number, assistant_id, assignment_id,
+                context_snapshot_id, prompt_assembly_id, tool_grant_id, status,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                attempt.id.as_str(),
+                attempt.run_id.as_str(),
+                attempt.step_id.as_str(),
+                attempt_no,
+                attempt.assistant_id.as_ref().map(AssistantId::as_str),
+                attempt.assignment_id.as_ref().map(AssignmentId::as_str),
+                attempt
+                    .context_snapshot_id
+                    .as_ref()
+                    .map(|v| v.as_str().to_owned()),
+                attempt
+                    .prompt_assembly_id
+                    .as_ref()
+                    .map(|v| v.as_str().to_owned()),
+                attempt
+                    .tool_grant_id
+                    .as_ref()
+                    .map(|v| v.as_str().to_owned()),
+                attempt.status.as_str(),
+                &attempt.created_at,
+                &attempt.updated_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// 按 `(work_id, idempotency_key)` 幂等追加作品级 Harness 事件。
+pub fn append_harness_event(
+    db: &WorkDb,
+    work_id: &WorkId,
+    work_instance_id: Option<&WorkInstanceId>,
+    run_id: Option<&WorkflowRunId>,
+    step_id: Option<&StepId>,
+    attempt_id: Option<&AttemptId>,
+    event: &HarnessEvent,
+) -> Result<EventAppendOutcome> {
+    let rev = i64::try_from(event.revision.value())
+        .map_err(|_| Error::DbState("事件版本号溢出".into()))?;
+    let scope_kind = serde_json::to_value(event.scope.kind)?
+        .as_str()
+        .unwrap_or("work")
+        .to_owned();
+    let payload_json = serde_json::to_string(&event.payload)?;
+
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT event_id FROM harness_events WHERE work_id = ?1 AND idempotency_key = ?2",
+                params![work_id.as_str(), event.idempotency_key.as_str()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(EventAppendOutcome::Duplicate(EventId::parse(existing)?));
+        }
+        tx.execute(
+            "INSERT INTO harness_events (
+                event_id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                event_type, causation_id, correlation_id, idempotency_key,
+                scope_kind, scope_id, revision, payload_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                event.event_id.as_str(),
+                work_id.as_str(),
+                work_instance_id.map(WorkInstanceId::as_str),
+                run_id.map(WorkflowRunId::as_str),
+                step_id.map(StepId::as_str),
+                attempt_id.map(AttemptId::as_str),
+                &event.event_type,
+                event.causation_id.as_ref().map(EventId::as_str),
+                &event.correlation_id,
+                event.idempotency_key.as_str(),
+                scope_kind,
+                &event.scope.id,
+                rev,
+                payload_json,
+                &event.created_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(EventAppendOutcome::Inserted(event.event_id.clone()))
+    })
+}
+
+/// 进程重启后的安全核对：将在途 `running` 运行标记为 `needs_reconcile`，
+/// 将结果不明的 `requesting` / `delivering` 尝试标记为 `unknown`，绝不自动重放副作用。
+pub fn reconcile_interrupted_runs(
+    db: &WorkDb,
+    work_id: &WorkId,
+    new_instance_id: &WorkInstanceId,
+    reconciled_at: &str,
+) -> Result<ReconcileSummary> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let affected_runs: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM workflow_runs
+                 WHERE work_id = ?1 AND status = 'running' AND work_instance_id != ?2",
+            )?;
+            let rows = stmt.query_map(
+                params![work_id.as_str(), new_instance_id.as_str()],
+                |r| r.get::<_, String>(0),
+            )?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r?);
+            }
+            list
+        };
+
+        let mut summary = ReconcileSummary::default();
+        for run_id in &affected_runs {
+            tx.execute(
+                "UPDATE workflow_runs
+                 SET status = 'needs_reconcile', checkpoint_seq = checkpoint_seq + 1, updated_at = ?1
+                 WHERE id = ?2 AND work_id = ?3",
+                params![reconciled_at, run_id, work_id.as_str()],
+            )?;
+            summary.runs_marked_reconcile += 1;
+
+            let updated_attempts = tx.execute(
+                "UPDATE workflow_attempts
+                 SET status = ?1, updated_at = ?2
+                 WHERE run_id = ?3 AND status IN ('requesting', 'delivering')",
+                params![AttemptStatus::Unknown.as_str(), reconciled_at, run_id],
+            )?;
+            summary.attempts_marked_unknown += updated_attempts;
+
+            let idem = IdempotencyKey::parse(format!(
+                "reconcile:{run_id}:{}",
+                new_instance_id.as_str()
+            ))?;
+            tx.execute(
+                "INSERT OR IGNORE INTO harness_events (
+                    event_id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                    event_type, causation_id, correlation_id, idempotency_key,
+                    scope_kind, scope_id, revision, payload_json, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, 'run.reconcile_required', NULL, ?5, ?6,
+                           'workflow_run', ?4, 1, '{}', ?7)",
+                params![
+                    EventId::generate().as_str(),
+                    work_id.as_str(),
+                    new_instance_id.as_str(),
+                    run_id,
+                    run_id,
+                    idem.as_str(),
+                    reconciled_at,
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(summary)
+    })
+}
+
+/// 幂等创建结果（通用：审批或变更集）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdempotentCreate<T> {
+    Inserted(T),
+    Duplicate(T),
+}
+
+/// 取消运行的结果汇总（不撤销已提交到磁盘的 `ChangeSet`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CancelRunSummary {
+    pub cancelled_steps: usize,
+    pub interrupted_attempts: usize,
+}
+
+/// 暂停工作流运行，推进检查点并记录幂等事件。
+pub fn pause_workflow_run(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+    paused_at: &str,
+) -> Result<WorkflowRunStatus> {
+    transition_workflow_run_status(
+        db,
+        expected_work_id,
+        run_id,
+        WorkflowRunStatus::Paused,
+        paused_at,
+    )
+}
+
+/// 恢复已暂停或已核对完成的运行，并重新绑定到当前有效作品实例与代次。
+pub fn resume_workflow_run(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+    next_instance_id: &WorkInstanceId,
+    next_generation: InstanceGeneration,
+    resumed_at: &str,
+) -> Result<WorkflowRun> {
+    let gen_i64 = i64::try_from(next_generation.value())
+        .map_err(|_| Error::DbState("作品实例代次溢出".into()))?;
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current_raw: Option<String> = tx
+            .query_row(
+                "SELECT status FROM workflow_runs WHERE id = ?1 AND work_id = ?2",
+                params![run_id.as_str(), expected_work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_raw) = current_raw else {
+            return Err(Error::InvalidPath(
+                "工作流运行不存在或不属于当前作品。".into(),
+            ));
+        };
+        let current = WorkflowRunStatus::parse(&current_raw)?;
+        if !matches!(
+            current,
+            WorkflowRunStatus::Paused | WorkflowRunStatus::NeedsReconcile
+        ) {
+            return Err(Error::InvalidPath(format!(
+                "当前运行状态为 {}，不能直接恢复。",
+                current.as_str()
+            )));
+        }
+        let validated = current.transition(WorkflowRunStatus::Running)?;
+        tx.execute(
+            "UPDATE workflow_runs
+             SET status = ?1,
+                 work_instance_id = ?2,
+                 work_instance_generation = ?3,
+                 checkpoint_seq = checkpoint_seq + 1,
+                 updated_at = ?4
+             WHERE id = ?5 AND work_id = ?6",
+            params![
+                validated.as_str(),
+                next_instance_id.as_str(),
+                gen_i64,
+                resumed_at,
+                run_id.as_str(),
+                expected_work_id.as_str(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    get_workflow_run(db, expected_work_id, run_id)?
+        .ok_or_else(|| Error::DbState("恢复后未找到工作流运行".into()))
+}
+
+/// 取消工作流运行，并向所有未终结后代步骤与在途尝试传播取消。
+///
+/// 已经提交落盘（`applied`）的 `ChangeSet` 保持原样，不自动撤销。
+pub fn cancel_workflow_run(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+    cancelled_at: &str,
+) -> Result<CancelRunSummary> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current_raw: Option<String> = tx
+            .query_row(
+                "SELECT status FROM workflow_runs WHERE id = ?1 AND work_id = ?2",
+                params![run_id.as_str(), expected_work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_raw) = current_raw else {
+            return Err(Error::InvalidPath(
+                "工作流运行不存在或不属于当前作品。".into(),
+            ));
+        };
+        let current = WorkflowRunStatus::parse(&current_raw)?;
+        let validated = current.transition(WorkflowRunStatus::Cancelled)?;
+
+        tx.execute(
+            "UPDATE workflow_runs
+             SET status = ?1, checkpoint_seq = checkpoint_seq + 1, updated_at = ?2
+             WHERE id = ?3 AND work_id = ?4",
+            params![
+                validated.as_str(),
+                cancelled_at,
+                run_id.as_str(),
+                expected_work_id.as_str(),
+            ],
+        )?;
+
+        let cancelled_steps = tx.execute(
+            "UPDATE workflow_steps
+             SET status = 'cancelled', wait_reason_json = NULL, revision = revision + 1, updated_at = ?1
+             WHERE run_id = ?2 AND status NOT IN ('completed', 'superseded', 'cancelled', 'failed')",
+            params![cancelled_at, run_id.as_str()],
+        )?;
+
+        let interrupted_attempts = tx.execute(
+            "UPDATE workflow_attempts
+             SET status = 'interrupted', updated_at = ?1
+             WHERE run_id = ?2 AND status NOT IN ('accepted', 'rejected', 'expired', 'interrupted')",
+            params![cancelled_at, run_id.as_str()],
+        )?;
+
+        tx.execute(
+            "UPDATE harness_approvals
+             SET outcome = 'expired', decided_at = COALESCE(decided_at, ?1)
+             WHERE run_id = ?2 AND work_id = ?3 AND outcome = 'pending'",
+            params![cancelled_at, run_id.as_str(), expected_work_id.as_str()],
+        )?;
+
+        tx.commit()?;
+        Ok(CancelRunSummary {
+            cancelled_steps,
+            interrupted_attempts,
+        })
+    })
+}
+
+/// 步骤状态流转参数。
+#[derive(Debug, Clone, Copy)]
+pub struct StepTransition<'a> {
+    pub step_id: &'a StepId,
+    pub next: StepStatus,
+    pub wait_reason: Option<&'a WaitReason>,
+    pub active_attempt_id: Option<&'a AttemptId>,
+    pub accepted_artifact_id: Option<&'a ArtifactId>,
+    pub updated_at: &'a str,
+}
+
+/// 按状态机合法规则更新步骤状态、等待原因、活跃尝试或已验收交付物。
+pub fn transition_step_status(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    transition: StepTransition<'_>,
+) -> Result<StepStatus> {
+    let wait_reason_json = transition
+        .wait_reason
+        .map(serde_json::to_string)
+        .transpose()?;
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT s.status, r.work_id
+                 FROM workflow_steps s
+                 JOIN workflow_runs r ON r.id = s.run_id
+                 WHERE s.id = ?1",
+                [transition.step_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((current_raw, work_id)) = row else {
+            return Err(Error::InvalidPath("步骤不存在。".into()));
+        };
+        if work_id != expected_work_id.as_str() {
+            return Err(Error::InvalidPath("拒绝跨作品更新步骤状态。".into()));
+        }
+        let current = StepStatus::parse(&current_raw)?;
+        let validated = current.transition(transition.next)?;
+
+        tx.execute(
+            "UPDATE workflow_steps
+             SET status = ?1,
+                 wait_reason_json = ?2,
+                 active_attempt_id = COALESCE(?3, active_attempt_id),
+                 accepted_artifact_id = COALESCE(?4, accepted_artifact_id),
+                 revision = revision + 1,
+                 updated_at = ?5
+             WHERE id = ?6",
+            params![
+                validated.as_str(),
+                wait_reason_json,
+                transition.active_attempt_id.map(AttemptId::as_str),
+                transition.accepted_artifact_id.map(ArtifactId::as_str),
+                transition.updated_at,
+                transition.step_id.as_str(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(validated)
+    })
+}
+
+/// 改派步骤：保留原 `StepId`，将旧活跃尝试标记为 `expired`（阻止旧尝试迟到提交），
+/// 绑定新的同作品 `AssignmentId`，并将步骤切回 `ready`。
+pub fn reassign_step(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    step_id: &StepId,
+    new_assignment_id: &AssignmentId,
+    reassigned_at: &str,
+) -> Result<()> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let step_row: Option<(String, String, Option<String>)> = tx
+            .query_row(
+                "SELECT s.status, r.work_id, s.active_attempt_id
+                 FROM workflow_steps s
+                 JOIN workflow_runs r ON r.id = s.run_id
+                 WHERE s.id = ?1",
+                [step_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((status_raw, step_work_id, active_attempt)) = step_row else {
+            return Err(Error::InvalidPath("待改派的步骤不存在。".into()));
+        };
+        if step_work_id != expected_work_id.as_str() {
+            return Err(Error::InvalidPath("拒绝跨作品改派步骤。".into()));
+        }
+        let current = StepStatus::parse(&status_raw)?;
+        if matches!(
+            current,
+            StepStatus::Completed
+                | StepStatus::Superseded
+                | StepStatus::Cancelled
+                | StepStatus::Failed
+        ) {
+            return Err(Error::InvalidPath(format!(
+                "已结束的步骤（{}）不能改派。",
+                current.as_str()
+            )));
+        }
+
+        let asg_row: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT work_id, work_role_id, status FROM assignments WHERE id = ?1",
+                [new_assignment_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((asg_work_id, new_role_id, asg_status)) = asg_row else {
+            return Err(Error::InvalidPath("目标任职不存在。".into()));
+        };
+        if asg_work_id != expected_work_id.as_str() {
+            return Err(Error::InvalidPath("拒绝跨作品绑定新任职。".into()));
+        }
+        if asg_status != "active" {
+            return Err(Error::InvalidPath("只能改派给有效（active）任职。".into()));
+        }
+
+        if let Some(old_attempt) = active_attempt {
+            tx.execute(
+                "UPDATE workflow_attempts
+                 SET status = 'expired', updated_at = ?1
+                 WHERE id = ?2 AND status NOT IN ('accepted', 'rejected', 'expired', 'interrupted')",
+                params![reassigned_at, old_attempt],
+            )?;
+            tx.execute(
+                "UPDATE harness_approvals
+                 SET outcome = 'expired', decided_at = COALESCE(decided_at, ?1)
+                 WHERE attempt_id = ?2 AND outcome = 'pending'",
+                params![reassigned_at, old_attempt],
+            )?;
+        }
+
+        tx.execute(
+            "UPDATE workflow_steps
+             SET work_role_id = ?1,
+                 assignment_id = ?2,
+                 status = 'ready',
+                 wait_reason_json = NULL,
+                 active_attempt_id = NULL,
+                 revision = revision + 1,
+                 updated_at = ?3
+             WHERE id = ?4",
+            params![
+                new_role_id,
+                new_assignment_id.as_str(),
+                reassigned_at,
+                step_id.as_str(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// 读取单条 `WorkflowAttempt`。
+pub fn get_attempt(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    attempt_id: &AttemptId,
+) -> Result<Option<WorkflowAttempt>> {
+    db.with_conn(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT a.id, a.run_id, a.step_id, a.attempt_number, a.assistant_id,
+                        a.assignment_id, a.context_snapshot_id, a.prompt_assembly_id,
+                        a.tool_grant_id, a.status, a.created_at, a.updated_at
+                 FROM workflow_attempts a
+                 JOIN workflow_runs r ON r.id = a.run_id
+                 WHERE a.id = ?1 AND r.work_id = ?2",
+                params![attempt_id.as_str(), expected_work_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            run_id,
+            step_id,
+            attempt_number,
+            assistant_id,
+            assignment_id,
+            context_snapshot_id,
+            prompt_assembly_id,
+            tool_grant_id,
+            status,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let num = u32::try_from(attempt_number)
+            .map_err(|_| Error::DbState("数据库中的尝试编号非法".into()))?;
+        Ok(Some(WorkflowAttempt {
+            id: AttemptId::parse(id)?,
+            run_id: WorkflowRunId::parse(run_id)?,
+            step_id: StepId::parse(step_id)?,
+            attempt_number: num,
+            assistant_id: assistant_id.map(AssistantId::parse).transpose()?,
+            assignment_id: assignment_id.map(AssignmentId::parse).transpose()?,
+            context_snapshot_id: context_snapshot_id
+                .map(ContextSnapshotId::parse)
+                .transpose()?,
+            prompt_assembly_id: prompt_assembly_id
+                .map(PromptAssemblyId::parse)
+                .transpose()?,
+            tool_grant_id: tool_grant_id.map(ToolGrantId::parse).transpose()?,
+            status: AttemptStatus::parse(&status)?,
+            created_at,
+            updated_at,
+        }))
+    })
+}
+
+/// 按状态机合法规则推进 `WorkflowAttempt` 状态（禁止 `Unknown → Accepted`、`Expired → Accepted`）。
+pub fn transition_attempt_status(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    attempt_id: &AttemptId,
+    next: AttemptStatus,
+    updated_at: &str,
+) -> Result<AttemptStatus> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT a.status, r.work_id
+                 FROM workflow_attempts a
+                 JOIN workflow_runs r ON r.id = a.run_id
+                 WHERE a.id = ?1",
+                [attempt_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((current_raw, work_id)) = row else {
+            return Err(Error::InvalidPath("尝试记录不存在。".into()));
+        };
+        if work_id != expected_work_id.as_str() {
+            return Err(Error::InvalidPath("拒绝跨作品更新尝试状态。".into()));
+        }
+        let current = AttemptStatus::parse(&current_raw)?;
+        let validated = current.transition(next)?;
+        tx.execute(
+            "UPDATE workflow_attempts SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![validated.as_str(), updated_at, attempt_id.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(validated)
+    })
+}
+
+/// 保存带版本与证据引用的结构化交付物（拒绝过期/中断尝试与跨作品提交）。
+pub fn save_artifact(db: &WorkDb, expected_work_id: &WorkId, artifact: &Artifact) -> Result<()> {
+    if &artifact.work_id != expected_work_id {
+        return Err(Error::InvalidPath("拒绝跨作品保存交付物。".into()));
+    }
+    let Some(attempt) = get_attempt(db, expected_work_id, &artifact.attempt_id)? else {
+        return Err(Error::InvalidPath(
+            "交付物关联的尝试不存在或不属于当前作品。".into(),
+        ));
+    };
+    if matches!(
+        attempt.status,
+        AttemptStatus::Expired
+            | AttemptStatus::Interrupted
+            | AttemptStatus::Rejected
+            | AttemptStatus::Unknown
+    ) {
+        return Err(Error::InvalidPath(format!(
+            "尝试已处于 {} 状态，不能提交交付物。",
+            attempt.status.as_str()
+        )));
+    }
+
+    let source_version = i64::try_from(artifact.source_version.value())
+        .map_err(|_| Error::DbState("交付物版本号溢出".into()))?;
+    let content_json = serde_json::to_string(&artifact.content)?;
+    let evidence_ids_json = serde_json::to_string(&artifact.evidence_ids)?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO harness_artifacts (
+                id, work_id, run_id, step_id, attempt_id, kind, title,
+                source_version, content_json, evidence_ids_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                artifact.id.as_str(),
+                artifact.work_id.as_str(),
+                artifact.run_id.as_str(),
+                artifact.step_id.as_str(),
+                artifact.attempt_id.as_str(),
+                &artifact.kind,
+                &artifact.title,
+                source_version,
+                content_json,
+                evidence_ids_json,
+                &artifact.created_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn list_artifacts(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+) -> Result<Vec<Artifact>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, run_id, step_id, attempt_id, kind, title,
+                    source_version, content_json, evidence_ids_json, created_at
+             FROM harness_artifacts
+             WHERE work_id = ?1 AND run_id = ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![expected_work_id.as_str(), run_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                run_id,
+                step_id,
+                attempt_id,
+                kind,
+                title,
+                source_version,
+                content_json,
+                evidence_ids_json,
+                created_at,
+            ) = row?;
+            let content: Value = serde_json::from_str(&content_json)?;
+            let evidence_ids: Vec<EvidenceId> = serde_json::from_str(&evidence_ids_json)?;
+            out.push(Artifact {
+                id: ArtifactId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_id: AttemptId::parse(attempt_id)?,
+                kind,
+                title,
+                source_version: parse_revision(source_version)?,
+                content,
+                evidence_ids,
+                created_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 按 `(work_id, idempotency_key)` 幂等创建一条待审批记录。
+pub fn create_approval_request(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    decision: &ApprovalDecision,
+) -> Result<IdempotentCreate<ApprovalDecisionId>> {
+    if &decision.work_id != expected_work_id {
+        return Err(Error::InvalidPath("拒绝跨作品创建审批记录。".into()));
+    }
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT id FROM harness_approvals WHERE work_id = ?1 AND idempotency_key = ?2",
+                params![expected_work_id.as_str(), decision.idempotency_key.as_str()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(IdempotentCreate::Duplicate(ApprovalDecisionId::parse(
+                existing,
+            )?));
+        }
+
+        tx.execute(
+            "INSERT INTO harness_approvals (
+                id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                operation_id, capability_id, target_summary, target_revision,
+                approval_mode, outcome, decided_by, reason, idempotency_key,
+                created_at, decided_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                decision.id.as_str(),
+                decision.work_id.as_str(),
+                decision.work_instance_id.as_str(),
+                decision.run_id.as_str(),
+                decision.step_id.as_str(),
+                decision.attempt_id.as_str(),
+                decision.operation_id.as_str(),
+                decision.capability_id.as_str(),
+                &decision.target_summary,
+                &decision.target_revision,
+                approval_mode_as_str(decision.mode),
+                approval_outcome_as_str(decision.outcome),
+                &decision.decided_by,
+                &decision.reason,
+                decision.idempotency_key.as_str(),
+                &decision.created_at,
+                &decision.decided_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(IdempotentCreate::Inserted(decision.id.clone()))
+    })
+}
+
+/// 裁决审批记录：同一待批只接受一次裁决（允许将 `Approved` 显式撤销为 `Revoked`）。
+pub fn decide_approval(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    decision_id: &ApprovalDecisionId,
+    next_outcome: ApprovalOutcome,
+    decided_by: &str,
+    reason: Option<&str>,
+    decided_at: &str,
+) -> Result<ApprovalOutcome> {
+    if next_outcome == ApprovalOutcome::Pending {
+        return Err(Error::InvalidPath("不能将审批裁决回退为 pending。".into()));
+    }
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current_raw: Option<String> = tx
+            .query_row(
+                "SELECT outcome FROM harness_approvals WHERE id = ?1 AND work_id = ?2",
+                params![decision_id.as_str(), expected_work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_raw) = current_raw else {
+            return Err(Error::InvalidPath(
+                "审批记录不存在或不属于当前作品。".into(),
+            ));
+        };
+        let current = parse_approval_outcome(&current_raw)?;
+        let allowed = matches!(
+            (current, next_outcome),
+            (ApprovalOutcome::Pending, _) | (ApprovalOutcome::Approved, ApprovalOutcome::Revoked)
+        );
+        if !allowed {
+            return Err(Error::Conflict(format!(
+                "该审批已处理为 {}，不能重复改为 {}。",
+                approval_outcome_as_str(current),
+                approval_outcome_as_str(next_outcome)
+            )));
+        }
+        tx.execute(
+            "UPDATE harness_approvals
+             SET outcome = ?1, decided_by = ?2, reason = ?3, decided_at = ?4
+             WHERE id = ?5 AND work_id = ?6",
+            params![
+                approval_outcome_as_str(next_outcome),
+                decided_by,
+                reason,
+                decided_at,
+                decision_id.as_str(),
+                expected_work_id.as_str(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(next_outcome)
+    })
+}
+
+pub fn get_approval(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    decision_id: &ApprovalDecisionId,
+) -> Result<Option<ApprovalDecision>> {
+    db.with_conn(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                        operation_id, capability_id, target_summary, target_revision,
+                        approval_mode, outcome, decided_by, reason, idempotency_key,
+                        created_at, decided_at
+                 FROM harness_approvals
+                 WHERE id = ?1 AND work_id = ?2",
+                params![decision_id.as_str(), expected_work_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, Option<String>>(13)?,
+                        r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, Option<String>>(16)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            work_id,
+            work_instance_id,
+            run_id,
+            step_id,
+            attempt_id,
+            operation_id,
+            capability_id,
+            target_summary,
+            target_revision,
+            mode,
+            outcome,
+            decided_by,
+            reason,
+            idempotency_key,
+            created_at,
+            decided_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ApprovalDecision {
+            id: ApprovalDecisionId::parse(id)?,
+            work_id: WorkId::parse(work_id)?,
+            work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+            run_id: WorkflowRunId::parse(run_id)?,
+            step_id: StepId::parse(step_id)?,
+            attempt_id: AttemptId::parse(attempt_id)?,
+            operation_id: OperationId::parse(operation_id)?,
+            capability_id: CapabilityId::parse(capability_id)?,
+            target_summary,
+            target_revision,
+            mode: parse_approval_mode(&mode)?,
+            outcome: parse_approval_outcome(&outcome)?,
+            decided_by,
+            reason,
+            idempotency_key: IdempotencyKey::parse(idempotency_key)?,
+            created_at,
+            decided_at,
+        }))
+    })
+}
+
+/// 按 `(work_id, idempotency_key)` 幂等创建一条 `ChangeSet`（含 `patch_json` 载荷）。
+pub fn create_change_set(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    change_set: &ChangeSet,
+    patch_payload: &Value,
+) -> Result<IdempotentCreate<ChangeSetId>> {
+    if &change_set.work_id != expected_work_id {
+        return Err(Error::InvalidPath("拒绝跨作品创建变更集。".into()));
+    }
+    if change_set.base_hash.trim().is_empty() {
+        return Err(Error::InvalidPath(
+            "变更集必须记录明确的 base_hash。".into(),
+        ));
+    }
+    let patch_json = serde_json::to_string(patch_payload)?;
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT id FROM harness_change_sets WHERE work_id = ?1 AND idempotency_key = ?2",
+                params![
+                    expected_work_id.as_str(),
+                    change_set.idempotency_key.as_str()
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(IdempotentCreate::Duplicate(ChangeSetId::parse(existing)?));
+        }
+
+        tx.execute(
+            "INSERT INTO harness_change_sets (
+                id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                target_path, operation_kind, base_hash, snapshot_id, patch_json,
+                idempotency_key, status, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                change_set.id.as_str(),
+                change_set.work_id.as_str(),
+                change_set.work_instance_id.as_str(),
+                change_set.run_id.as_str(),
+                change_set.step_id.as_str(),
+                change_set.attempt_id.as_str(),
+                &change_set.target_path,
+                &change_set.operation_kind,
+                &change_set.base_hash,
+                &change_set.snapshot_id,
+                patch_json,
+                change_set.idempotency_key.as_str(),
+                change_set_status_as_str(change_set.status),
+                &change_set.created_at,
+                &change_set.updated_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(IdempotentCreate::Inserted(change_set.id.clone()))
+    })
+}
+
+/// 读取 `ChangeSet` 及其 `patch_json` 载荷。
+pub fn get_change_set_with_payload(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    change_set_id: &ChangeSetId,
+) -> Result<Option<(ChangeSet, Value)>> {
+    db.with_conn(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                        target_path, operation_kind, base_hash, snapshot_id, patch_json,
+                        idempotency_key, status, created_at, updated_at
+                 FROM harness_change_sets
+                 WHERE id = ?1 AND work_id = ?2",
+                params![change_set_id.as_str(), expected_work_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, String>(13)?,
+                        r.get::<_, String>(14)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            work_id,
+            work_instance_id,
+            run_id,
+            step_id,
+            attempt_id,
+            target_path,
+            operation_kind,
+            base_hash,
+            snapshot_id,
+            patch_json,
+            idempotency_key,
+            status,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let payload: Value = serde_json::from_str(&patch_json)?;
+        Ok(Some((
+            ChangeSet {
+                id: ChangeSetId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_id: AttemptId::parse(attempt_id)?,
+                target_path,
+                operation_kind,
+                base_hash,
+                snapshot_id,
+                idempotency_key: IdempotencyKey::parse(idempotency_key)?,
+                status: parse_change_set_status(&status)?,
+                created_at,
+                updated_at,
+            },
+            payload,
+        )))
+    })
+}
+
+/// 更新 `ChangeSet` 状态与写前快照 ID（已 `applied` 的变更集禁止被改回未应用状态）。
+pub fn update_change_set_status(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    change_set_id: &ChangeSetId,
+    next_status: ChangeSetStatus,
+    snapshot_id: Option<&str>,
+    updated_at: &str,
+) -> Result<()> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current_raw: Option<String> = tx
+            .query_row(
+                "SELECT status FROM harness_change_sets WHERE id = ?1 AND work_id = ?2",
+                params![change_set_id.as_str(), expected_work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_raw) = current_raw else {
+            return Err(Error::InvalidPath("变更集不存在或不属于当前作品。".into()));
+        };
+        let current = parse_change_set_status(&current_raw)?;
+        if current == ChangeSetStatus::Applied && next_status != ChangeSetStatus::Applied {
+            return Err(Error::Conflict(
+                "已应用的变更集不能回退为未应用状态。".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE harness_change_sets
+             SET status = ?1,
+                 snapshot_id = COALESCE(?2, snapshot_id),
+                 updated_at = ?3
+             WHERE id = ?4 AND work_id = ?5",
+            params![
+                change_set_status_as_str(next_status),
+                snapshot_id,
+                updated_at,
+                change_set_id.as_str(),
+                expected_work_id.as_str(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+fn approval_mode_as_str(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Strict => "strict",
+        ApprovalMode::Auto => "auto",
+        ApprovalMode::Full => "full",
+    }
+}
+
+fn parse_approval_mode(raw: &str) -> Result<ApprovalMode> {
+    match raw {
+        "strict" => Ok(ApprovalMode::Strict),
+        "auto" => Ok(ApprovalMode::Auto),
+        "full" => Ok(ApprovalMode::Full),
+        _ => Err(Error::DbState(format!("未知的审批模式：{raw}"))),
+    }
+}
+
+fn approval_outcome_as_str(outcome: ApprovalOutcome) -> &'static str {
+    match outcome {
+        ApprovalOutcome::Pending => "pending",
+        ApprovalOutcome::Approved => "approved",
+        ApprovalOutcome::Denied => "denied",
+        ApprovalOutcome::Revoked => "revoked",
+        ApprovalOutcome::Expired => "expired",
+    }
+}
+
+fn parse_approval_outcome(raw: &str) -> Result<ApprovalOutcome> {
+    match raw {
+        "pending" => Ok(ApprovalOutcome::Pending),
+        "approved" => Ok(ApprovalOutcome::Approved),
+        "denied" => Ok(ApprovalOutcome::Denied),
+        "revoked" => Ok(ApprovalOutcome::Revoked),
+        "expired" => Ok(ApprovalOutcome::Expired),
+        _ => Err(Error::DbState(format!("未知的审批结果：{raw}"))),
+    }
+}
+
+fn change_set_status_as_str(status: ChangeSetStatus) -> &'static str {
+    match status {
+        ChangeSetStatus::Proposed => "proposed",
+        ChangeSetStatus::Approved => "approved",
+        ChangeSetStatus::Applied => "applied",
+        ChangeSetStatus::Rejected => "rejected",
+        ChangeSetStatus::Stale => "stale",
+        ChangeSetStatus::Reconciling => "reconciling",
+    }
+}
+
+fn parse_change_set_status(raw: &str) -> Result<ChangeSetStatus> {
+    match raw {
+        "proposed" => Ok(ChangeSetStatus::Proposed),
+        "approved" => Ok(ChangeSetStatus::Approved),
+        "applied" => Ok(ChangeSetStatus::Applied),
+        "rejected" => Ok(ChangeSetStatus::Rejected),
+        "stale" => Ok(ChangeSetStatus::Stale),
+        "reconciling" => Ok(ChangeSetStatus::Reconciling),
+        _ => Err(Error::DbState(format!("未知的变更集状态：{raw}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zembla_core::harness::{
+        identity::{EntityLifecycleStatus, RoleKind, ScopeRef},
+        ids::Revision,
+    };
+
+    #[test]
+    fn recovers_run_after_reopen_marks_unknown_attempts_and_deduplicates_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("project.db");
+        let work_a = WorkId::parse("wrk_alpha").unwrap();
+        let work_b = WorkId::parse("wrk_beta").unwrap();
+        let inst_1 = WorkInstanceId::parse("wki_gen1").unwrap();
+        let inst_2 = WorkInstanceId::parse("wki_gen2").unwrap();
+        let run_id = WorkflowRunId::generate();
+        let step_id = StepId::generate();
+        let attempt_id = AttemptId::generate();
+
+        {
+            let db = WorkDb::open(&db_path).unwrap();
+
+            let role = WorkRole {
+                id: WorkRoleId::generate(),
+                work_id: work_a.clone(),
+                role_template_id: None,
+                template_revision: None,
+                parent_work_role_id: None,
+                name: "主笔".into(),
+                kind: RoleKind::Standard,
+                responsibilities: "起草正文".into(),
+                custom_prompt: String::new(),
+                deliverable_spec: "候选正文".into(),
+                handoff_summary: String::new(),
+                status: EntityLifecycleStatus::Active,
+                revision: Revision::INITIAL,
+                created_at: "2026-12-29T00:00:00Z".into(),
+                updated_at: "2026-12-29T00:00:00Z".into(),
+            };
+            // 跨作品创建岗位必须拒绝
+            assert!(create_work_role(&db, &work_b, &role).is_err());
+            create_work_role(&db, &work_a, &role).unwrap();
+
+            let asg = Assignment {
+                id: AssignmentId::generate(),
+                work_id: work_a.clone(),
+                work_role_id: role.id.clone(),
+                assistant_id: AssistantId::parse("ast_qing").unwrap(),
+                slot_key: "primary".into(),
+                display_alias: None,
+                custom_instructions: String::new(),
+                status: EntityLifecycleStatus::Active,
+                revision: Revision::INITIAL,
+                started_at: "2026-12-29T00:00:00Z".into(),
+                ended_at: None,
+                updated_at: "2026-12-29T00:00:00Z".into(),
+            };
+            // 跨作品创建任职必须拒绝
+            assert!(create_assignment(&db, &work_b, &asg).is_err());
+            create_assignment(&db, &work_a, &asg).unwrap();
+
+            let run = WorkflowRun {
+                id: run_id.clone(),
+                work_id: work_a.clone(),
+                work_instance_id: inst_1.clone(),
+                work_instance_generation: InstanceGeneration::INITIAL,
+                workflow_definition_id: None,
+                definition_revision: None,
+                thread_id: None,
+                goal_id: None,
+                goal_revision: Revision::INITIAL,
+                goal_text: "核对第十四章借书卡去向".into(),
+                baseline: WorkflowBaseline {
+                    work_id: work_a.clone(),
+                    work_revision: Revision::INITIAL,
+                    branch: "main".into(),
+                    cutoff_chapter: Some("正文/14-还书.md".into()),
+                    captured_at: "2026-12-29T00:00:00Z".into(),
+                },
+                status: WorkflowRunStatus::Draft,
+                checkpoint_seq: 0,
+                created_at: "2026-12-29T00:00:00Z".into(),
+                updated_at: "2026-12-29T00:00:00Z".into(),
+            };
+            create_workflow_run(&db, &work_a, &run).unwrap();
+            transition_workflow_run_status(
+                &db,
+                &work_a,
+                &run_id,
+                WorkflowRunStatus::Planned,
+                "2026-12-29T00:00:01Z",
+            )
+            .unwrap();
+            transition_workflow_run_status(
+                &db,
+                &work_a,
+                &run_id,
+                WorkflowRunStatus::Running,
+                "2026-12-29T00:00:02Z",
+            )
+            .unwrap();
+
+            let step = WorkflowStep {
+                id: step_id.clone(),
+                run_id: run_id.clone(),
+                step_key: "check-card".into(),
+                title: "核查借书卡".into(),
+                work_role_id: Some(role.id.clone()),
+                assignment_id: Some(asg.id.clone()),
+                depends_on: vec![],
+                status: StepStatus::Running,
+                wait_reason: None,
+                active_attempt_id: Some(attempt_id.clone()),
+                accepted_artifact_id: None,
+                revision: Revision::INITIAL,
+                created_at: "2026-12-29T00:00:02Z".into(),
+                updated_at: "2026-12-29T00:00:02Z".into(),
+            };
+            create_workflow_step(&db, &step).unwrap();
+
+            let attempt = WorkflowAttempt {
+                id: attempt_id.clone(),
+                run_id: run_id.clone(),
+                step_id: step_id.clone(),
+                attempt_number: 1,
+                assistant_id: Some(asg.assistant_id.clone()),
+                assignment_id: Some(asg.id.clone()),
+                context_snapshot_id: None,
+                prompt_assembly_id: None,
+                tool_grant_id: None,
+                status: AttemptStatus::Requesting,
+                created_at: "2026-12-29T00:00:02Z".into(),
+                updated_at: "2026-12-29T00:00:02Z".into(),
+            };
+            create_workflow_attempt(&db, &attempt).unwrap();
+
+            // 相同幂等键重试不重复写入
+            let idem = IdempotencyKey::staffing_need(&work_a, "primary", "need-1").unwrap();
+            let event = HarnessEvent {
+                event_id: EventId::generate(),
+                event_type: "assignment.created".into(),
+                causation_id: None,
+                correlation_id: run_id.as_str().to_owned(),
+                idempotency_key: idem,
+                scope: ScopeRef::work(&work_a),
+                revision: Revision::INITIAL,
+                payload: serde_json::json!({"assignmentId": asg.id.as_str()}),
+                created_at: "2026-12-29T00:00:01Z".into(),
+            };
+            let first = append_harness_event(
+                &db,
+                &work_a,
+                Some(&inst_1),
+                Some(&run_id),
+                None,
+                None,
+                &event,
+            )
+            .unwrap();
+            assert_eq!(first, EventAppendOutcome::Inserted(event.event_id.clone()));
+
+            let retry = HarnessEvent {
+                event_id: EventId::generate(),
+                ..event.clone()
+            };
+            let second = append_harness_event(
+                &db,
+                &work_a,
+                Some(&inst_1),
+                Some(&run_id),
+                None,
+                None,
+                &retry,
+            )
+            .unwrap();
+            assert_eq!(second, EventAppendOutcome::Duplicate(event.event_id));
+        }
+
+        // 模拟关闭窗口后重新打开作品（新实例代次 inst_2）
+        let reopened = WorkDb::open(&db_path).unwrap();
+        let summary =
+            reconcile_interrupted_runs(&reopened, &work_a, &inst_2, "2026-12-29T01:00:00Z")
+                .unwrap();
+        assert_eq!(summary.runs_marked_reconcile, 1);
+        assert_eq!(summary.attempts_marked_unknown, 1);
+
+        let recovered = get_workflow_run(&reopened, &work_a, &run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.status, WorkflowRunStatus::NeedsReconcile);
+        assert!(
+            get_workflow_run(&reopened, &work_b, &run_id)
+                .unwrap()
+                .is_none()
+        );
+
+        let steps = list_workflow_steps(&reopened, &run_id).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].step_key, "check-card");
+
+        // 确认尝试已进入 Unknown，而不是静默完成或重放
+        let attempt_status: String = reopened
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT status FROM workflow_attempts WHERE id = ?1",
+                    [attempt_id.as_str()],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(attempt_status, "unknown");
+    }
+}

@@ -15,6 +15,11 @@ pub use agent_edit::{
     apply_agent_restore_in_area, apply_agent_trash, apply_organization, verify_restore_in_area,
 };
 
+mod harness_commit;
+pub use harness_commit::{
+    HarnessCommitContext, HarnessCommitOutcome, commit_change_set, reconcile_change_set,
+};
+
 use serde::{Deserialize, Serialize};
 use zembla_core::work::Manifest;
 use zembla_storage::{
