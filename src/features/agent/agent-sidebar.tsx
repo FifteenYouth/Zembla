@@ -95,11 +95,12 @@ import {
   type PendingUserQuestion,
 } from "./store";
 import { StepNote, ThinkingBlock, ToolActivity } from "./tool-process";
+import { FolioWorkflowStrip } from "../harness/FolioWorkflowStrip";
 import { indexWorkReferences, type ReferenceView } from "./work-reference";
 import { MAX_MESSAGE_ATTACHMENTS } from "./attachments";
 
+
 const t = zhCN.agent;
-export const agentPrefillEvent = "zembla-agent-prefill";
 const iconButton =
   "grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-soft transition-colors hover:bg-row-hover hover:text-ink";
 const emptySkills: ScopedSkillItem[] = [];
@@ -157,8 +158,10 @@ export function AgentSidebar({
   onToggleExpanded,
   companion,sessionNav,workTitle,
   onSettings,
+  onOpenRoleWorkbench,
 }: {
   onSettings:()=>void;sessionNav:HTMLElement|null;workTitle:string;
+  onOpenRoleWorkbench?: () => void;
   companion?:(paths:string[],review:()=>void)=>React.ReactNode;
   workId: string;
   area: WorkspaceArea;
@@ -384,17 +387,6 @@ export function AgentSidebar({
     };
   }, [workId, area, visible]);
 
-  useEffect(() => {
-    function handlePrefill(event: Event) {
-      const detail = (event as CustomEvent<{ area?: WorkspaceArea; text?: string }>).detail;
-      if (!detail?.text || (detail.area && detail.area !== area)) return;
-      directory.getState().start(detail.text);
-      onPanelChange("chat");
-      requestAnimationFrame(() => composer.current?.focus());
-    }
-    window.addEventListener(agentPrefillEvent, handlePrefill);
-    return () => window.removeEventListener(agentPrefillEvent, handlePrefill);
-  }, [area, onPanelChange, directory]);
 
   useEffect(() => {
     followOutput.current = true;
@@ -693,7 +685,7 @@ export function AgentSidebar({
         sessionNav,
       )}
     <aside
-      id="writing-assistant"
+      id="tool-conversation"
       aria-label={title}
       hidden={!visible}
       onKeyDown={(event) => {
@@ -710,8 +702,10 @@ export function AgentSidebar({
         onClose();
       }}
       className={`studio-chat min-w-0 min-h-0 flex-1 flex-col text-ink ${visible ? "flex" : "hidden"}`}
+      data-agent-chat=""
+      data-agent-area={area}
     >
-      <header className="flex min-h-10 shrink-0 items-center gap-1 px-3">
+      <header className="flex min-h-10 shrink-0 items-center gap-1 px-3" data-agent-chat-header="">
         {panel === "chat" && (
           <button
             ref={headerButton}
@@ -724,12 +718,21 @@ export function AgentSidebar({
             <History size={15} strokeWidth={1.65} aria-hidden="true" />
           </button>
         )}
+        <div className="agent-chat-heading min-w-0 flex-1">
         <h2
-          className="min-w-0 flex-1 truncate pl-1 text-[12.5px] font-medium text-ink"
+          className="min-w-0 truncate pl-1 text-[12.5px] font-medium text-ink"
           title={panel === "chat" ? sessionTitle : title}
         >
           {panel === "chat" ? sessionTitle : title}
         </h2>
+        {panel === "chat" && (
+          <div className="agent-chat-context" aria-label={workTitle}>
+            <span className="agent-chat-context-dot" aria-hidden="true" />
+            <span className="truncate">{workTitle}</span>
+            <span className="agent-chat-context-role">{title}</span>
+          </div>
+        )}
+        </div>
         {panel === "history" && (
           <button
             ref={headerButton}
@@ -871,8 +874,16 @@ export function AgentSidebar({
               followOutput.current = area.scrollHeight - area.clientHeight - area.scrollTop < 48;
             }}
             className="chat-feed selectable min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            data-agent-feed=""
           >
             <div role="log" aria-label={t.output} aria-busy={busy} className="space-y-5">
+              {area === "preference" && (
+                <FolioWorkflowStrip
+                  workId={workId}
+                  readOnly={readOnly}
+                  onOpenRoleWorkbench={onOpenRoleWorkbench}
+                />
+              )}
               {session?.has_more && (session.oldest_seq ?? 0) > 0 && (
                 <div className="flex justify-center">
                   <button
@@ -1108,6 +1119,7 @@ export function AgentSidebar({
           <form
             key={`composer:${viewKey}`}
             className="studio-composer shrink-0 space-y-2"
+            data-agent-composer=""
             onSubmit={(event) => {
               event.preventDefault();
               if (!sendEnabled) return;

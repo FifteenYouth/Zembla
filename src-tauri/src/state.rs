@@ -41,6 +41,8 @@ pub struct WorkServices {
     pub(crate) staged_update: Mutex<Option<zembla_llm_proxy::StagedUpdate>>,
     pub manager: Arc<Mutex<zembla_storage::work_manager::WorkManager>>,
     pub settings: std::sync::OnceLock<Arc<zembla_storage::recent::SettingsStore>>,
+    pub studio_db: std::sync::OnceLock<Arc<zembla_storage::studio_db::StudioDb>>,
+    pub process_instance_id: std::sync::OnceLock<String>,
     pub watcher: Mutex<Option<zembla_storage::watcher::WorkWatcher>>,
     pub allow_close: std::sync::atomic::AtomicBool,
 }

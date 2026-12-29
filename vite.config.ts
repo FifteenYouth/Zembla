@@ -21,8 +21,16 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      // Rust 侧与构建缓存不由 Vite 监听，节省文件句柄与内存。
-      ignored: ["**/src-tauri/**", "**/Build/**", "**/target/**", "**/.tmp/**", "**/.toolchain/**"],
+      // Rust 侧、链接器临时目录与构建缓存不由 Vite 监听，节省文件句柄与避免 Windows EBUSY 报错。
+      ignored: [
+        "**/src-tauri/**",
+        "**/crates/**",
+        "**/Build/**",
+        "**/target/**",
+        "**/linktmp/**",
+        "**/.tmp/**",
+        "**/.toolchain/**",
+      ],
     },
   },
   build: {

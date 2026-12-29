@@ -367,6 +367,60 @@ pub fn forget_work_memory(
     })
 }
 
+/// 采纳、更正、排除或替代一条作品级七层记忆（已遗忘的条目禁止复活）。
+pub fn update_work_memory_status(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    memory_id: &MemoryEntryId,
+    next_status: zembla_core::harness::context::MemoryStatus,
+    statement_override: Option<&str>,
+    superseded_by: Option<&MemoryEntryId>,
+    updated_at: &str,
+) -> Result<()> {
+    if next_status == zembla_core::harness::context::MemoryStatus::Forgotten {
+        return forget_work_memory(db, expected_work_id, memory_id, updated_at);
+    }
+    let status_str = memory_status_as_str(next_status);
+    db.with_conn(|conn| {
+        let changed = if let Some(stmt) = statement_override {
+            conn.execute(
+                "UPDATE work_memory_entries
+                 SET status = ?1, statement = ?2, superseded_by = COALESCE(?3, superseded_by),
+                     revision = revision + 1, updated_at = ?4
+                 WHERE id = ?5 AND work_id = ?6 AND status != 'forgotten'",
+                params![
+                    status_str,
+                    stmt.trim(),
+                    superseded_by.map(MemoryEntryId::as_str),
+                    updated_at,
+                    memory_id.as_str(),
+                    expected_work_id.as_str(),
+                ],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE work_memory_entries
+                 SET status = ?1, superseded_by = COALESCE(?2, superseded_by),
+                     revision = revision + 1, updated_at = ?3
+                 WHERE id = ?4 AND work_id = ?5 AND status != 'forgotten'",
+                params![
+                    status_str,
+                    superseded_by.map(MemoryEntryId::as_str),
+                    updated_at,
+                    memory_id.as_str(),
+                    expected_work_id.as_str(),
+                ],
+            )?
+        };
+        if changed == 0 {
+            return Err(Error::InvalidPath(
+                "目标作品记忆不存在、不属于当前作品或已被遗忘。".into(),
+            ));
+        }
+        Ok(())
+    })
+}
+
 /// 记录一条可核对出处的证据（支持可选的章节范围元数据以捕获“否定结论依赖”）。
 pub fn save_evidence(
     db: &WorkDb,

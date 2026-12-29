@@ -20,13 +20,19 @@ use zembla_core::harness::{
     skills_memory::{MemoryRecordInput, SkillCatalogEntry},
 };
 
-const STUDIO_MIGRATIONS: &[(i32, &str)] = &[(
-    1,
-    include_str!("../migrations_studio/0001_studio_harness_init.sql"),
-)];
+const STUDIO_MIGRATIONS: &[(i32, &str)] = &[
+    (
+        1,
+        include_str!("../migrations_studio/0001_studio_harness_init.sql"),
+    ),
+    (
+        2,
+        include_str!("../migrations_studio/0002_studio_preferences.sql"),
+    ),
+];
 
 /// 编辑室数据库当前支持的最高 schema 版本。
-pub const LATEST_STUDIO_SCHEMA_VERSION: i32 = 1;
+pub const LATEST_STUDIO_SCHEMA_VERSION: i32 = 2;
 
 /// 幂等事件写入结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +230,81 @@ impl StudioDb {
         })
     }
 
-    /// 创建编辑室级可复用岗位模板。
+    /// 更新已有助手的显示名称与个人指令。
+    pub fn update_assistant(
+        &self,
+        studio_id: &StudioId,
+        assistant_id: &AssistantId,
+        display_name: &str,
+        personal_instructions: &str,
+        updated_at: &str,
+    ) -> Result<Assistant> {
+        let clean_name = normalize_entity_name(display_name, "助手名称")?;
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE assistants
+                 SET display_name = ?1,
+                     personal_instructions = ?2,
+                     persona_revision = persona_revision + 1,
+                     revision = revision + 1,
+                     updated_at = ?3
+                 WHERE id = ?4 AND studio_id = ?5",
+                params![
+                    clean_name,
+                    personal_instructions.trim(),
+                    updated_at,
+                    assistant_id.as_str(),
+                    studio_id.as_str(),
+                ],
+            )?;
+            if changed == 0 {
+                return Err(Error::InvalidPath("目标助手不存在。".into()));
+            }
+            Ok(())
+        })?;
+        self.list_assistants(studio_id)?
+            .into_iter()
+            .find(|a| &a.id == assistant_id)
+            .ok_or_else(|| Error::InvalidPath("目标助手不存在。".into()))
+    }
+
+    /// 读取编辑室级默认偏好 JSON（未配置时返回 `{}`）。
+    pub fn get_studio_preferences(&self, studio_id: &StudioId) -> Result<String> {
+        self.with_conn(|conn| {
+            let found: Option<String> = conn
+                .query_row(
+                    "SELECT prefs_json FROM studio_preferences WHERE studio_id = ?1",
+                    [studio_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(found.unwrap_or_else(|| "{}".to_owned()))
+        })
+    }
+
+    /// 保存编辑室级默认偏好 JSON（必须是合法 JSON 对象）。
+    pub fn save_studio_preferences(
+        &self,
+        studio_id: &StudioId,
+        prefs_json: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        let parsed: serde_json::Value = serde_json::from_str(prefs_json)?;
+        if !parsed.is_object() {
+            return Err(Error::InvalidPath("编辑室偏好必须是 JSON 对象。".into()));
+        }
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO studio_preferences (studio_id, prefs_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(studio_id) DO UPDATE SET
+                   prefs_json = excluded.prefs_json,
+                   updated_at = excluded.updated_at",
+                params![studio_id.as_str(), prefs_json, updated_at],
+            )?;
+            Ok(())
+        })
+    }
     pub fn create_role_template(&self, template: &RoleTemplate) -> Result<()> {
         let clean_name = normalize_entity_name(&template.name, "岗位模板名称")?;
         let rev = i64::try_from(template.revision.value())
@@ -759,6 +839,100 @@ impl StudioDb {
             if changed == 0 {
                 return Err(Error::InvalidPath("待遗忘的编辑室记忆不存在。".into()));
             }
+            Ok(())
+        })
+    }
+
+    /// 采纳、更正、排除或替代一条编辑室/助手级记忆（支持 4B 记忆生命周期与失效传播）。
+    pub fn update_studio_memory_status(
+        &self,
+        studio_id: &StudioId,
+        memory_id: &MemoryEntryId,
+        next_status: MemoryStatus,
+        statement_override: Option<&str>,
+        superseded_by: Option<&MemoryEntryId>,
+        updated_at: &str,
+    ) -> Result<()> {
+        if next_status == MemoryStatus::Forgotten {
+            return self.forget_studio_memory(studio_id, memory_id, updated_at);
+        }
+        let status_str = memory_status_as_str(next_status);
+        self.with_conn(|conn| {
+            let changed = if let Some(stmt) = statement_override {
+                conn.execute(
+                    "UPDATE studio_memory_entries
+                     SET status = ?1, statement = ?2, superseded_by = COALESCE(?3, superseded_by),
+                         revision = revision + 1, updated_at = ?4
+                     WHERE id = ?5 AND studio_id = ?6 AND status != 'forgotten'",
+                    params![
+                        status_str,
+                        stmt.trim(),
+                        superseded_by.map(MemoryEntryId::as_str),
+                        updated_at,
+                        memory_id.as_str(),
+                        studio_id.as_str(),
+                    ],
+                )?
+            } else {
+                conn.execute(
+                    "UPDATE studio_memory_entries
+                     SET status = ?1, superseded_by = COALESCE(?2, superseded_by),
+                         revision = revision + 1, updated_at = ?3
+                     WHERE id = ?4 AND studio_id = ?5 AND status != 'forgotten'",
+                    params![
+                        status_str,
+                        superseded_by.map(MemoryEntryId::as_str),
+                        updated_at,
+                        memory_id.as_str(),
+                        studio_id.as_str(),
+                    ],
+                )?
+            };
+            if changed == 0 {
+                return Err(Error::InvalidPath(
+                    "目标编辑室记忆不存在或已被遗忘，无法修改。".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// 启用或停用一条编辑室技能定义（更新 `metadata_json.sourceEnabled` 与版本号）。
+    pub fn toggle_skill_enabled(
+        &self,
+        studio_id: &StudioId,
+        skill_id: &SkillId,
+        enabled: bool,
+        updated_at: &str,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT metadata_json FROM skill_definitions WHERE id = ?1 AND studio_id = ?2",
+                    params![skill_id.as_str(), studio_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = raw else {
+                return Err(Error::InvalidPath("目标技能不存在。".into()));
+            };
+            let mut meta: serde_json::Value =
+                serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("sourceEnabled".into(), serde_json::Value::Bool(enabled));
+            }
+            let updated_json = serde_json::to_string(&meta)?;
+            conn.execute(
+                "UPDATE skill_definitions
+                 SET metadata_json = ?1, revision = revision + 1, updated_at = ?2
+                 WHERE id = ?3 AND studio_id = ?4",
+                params![
+                    updated_json,
+                    updated_at,
+                    skill_id.as_str(),
+                    studio_id.as_str()
+                ],
+            )?;
             Ok(())
         })
     }

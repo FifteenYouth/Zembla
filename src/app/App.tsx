@@ -1,6 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { FolderOpen, Settings, Trash2, X, CodeXml, PenLine, NotebookPen } from "lucide-react";
+import {
+  FolderOpen,
+  Settings,
+  Trash2,
+  X,
+  CodeXml,
+  PenLine,
+  NotebookPen,
+  Files,
+  Search,
+  Terminal,
+  Users,
+  PanelsTopLeft,
+} from "lucide-react";
 import { z } from "zod";
 import { zhCN } from "../i18n/zh-CN";
 import type { WorkInfo } from "../ipc/bindings";
@@ -19,8 +32,7 @@ import {
   type WorkFolder,
   type WorkFolderId,
 } from "../ipc/client";
-import { AgentSidebar, agentPrefillEvent } from "../features/agent/agent-sidebar";
-import { mentionWorkFileEvent } from "../features/agent/composer-attachments";
+import { AgentSidebar } from "../features/agent/agent-sidebar";
 import type { NavigateResult } from "../features/agent/harness";
 import { handoffPapyrus, type Child } from "../features/agent/papyrus";
 import { initializeAgentPermissions, useAgentPermissions } from "../features/agent/permissions";
@@ -33,15 +45,25 @@ import {
 } from "../features/editor/store";
 import { useBackup, useBackupTimer } from "../features/settings/backup";
 import { rememberPosition, useReadingPosition } from "../features/settings/position";
-import { openSettingsDialogEvent } from "../features/settings/settings-controls";
-import { SettingsDialog } from "../features/settings/settings-dialog";
 import {
-  useAgentNames,
-  usePreferences,
-  useEffectiveAgentNames,
-  AGENT_IDS,
-  normalizeAgentId,
-} from "../features/settings/store";
+  openSettingsDialogEvent,
+  type SettingsBookTarget,
+  type SettingsScope,
+  type SettingsSectionId,
+} from "../features/settings/settings-controls";
+import { SettingsDialog } from "../features/settings/settings-dialog";
+import { useAgentNames, usePreferences, normalizeAgentId } from "../features/settings/store";
+import { AgentStudioSidebar } from "../features/harness/AgentStudioSidebar";
+import { RoleWorkbench } from "../features/harness/RoleWorkbench";
+import { Conversation } from "../features/harness/Conversation";
+import { Inspector, WorkbenchPage } from "../features/harness/WorkbenchPages";
+import { useDeskHistory } from "../features/harness/desk-history";
+import { studioId, suspendBook, useDesk } from "../features/harness/desk-run";
+import { SearchPane, BottomPanel } from "../features/workspace/EditorPanels";
+import { useHarnessStore } from "../features/harness/store";
+import { pick } from "../features/harness/desk-actions";
+import { AssistantPickerSheet } from "../features/harness/AssistantPickerSheet";
+import { useInteractionStore } from "../features/harness/interaction-state";
 import { useAppUpdater } from "../features/settings/updater";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWorkActions } from "../features/workspace/use-work-actions";
@@ -57,8 +79,9 @@ import { EditorRightSidebar, type EditorRightSlot } from "../features/workspace/
 import { WorkFileTree } from "../features/workspace/WorkFileTree";
 import { useWorkFolders } from "../features/workspace/use-work-folders";
 import { useWorkspaceFolder, type WorkspaceArea } from "../features/workspace/useWorkspaceFolder";
-import { TitleBar, type StudioMode } from "./TitleBar";
+import { TitleBar } from "./TitleBar";
 
+const td = zhCN.desk;
 const te = zhCN.editor;
 const tf = zhCN.workFolders;
 const ts = zhCN.studio;
@@ -103,29 +126,40 @@ export function App({
     useEditorStore.setState({ paragraphIndent: indent });
   }, [indent]);
 
-  const [mode, setMode] = useState<StudioMode>("editor");
+  const mode = useInteractionStore((s) => s.mode);
+  const setMode = useInteractionStore((s) => s.setMode);
+  const setEditorFocus = useInteractionStore((s) => s.setEditorFocus);
+  const editorTicket = useRef<string | null>(null);
+  const [explorer, setExplorer] = useState<"files" | "search">("files");
+  const [terminal, setTerminal] = useState(false);
+  const [seed, setSeed] = useState<{ text: string; path: string | null } | null>(null);
+  const [newGoal, setNewGoal] = useState<string | null>(null);
   const [leftOpen, setLeftOpen] = useState(true);
-  const [editorRightOpen, setEditorRightOpen] = useState(true);
+  const [editorRightOpen, setEditorRightOpen] = useState(false);
   const [editorRightSlot, setEditorRightSlot] = useState<EditorRightSlot>("resources");
   const [agentRightOpen, setAgentRightOpen] = useState(true);
   const [agentPanel, setAgentPanel] = useState<"history" | "chat">("chat");
   const [quick, setQuick] = useState(false);
   const [leftWidth, setLeftWidth] = useState(235);
-  const [rightWidth, setRightWidth] = useState(264);
+  const [rightWidth, setRightWidth] = useState(354);
   const [chosen, setChosen] = useState<WorkspaceArea | null>(null);
   const [startup, setStartup] = useState(startupFailed);
-  const names = useEffectiveAgentNames();
   const tree = useRef<TreeActions>(null);
+  const agentTargetWork = useHarnessStore((s) => s.agentTargetWork);
+  const agentStageView = useHarnessStore((s) => s.agentStageView);
+  const setAgentStageView = useHarnessStore((s) => s.setAgentStageView);
   const nav = useEditorTabs();
   const [epoch, setEpoch] = useState(0);
-  const [focus, setFocus] = useState(false);
+
   const [closing, setClosing] = useState(false);
   const [folderRevision, setFolderRevision] = useState(0);
   const [notice, setNotice] = useState("");
+  useDeskHistory(work, setNotice);
   const settingsDialogRef = useRef<HTMLDialogElement>(null);
   const [settingsMounted, setSettingsMounted] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<"general" | "model" | "palette">("general");
-  const [sessionNav, setSessionNav] = useState<HTMLDivElement | null>(null);
+  const [settingsPage, setSettingsPage] = useState<SettingsSectionId>("general");
+  const [settingsScope, setSettingsScope] = useState<SettingsScope>("studio");
+  const [settingsBookTarget, setSettingsBookTarget] = useState<SettingsBookTarget | null>(null);
   const [pendingTrash, setPendingTrash] = useState<{
     folder: WorkFolderId;
     path: string;
@@ -174,6 +208,52 @@ export function App({
   const activeArea = inferAreaFromPath(folderState.folders, activePath);
   const canSwitchEditorMode = isMarkdownPath(activePath);
 
+  useEffect(
+    () => () => {
+      useInteractionStore.setState({
+        mode: "editor",
+        editorFocus: null,
+        overlay: "none",
+        pickerContext: null,
+      });
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (!work) suspendBook(studioId);
+    },
+    [work],
+  );
+  useEffect(
+    () =>
+      useInteractionStore.subscribe((state, previous) => {
+        if (state.mode === previous.mode) return;
+        const key = work?.id ?? studioId;
+        const desk = useDesk.getState();
+        if (state.mode === "agent") {
+          editorTicket.current = desk.current[key] ?? "";
+          const target = useHarnessStore.getState().agentTargetWork?.workId ?? key;
+          desk.select(target, desk.current[target] ?? "");
+        } else if (editorTicket.current !== null) {
+          desk.select(key, editorTicket.current);
+          editorTicket.current = null;
+        }
+      }),
+    [work],
+  );
+
+  useEffect(() => {
+    setEditorFocus(
+      work
+        ? {
+            workId: work.id,
+            path: activePath,
+          }
+        : null,
+    );
+  }, [activePath, setEditorFocus, work]);
+
   useEffect(() => {
     usePreferences.setState({ work, outline: activeArea === "outline" });
   }, [work, activeArea]);
@@ -181,6 +261,29 @@ export function App({
   useEffect(() => {
     void useAgentNames.getState().loadWork(work?.id ?? null);
   }, [work?.id]);
+
+  useEffect(() => {
+    void useHarnessStore.getState().loadStudio();
+    void useHarnessStore.getState().loadPreferences();
+  }, []);
+
+  useEffect(() => {
+    const hs = useHarnessStore.getState();
+    if (!work) hs.selectAgentTargetWork(null);
+    hs.syncDefaultAgentTargetIfUnbound(
+      work ? { workId: work.id, title: work.title, path: work.path } : null,
+    );
+    if (work) {
+      void hs.loadWork(work.id);
+      void hs.loadPreferences();
+    } else {
+      hs.setAgentStageView("chat");
+    }
+  }, [work]);
+
+  useEffect(() => {
+    void useHarnessStore.getState().loadPathProvenance(work ? activePath : null);
+  }, [work, activePath]);
 
   useEffect(() => {
     if (!useAgentPermissions.getState().loaded) {
@@ -322,10 +425,16 @@ export function App({
       nav.reset();
       setWork(next);
       setEpoch((n) => n + 1);
+      editorTicket.current = null;
       setChosen(null);
+      setEditorRightOpen(false);
+      setExplorer("files");
+      setTerminal(false);
+      setSeed(null);
+      setNewGoal(null);
       setStartup(false);
       setMode("editor");
-      setFocus(false);
+
       setAgentPanel("chat");
       setEditorRightSlot("resources");
       setNotice("");
@@ -449,15 +558,7 @@ export function App({
   }
 
   function referenceFileInAgent(path: string) {
-    if (!work || work.read_only) return;
-    if (!agent) showAssistant();
-    requestAnimationFrame(() => {
-      if (workRef.current === work) {
-        window.dispatchEvent(
-          new CustomEvent(mentionWorkFileEvent, { detail: { area: agentArea, path } }),
-        );
-      }
-    });
+    if (work) pick(work.id, "editor-file", undefined, undefined, path);
   }
 
   async function openFileInEditor(
@@ -578,14 +679,27 @@ export function App({
     return request;
   }
 
-  function showSettings(page: "general" | "model" | "palette") {
+  function showSettings(
+    page: SettingsSectionId,
+    scope: SettingsScope = "studio",
+    bookTarget: SettingsBookTarget | null = null,
+  ) {
     setSettingsPage(page);
+    setSettingsScope(scope);
+    setSettingsBookTarget(bookTarget);
     if (settingsMounted)
-      window.dispatchEvent(new CustomEvent(openSettingsDialogEvent, { detail: { section: page } }));
+      window.dispatchEvent(
+        new CustomEvent(openSettingsDialogEvent, {
+          detail: { section: page, scope, bookTarget: bookTarget ?? undefined },
+        }),
+      );
     else setSettingsMounted(true);
   }
   function openSettings() {
-    showSettings("general");
+    showSettings("general", "studio", null);
+  }
+  function openBookPreferences(target: SettingsBookTarget) {
+    showSettings("chief", "book", target);
   }
 
   function onSelectEditorRightSlot(slot: EditorRightSlot) {
@@ -600,6 +714,7 @@ export function App({
   function openChildSession(node: Child) {
     if (!work) return;
     setMode("agent");
+    setAgentStageView("tools");
     setChosen(node.area);
     setAgentPanel("chat");
     handoffPapyrus(work.id, node);
@@ -618,7 +733,7 @@ export function App({
             : null
     : null;
 
-  const agentArea = normalizeAgentId(chosen ?? activeArea);
+  const agentArea = normalizeAgentId(mode === "agent" ? (chosen ?? activeArea) : activeArea);
   const locked = actions.busy || closing;
   const hasFile = !!activePath && !loading;
   const openFolder = () => {
@@ -626,29 +741,30 @@ export function App({
     setStartup(false);
     void actions.chooseFolder("open");
   };
-  const openPath = (path: string) => void openFileInEditor(path);
+  const openPath = (path: string) => {
+    void openFileInEditor(path).then((res) => {
+      if (!res.opened && res.error) setNotice(res.error);
+    });
+  };
   const quickOpen = () => {
     if (!work) openFolder();
     else setQuick(true);
   };
   const toggleLeft = () => {
-    setFocus(false);
-    setLeftOpen((v) => focus || !v);
+    setLeftOpen((v) => !v);
   };
   const toggleRight = () => {
-    setFocus(false);
-    if (mode === "editor") setEditorRightOpen((v) => focus || !v);
+    if (mode === "editor") setEditorRightOpen((v) => !v);
     else setAgentRightOpen((v) => !v);
   };
   function showAssistant() {
-    setFocus(false);
     setEditorRightSlot("assistant");
     setEditorRightOpen(true);
   }
   function create(kind: "draft" | "folder") {
-    setFocus(false);
     setMode("editor");
     setLeftOpen(true);
+    setExplorer("files");
     tree.current?.create(kind);
   }
   function step(n: number) {
@@ -667,10 +783,15 @@ export function App({
         {
           label: mode === "agent" ? zhCN.agent.fresh : ts.newDraft,
           key: "Ctrl+N",
-          disabled: !work || work.read_only,
+          disabled: mode === "editor" && (!work || work.read_only),
           run: () => {
-            if (mode === "agent") window.dispatchEvent(new Event("zembla-new-session"));
-            else create("draft");
+            if (mode === "agent") {
+              if (agentStageView === "tools") window.dispatchEvent(new Event("zembla-new-session"));
+              else {
+                useDesk.getState().select(work?.id ?? studioId, "");
+                goChat();
+              }
+            } else create("draft");
           },
         },
         { label: ts.newFolder, disabled: !work || work.read_only, run: () => create("folder") },
@@ -752,23 +873,38 @@ export function App({
           run: () => {
             setMode("editor");
             setLeftOpen(true);
-            setFocus(false);
+            setExplorer("files");
           },
+        },
+        {
+          label: td.searchAll,
+          key: "Ctrl+Shift+F",
+          disabled: !work,
+          run: () => {
+            setMode("editor");
+            setExplorer("search");
+            setLeftOpen(true);
+          },
+        },
+        {
+          label: td.terminal,
+          key: "Ctrl+`",
+          disabled: !work,
+          run: () => {
+            setMode("editor");
+            setTerminal((v) => !v);
+          },
+        },
+        {
+          label: td.find,
+          key: "Ctrl+Shift+I",
+          run: () => pick(work?.id ?? studioId, mode === "editor" ? "editor-file" : "agent"),
         },
         { label: ts.toggleLeftSidebar, key: "Ctrl+B", run: toggleLeft },
         { label: ts.toggleRightSidebar, key: "Ctrl+Shift+B", disabled: !work, run: toggleRight },
         null,
-        { label: ts.modeAgent, key: "Ctrl+Shift+A", disabled: !work, run: () => setMode("agent") },
+        { label: ts.modeAgent, key: "Ctrl+Shift+A", run: () => setMode("agent") },
         { label: ts.modeEditor, key: "Ctrl+Shift+D", run: () => setMode("editor") },
-        {
-          label: ts.focus,
-          key: "Ctrl+K Z",
-          disabled: !work,
-          run: () => {
-            setMode("editor");
-            setFocus((v) => !v);
-          },
-        },
       ],
     },
     {
@@ -790,15 +926,56 @@ export function App({
   const alert =
     actions.message || notice || backupError || (startup ? zhCN.settings.reopenFailed : "");
   const agent = mode === "agent" && !conflict;
-  const zen = focus && !agent;
-  const showLeft = leftOpen && !zen;
+  const showLeft = leftOpen;
 
+  const workId = work?.id ?? studioId;
+  const targetId = work ? (agentTargetWork?.workId ?? workId) : workId;
+  const remote = agent && targetId !== workId;
+  const page =
+    remote && !["team", "memory", "skills", "records", "roles"].includes(agentStageView)
+      ? "tasks"
+      : agentStageView;
+  const chat = agent && page === "chat";
+  const tools = agent && page === "tools";
+  function goChat() {
+    useHarnessStore
+      .getState()
+      .selectAgentTargetWork(work ? { workId: work.id, title: work.title, path: work.path } : null);
+    setAgentStageView("chat");
+    setMode("agent");
+  }
+  const conversation = (
+    <Conversation
+      key={workId}
+      workId={workId}
+      title={work?.title ?? td.noWork}
+      files={files}
+      path={activePath}
+      editor={!agent}
+      readOnly={!!work?.read_only}
+      modelSettings={() => showSettings("model")}
+      expand={goChat}
+      area={(path) => inferAreaFromPath(folderState.folders, path)}
+      apply={(area, p) => applyAgentChange(area, p, { kind: "write" })}
+      goal={(text) => {
+        setNewGoal(text);
+        goChat();
+        setAgentStageView("tasks");
+      }}
+      forge={(text, path) => {
+        setSeed({ text, path });
+        goChat();
+        setAgentStageView("forge");
+      }}
+    />
+  );
   const displayTabs =
     activePath && !nav.tabs.includes(activePath) ? [...nav.tabs, activePath] : nav.tabs;
 
   return (
     <div
-      className="studio"
+      className="studio wb-shell"
+      data-mode={agent ? "agent" : "editor"}
       style={{ "--left": `${leftWidth}px`, "--right": `${rightWidth}px` } as React.CSSProperties}
       onContextMenu={(event) => {
         if (event.shiftKey) return;
@@ -816,17 +993,34 @@ export function App({
         <TitleBar
           settings={openSettings}
           appearance={() => showSettings("palette")}
-          path={activePath}
-          title={work?.title}
+          path={agent ? null : activePath}
+          title={
+            agent && page !== "roles"
+              ? (agentTargetWork?.title ?? work?.title ?? td.noWork)
+              : work?.title
+          }
           mode={agent ? "agent" : "editor"}
           onModeChange={setMode}
           left={showLeft}
-          right={rightOpen && !zen}
+          right={rightOpen}
           onLeft={toggleLeft}
           onRight={toggleRight}
-          search={quickOpen}
-          back={nav.index > 0 ? () => step(-1) : undefined}
-          forward={nav.index < nav.trail.length - 1 ? () => step(1) : undefined}
+          search={
+            agent
+              ? () => {
+                  setLeftOpen(true);
+                  requestAnimationFrame(() => {
+                    const list = document.querySelector<HTMLDetailsElement>(".wb-worklist");
+                    if (list) {
+                      list.open = true;
+                      list.querySelector("input")?.focus();
+                    }
+                  });
+                }
+              : quickOpen
+          }
+          back={!agent && nav.index > 0 ? () => step(-1) : undefined}
+          forward={!agent && nav.index < nav.trail.length - 1 ? () => step(1) : undefined}
           menu={
             <StudioMenu
               menus={menus}
@@ -854,9 +1048,86 @@ export function App({
           </button>
         </div>
       )}
+      {agent && work && agentTargetWork && agentTargetWork.workId !== work.id && (
+        <div
+          className="flex items-center justify-between gap-3 border-b border-black/10 bg-black/[0.03] px-4 py-1.5 text-[12px] text-ink"
+          role="status"
+          data-harness-context-banner=""
+        >
+          <span>{zhCN.harness.contextBanner(agentTargetWork.title, work.title)}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded bg-black/5 px-2 py-0.5 text-[11.5px] hover:bg-black/10"
+              onClick={() => setMode("editor")}
+            >
+              {zhCN.harness.returnToEditor(work.title)}
+            </button>
+            <button
+              type="button"
+              className="rounded bg-ink px-2 py-0.5 text-[11.5px] text-white"
+              onClick={() => void actions.openPath(agentTargetWork.path)}
+            >
+              {zhCN.harness.switchEditorToWork(agentTargetWork.title)}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="studio-body" key={epoch} inert={closing || closePendingPrompt}>
+        {!agent && (
+          <nav className="wb-rail">
+            <button
+              title={td.files}
+              aria-pressed={showLeft && explorer === "files"}
+              onClick={() => {
+                setExplorer("files");
+                setLeftOpen(explorer !== "files" || !leftOpen);
+              }}
+            >
+              <Files />
+            </button>
+            {work && (
+              <>
+                <button
+                  title={td.searchAll}
+                  aria-pressed={showLeft && explorer === "search"}
+                  onClick={() => {
+                    setExplorer("search");
+                    setLeftOpen(explorer !== "search" || !leftOpen);
+                  }}
+                >
+                  <Search />
+                </button>
+                <button title={td.find} onClick={() => pick(work.id, "editor-file")}>
+                  <Users />
+                </button>
+                <button
+                  title={td.pages.forge}
+                  aria-pressed={editorRightOpen && editorRightSlot === "forge"}
+                  onClick={() => onSelectEditorRightSlot("forge")}
+                >
+                  <PanelsTopLeft />
+                </button>
+                <button
+                  title={td.terminal}
+                  aria-pressed={terminal}
+                  onClick={() => setTerminal(!terminal)}
+                >
+                  <Terminal />
+                </button>
+              </>
+            )}
+          </nav>
+        )}
         <div className="navigation" hidden={!showLeft}>
-          {!work && showLeft && (
+          {work && !agent && explorer === "search" && (
+            <SearchPane
+              key={work.id}
+              workId={work.id}
+              open={(path, line) => void openFileInEditor(path, line)}
+            />
+          )}
+          {!work && showLeft && !agent && (
             <aside className="studio-tree">
               <header>
                 <strong>{ts.explorer}</strong>
@@ -869,7 +1140,7 @@ export function App({
             </aside>
           )}
           {work && (
-            <div hidden={agent || !showLeft} className="tree-host">
+            <div hidden={agent || !showLeft || explorer !== "files"} className="tree-host">
               <WorkFileTree
                 actions={tree}
                 workTitle={work.title}
@@ -881,35 +1152,23 @@ export function App({
                 onRetry={folderState.retry}
                 onSelectFile={openPath}
                 onReferenceFile={referenceFileInAgent}
-                onRequestTrash={(folder, path, isDir) => void requestTrashEntry(folder, path, isDir)}
+                onRequestTrash={(folder, path, isDir) =>
+                  void requestTrashEntry(folder, path, isDir)
+                }
                 onCreateDraft={onCreateDraft}
                 onCreateFolder={onCreateFolder}
               />
             </div>
           )}
           {agent && showLeft && (
-            <aside className="studio-tree team">
-              <div className="session-nav" ref={setSessionNav} />
-              <div className="team-members">
-                <header>
-                  <strong>{ts.team}</strong>
-                </header>
-                {AGENT_IDS.map((id) => (
-                  <button
-                    key={id}
-                    aria-pressed={id === agentArea}
-                    onClick={() => {
-                      setChosen(id);
-                      setAgentPanel("chat");
-                    }}
-                  >
-                    <i aria-hidden="true" />
-                    <span>{names[id]}</span>
-                    <small>{id === "preference" ? ts.coordinator : tf.folders[id]}</small>
-                  </button>
-                ))}
-              </div>
-            </aside>
+            <AgentStudioSidebar
+              editorWork={work}
+              recentWorks={actions.recent}
+              onOpenBookPreferences={(target) =>
+                openBookPreferences({ workId: target.workId, title: target.title })
+              }
+              onSwitchEditorWork={(path) => void actions.openPath(path)}
+            />
           )}
           <footer className="sidebar-foot">
             <button onClick={openSettings}>
@@ -981,38 +1240,71 @@ export function App({
                 {work ? ts.emptyEditorTitle : ts.openHint}
                 <kbd>{work ? "Ctrl+P" : "Ctrl+K Ctrl+O"}</kbd>
               </button>
+              {!work && (
+                <div className="wb-controls">
+                  <button onClick={() => void actions.chooseFolder("create")}>{td.start}</button>
+                  <button onClick={goChat}>{td.brainstorm}</button>
+                </div>
+              )}
             </div>
           )}
+          {work && (
+            <BottomPanel
+              key={work.id}
+              workId={work.id}
+              hidden={!terminal}
+              close={() => setTerminal(false)}
+              settings={() => showSettings("privacy")}
+              readOnly={work.read_only}
+            />
+          )}
         </main>
-        {work && !zen && !agent && editorRightOpen && (
+        {chat && (
+          <div className="wb-stage" data-zero-work-studio={!work ? "" : undefined}>
+            {conversation}
+            {agentRightOpen && <Inspector id={workId} files={files} open={openPath} />}
+          </div>
+        )}
+        {agent && page === "roles" && work && (
+          <RoleWorkbench key={work.id} work={work} onBackToChat={() => setAgentStageView("chat")} />
+        )}
+        {agent && !chat && !tools && page !== "roles" && (
+          <WorkbenchPage
+            key={page + targetId}
+            id={targetId}
+            view={page}
+            work={work}
+            files={files}
+            open={openPath}
+            initial={newGoal}
+            clear={() => setNewGoal(null)}
+            seed={seed}
+          />
+        )}
+        {work && !agent && editorRightOpen && (
           <ResizeHandle side="right" width={rightWidth} change={setRightWidth} />
         )}
-        {work && (
+        {work && !agent && (
           <EditorRightSidebar
             workId={work.id}
             files={files}
             readOnly={work.read_only}
-            ask={(text) => {
-              setChosen("board");
-              showAssistant();
-              requestAnimationFrame(() => {
-                if (workRef.current === work)
-                  window.dispatchEvent(
-                    new CustomEvent(agentPrefillEvent, { detail: { area: "board", text } }),
-                  );
-              });
-            }}
-            agent={agent}
+            ask={(text) => pick(work.id, "forge", undefined, text)}
             slot={editorRightSlot}
-            open={!zen && editorRightOpen}
+            open={editorRightOpen}
             select={onSelectEditorRightSlot}
             close={() => setEditorRightOpen(false)}
             folders={folderState.folders}
             openFile={openPath}
             onReferenceFile={referenceFileInAgent}
           >
+            {editorRightSlot === "assistant" && conversation}
+          </EditorRightSidebar>
+        )}
+        {work && tools && (
+          <div className="wb-stage wb-tool-session">
             <AgentSidebar
-              sessionNav={sessionNav}
+              sessionNav={null}
               workTitle={work.title}
               workId={work.id}
               area={agentArea}
@@ -1022,16 +1314,12 @@ export function App({
               }}
               onOpenChild={openChildSession}
               onNavigate={openFileInEditor}
-              panel={
-                agent || (!zen && editorRightOpen && editorRightSlot === "assistant")
-                  ? agentPanel
-                  : "closed"
-              }
+              onOpenRoleWorkbench={() => setAgentStageView("roles")}
+              panel={tools ? agentPanel : "closed"}
               activePath={activePath}
               readOnly={work.read_only}
               onPanelChange={(panel) => {
                 setAgentPanel(panel);
-                if (!agent) showAssistant();
               }}
               onApply={(proposal, approval, signal) =>
                 applyAgentChange(agentArea, proposal, approval, signal)
@@ -1042,13 +1330,9 @@ export function App({
                 if (agent) setMode("editor");
                 else setEditorRightOpen(false);
               }}
-              expanded={agent}
-              onToggleExpanded={() => {
-                if (agent) showAssistant();
-                setMode(agent ? "editor" : "agent");
-              }}
+              expanded={tools}
               companion={(paths, review) =>
-                agent && agentRightOpen ? (
+                tools && agentRightOpen ? (
                   <AgentRightSidebar
                     workId={work.id}
                     files={files}
@@ -1059,26 +1343,34 @@ export function App({
                     open={openPath}
                     onReferenceFile={referenceFileInAgent}
                     onChild={openChildSession}
+                    onOpenRoleWorkbench={() => setAgentStageView("roles")}
                   />
                 ) : null
               }
             />
-          </EditorRightSidebar>
+          </div>
         )}
       </div>
-      {zen && (
-        <button className="leave-focus" onClick={() => setFocus(false)}>
-          {ts.focus} ×
-        </button>
-      )}
       {quick && <QuickOpen files={files} open={openPath} close={() => setQuick(false)} />}
       {settingsMounted && (
         <SettingsDialog
           initialPage={settingsPage}
+          initialScope={settingsScope}
+          initialBookTarget={settingsBookTarget}
           id="workspace-settings"
           dialogRef={settingsDialogRef}
         />
       )}
+      <AssistantPickerSheet
+        files={files}
+        workId={workId}
+        onConfirm={(req) => {
+          if (req.workId !== workId) return;
+          useDesk.getState().open(req);
+          if (agent) goChat();
+          else showAssistant();
+        }}
+      />
       {actions.dialogs}
       {pendingTrash && (
         <dialog

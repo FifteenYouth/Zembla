@@ -154,6 +154,146 @@ pub fn list_work_roles(db: &WorkDb, work_id: &WorkId) -> Result<Vec<WorkRole>> {
     })
 }
 
+/// 更新本书岗位时使用的参数包。
+pub struct UpdateWorkRoleInput<'a> {
+    pub role_id: &'a WorkRoleId,
+    pub name: &'a str,
+    pub responsibilities: &'a str,
+    pub deliverable_spec: &'a str,
+    pub custom_prompt: &'a str,
+    pub parent_work_role_id: Option<&'a WorkRoleId>,
+    pub updated_at: &'a str,
+}
+
+/// 更新当前作品的岗位名称、职责、交付要求、系统提示与汇报上级（带防环校验）。
+pub fn update_work_role(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    input: UpdateWorkRoleInput<'_>,
+) -> Result<WorkRole> {
+    let clean_name = normalize_entity_name(input.name, "本书岗位名称")?;
+    let existing = list_work_roles(db, expected_work_id)?;
+    let Some(target) = existing.iter().find(|r| &r.id == input.role_id) else {
+        return Err(Error::InvalidPath(
+            "目标岗位不存在或不属于当前作品。".into(),
+        ));
+    };
+    validate_role_parent(target, input.parent_work_role_id, &existing)?;
+
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE work_roles
+             SET name = ?1,
+                 responsibilities = ?2,
+                 deliverable_spec = ?3,
+                 custom_prompt = ?4,
+                 parent_work_role_id = ?5,
+                 revision = revision + 1,
+                 updated_at = ?6
+             WHERE id = ?7 AND work_id = ?8",
+            params![
+                clean_name,
+                input.responsibilities.trim(),
+                input.deliverable_spec.trim(),
+                input.custom_prompt.trim(),
+                input.parent_work_role_id.map(WorkRoleId::as_str),
+                input.updated_at,
+                input.role_id.as_str(),
+                expected_work_id.as_str(),
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    list_work_roles(db, expected_work_id)?
+        .into_iter()
+        .find(|r| &r.id == input.role_id)
+        .ok_or_else(|| Error::InvalidPath("目标岗位不存在。".into()))
+}
+
+/// 对话的单调版本号防止晚到的网络回调覆盖后续交付。
+pub fn save_desk_thread(db: &WorkDb, work_id: &WorkId, payload: &str) -> Result<()> {
+    if payload.len() > 4 * 1024 * 1024 {
+        return Err(Error::InvalidPath(
+            "协作记录超过 4 MB，请开启新对话。".into(),
+        ));
+    }
+    let item: serde_json::Value = serde_json::from_str(payload)?;
+    let id = item["req"]["id"].as_str().unwrap_or_default();
+    let revision = item["revision"].as_u64().unwrap_or_default();
+    if id.is_empty()
+        || id.len() > 128
+        || item["req"]["workId"].as_str() != Some(work_id.as_str())
+        || !(1..=u32::MAX as u64).contains(&revision)
+    {
+        return Err(Error::InvalidPath("协作记录与当前作品不匹配。".into()));
+    }
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO desk_threads(work_id,thread_id,revision,updated_at,payload)
+        VALUES(?1,?2,?3,unixepoch(),?4) ON CONFLICT(work_id,thread_id) DO UPDATE SET
+        revision=excluded.revision,updated_at=excluded.updated_at,payload=excluded.payload
+        WHERE excluded.revision>desk_threads.revision",
+            params![work_id.as_str(), id, revision as i64, payload],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn list_desk_threads(db: &WorkDb, work_id: &WorkId) -> Result<Vec<String>> {
+    db.with_conn(|conn|{
+        let mut stmt=conn.prepare("SELECT payload FROM desk_threads WHERE work_id=?1 ORDER BY updated_at DESC,rowid DESC LIMIT 100")?;
+        let rows=stmt.query_map([work_id.as_str()],|row| row.get(0))?;
+        let mut result=Vec::new();
+        let mut total=0;
+        for row in rows {
+            let payload:String=row?;
+            total+=payload.len();
+            if total>16*1024*1024 {break;}
+            result.push(payload);
+        }
+        Ok(result)
+    })
+}
+
+/// 读取当前作品的单书偏好覆盖 JSON（未配置时返回 `{}`）。
+pub fn get_book_preferences(db: &WorkDb, work_id: &WorkId) -> Result<String> {
+    db.with_conn(|conn| {
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT prefs_json FROM book_preferences WHERE work_id = ?1",
+                [work_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.unwrap_or_else(|| "{}".to_owned()))
+    })
+}
+
+/// 保存当前作品的单书偏好覆盖 JSON（仅影响本作品，不污染编辑室默认）。
+pub fn save_book_preferences(
+    db: &WorkDb,
+    work_id: &WorkId,
+    prefs_json: &str,
+    updated_at: &str,
+) -> Result<()> {
+    let parsed: serde_json::Value = serde_json::from_str(prefs_json)?;
+    if !parsed.is_object() {
+        return Err(Error::InvalidPath("单书偏好必须是 JSON 对象。".into()));
+    }
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO book_preferences (work_id, prefs_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(work_id) DO UPDATE SET
+               prefs_json = excluded.prefs_json,
+               updated_at = excluded.updated_at",
+            params![work_id.as_str(), prefs_json, updated_at],
+        )?;
+        Ok(())
+    })
+}
+
 /// 创建本书任职记录（严格拒绝跨作品任职或指向不存在的本书岗位）。
 pub fn create_assignment(
     db: &WorkDb,
@@ -1695,6 +1835,528 @@ fn parse_change_set_status(raw: &str) -> Result<ChangeSetStatus> {
     }
 }
 
+/// 列出指定运行的全部尝试记录。
+pub fn list_attempts(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+) -> Result<Vec<WorkflowAttempt>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.run_id, a.step_id, a.attempt_number, a.assistant_id,
+                    a.assignment_id, a.context_snapshot_id, a.prompt_assembly_id,
+                    a.tool_grant_id, a.status, a.created_at, a.updated_at
+             FROM workflow_attempts a
+             JOIN workflow_runs r ON r.id = a.run_id
+             WHERE a.run_id = ?1 AND r.work_id = ?2
+             ORDER BY a.created_at ASC, a.id ASC",
+        )?;
+        let rows = stmt.query_map(params![run_id.as_str(), expected_work_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                run_id,
+                step_id,
+                attempt_number,
+                assistant_id,
+                assignment_id,
+                context_snapshot_id,
+                prompt_assembly_id,
+                tool_grant_id,
+                status,
+                created_at,
+                updated_at,
+            ) = row?;
+            let num = u32::try_from(attempt_number)
+                .map_err(|_| Error::DbState("数据库中的尝试编号非法".into()))?;
+            out.push(WorkflowAttempt {
+                id: AttemptId::parse(id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_number: num,
+                assistant_id: assistant_id.map(AssistantId::parse).transpose()?,
+                assignment_id: assignment_id.map(AssignmentId::parse).transpose()?,
+                context_snapshot_id: context_snapshot_id
+                    .map(ContextSnapshotId::parse)
+                    .transpose()?,
+                prompt_assembly_id: prompt_assembly_id
+                    .map(PromptAssemblyId::parse)
+                    .transpose()?,
+                tool_grant_id: tool_grant_id.map(ToolGrantId::parse).transpose()?,
+                status: AttemptStatus::parse(&status)?,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 列出指定运行的全部审批记录。
+pub fn list_approvals(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+) -> Result<Vec<ApprovalDecision>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                    operation_id, capability_id, target_summary, target_revision,
+                    approval_mode, outcome, decided_by, reason, idempotency_key,
+                    created_at, decided_at
+             FROM harness_approvals
+             WHERE work_id = ?1 AND run_id = ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![expected_work_id.as_str(), run_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, Option<String>>(12)?,
+                r.get::<_, Option<String>>(13)?,
+                r.get::<_, String>(14)?,
+                r.get::<_, String>(15)?,
+                r.get::<_, Option<String>>(16)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                work_instance_id,
+                run_id,
+                step_id,
+                attempt_id,
+                operation_id,
+                capability_id,
+                target_summary,
+                target_revision,
+                mode,
+                outcome,
+                decided_by,
+                reason,
+                idempotency_key,
+                created_at,
+                decided_at,
+            ) = row?;
+            out.push(ApprovalDecision {
+                id: ApprovalDecisionId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_id: AttemptId::parse(attempt_id)?,
+                operation_id: OperationId::parse(operation_id)?,
+                capability_id: CapabilityId::parse(capability_id)?,
+                target_summary,
+                target_revision,
+                mode: parse_approval_mode(&mode)?,
+                outcome: parse_approval_outcome(&outcome)?,
+                decided_by,
+                reason,
+                idempotency_key: IdempotencyKey::parse(idempotency_key)?,
+                created_at,
+                decided_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 列出指定运行的全部变更集记录。
+pub fn list_change_sets(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: &WorkflowRunId,
+) -> Result<Vec<ChangeSet>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, work_id, work_instance_id, run_id, step_id, attempt_id,
+                    target_path, operation_kind, base_hash, snapshot_id,
+                    idempotency_key, status, created_at, updated_at
+             FROM harness_change_sets
+             WHERE work_id = ?1 AND run_id = ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![expected_work_id.as_str(), run_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                work_id,
+                work_instance_id,
+                run_id,
+                step_id,
+                attempt_id,
+                target_path,
+                operation_kind,
+                base_hash,
+                snapshot_id,
+                idempotency_key,
+                status,
+                created_at,
+                updated_at,
+            ) = row?;
+            out.push(ChangeSet {
+                id: ChangeSetId::parse(id)?,
+                work_id: WorkId::parse(work_id)?,
+                work_instance_id: WorkInstanceId::parse(work_instance_id)?,
+                run_id: WorkflowRunId::parse(run_id)?,
+                step_id: StepId::parse(step_id)?,
+                attempt_id: AttemptId::parse(attempt_id)?,
+                target_path,
+                operation_kind,
+                base_hash,
+                snapshot_id,
+                idempotency_key: IdempotencyKey::parse(idempotency_key)?,
+                status: parse_change_set_status(&status)?,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 列出指定运行（或当前作品）的最近 Harness 审计事件。
+pub fn list_harness_events(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    run_id: Option<&WorkflowRunId>,
+    limit: usize,
+) -> Result<Vec<Value>> {
+    let lim = i64::try_from(limit.min(500)).unwrap_or(100);
+    db.with_conn(|conn| {
+        let mut out = Vec::new();
+        if let Some(rid) = run_id {
+            let mut stmt = conn.prepare(
+                "SELECT event_id, run_id, step_id, attempt_id, event_type,
+                        idempotency_key, scope_kind, scope_id, payload_json, created_at
+                 FROM harness_events
+                 WHERE work_id = ?1 AND run_id = ?2
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?3",
+            )?;
+            let rows =
+                stmt.query_map(params![expected_work_id.as_str(), rid.as_str(), lim], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                    ))
+                })?;
+            for row in rows {
+                let (eid, r_id, s_id, a_id, etype, idem, skind, sid, payload_raw, created_at) =
+                    row?;
+                let payload: Value = serde_json::from_str(&payload_raw).unwrap_or(Value::Null);
+                out.push(serde_json::json!({
+                    "event_id": eid,
+                    "run_id": r_id,
+                    "step_id": s_id,
+                    "attempt_id": a_id,
+                    "event_type": etype,
+                    "idempotency_key": idem,
+                    "scope_kind": skind,
+                    "scope_id": sid,
+                    "payload": payload,
+                    "created_at": created_at,
+                }));
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT event_id, run_id, step_id, attempt_id, event_type,
+                        idempotency_key, scope_kind, scope_id, payload_json, created_at
+                 FROM harness_events
+                 WHERE work_id = ?1
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![expected_work_id.as_str(), lim], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            })?;
+            for row in rows {
+                let (eid, r_id, s_id, a_id, etype, idem, skind, sid, payload_raw, created_at) =
+                    row?;
+                let payload: Value = serde_json::from_str(&payload_raw).unwrap_or(Value::Null);
+                out.push(serde_json::json!({
+                    "event_id": eid,
+                    "run_id": r_id,
+                    "step_id": s_id,
+                    "attempt_id": a_id,
+                    "event_type": etype,
+                    "idempotency_key": idem,
+                    "scope_kind": skind,
+                    "scope_id": sid,
+                    "payload": payload,
+                    "created_at": created_at,
+                }));
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// 幂等补位结果（同一 `work_id + need_id + slot_key` 并发、重复点击或重启仅产生一份有效任职）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotentStaffResult {
+    pub role: WorkRole,
+    pub assignment: Assignment,
+    pub deduplicated: bool,
+}
+
+/// 幂等补位参数。
+pub struct IdempotentStaffInput<'a> {
+    pub need_id: &'a str,
+    pub role_name: &'a str,
+    pub role_kind: zembla_core::harness::identity::RoleKind,
+    pub responsibilities: &'a str,
+    pub deliverable_spec: &'a str,
+    pub parent_work_role_id: Option<&'a WorkRoleId>,
+    pub assistant_id: &'a AssistantId,
+    pub slot_key: &'a str,
+    pub display_alias: Option<&'a str>,
+    pub now: &'a str,
+}
+
+/// 按 `(work_id, staff:{work_id}:{need_id}:{slot_key})` 幂等补齐岗位与任职。
+pub fn staff_role_idempotent(
+    db: &WorkDb,
+    expected_work_id: &WorkId,
+    input: IdempotentStaffInput<'_>,
+) -> Result<IdempotentStaffResult> {
+    let clean_need = input.need_id.trim();
+    let clean_slot = input.slot_key.trim();
+    if clean_need.is_empty() || clean_slot.is_empty() {
+        return Err(Error::InvalidPath("补位需求标识与槽位不能为空。".into()));
+    }
+    let clean_role_name = normalize_entity_name(input.role_name, "本书岗位名称")?;
+    let idem_key = format!(
+        "staff:{}:{}:{}",
+        expected_work_id.as_str(),
+        clean_need,
+        clean_slot
+    );
+
+    // 1. 先检查幂等事件表：若已完成同一补位，直接返回既有岗位与任职
+    let existing_payload: Option<String> = db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT payload_json FROM harness_events WHERE work_id = ?1 AND idempotency_key = ?2",
+            params![expected_work_id.as_str(), &idem_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+    if let Some(raw) = existing_payload
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let (Some(rid), Some(aid)) = (
+            val.get("role_id").and_then(Value::as_str),
+            val.get("assignment_id").and_then(Value::as_str),
+        )
+    {
+        let roles = list_work_roles(db, expected_work_id)?;
+        let asgs = list_assignments(db, expected_work_id)?;
+        if let (Some(role), Some(assignment)) = (
+            roles.into_iter().find(|r| r.id.as_str() == rid),
+            asgs.into_iter().find(|a| a.id.as_str() == aid),
+        ) {
+            return Ok(IdempotentStaffResult {
+                role,
+                assignment,
+                deduplicated: true,
+            });
+        }
+    }
+
+    // 2. 优先复用本书同名有效岗位与既有有效槽位任职
+    let existing_roles = list_work_roles(db, expected_work_id)?;
+    let role = if let Some(found) = existing_roles.iter().find(|r| {
+        r.status == zembla_core::harness::identity::EntityLifecycleStatus::Active
+            && (r.name == clean_role_name
+                || (input.role_kind == zembla_core::harness::identity::RoleKind::EditorInChief
+                    && r.kind == zembla_core::harness::identity::RoleKind::EditorInChief))
+    }) {
+        found.clone()
+    } else {
+        let new_role = WorkRole {
+            id: WorkRoleId::generate(),
+            work_id: expected_work_id.clone(),
+            role_template_id: None,
+            template_revision: None,
+            parent_work_role_id: input.parent_work_role_id.cloned(),
+            name: clean_role_name,
+            kind: input.role_kind,
+            responsibilities: input.responsibilities.trim().to_owned(),
+            custom_prompt: String::new(),
+            deliverable_spec: input.deliverable_spec.trim().to_owned(),
+            handoff_summary: String::new(),
+            status: zembla_core::harness::identity::EntityLifecycleStatus::Active,
+            revision: zembla_core::harness::ids::Revision::INITIAL,
+            created_at: input.now.to_owned(),
+            updated_at: input.now.to_owned(),
+        };
+        create_work_role(db, expected_work_id, &new_role)?;
+        new_role
+    };
+
+    let existing_asgs = list_assignments(db, expected_work_id)?;
+    let (assignment, reused) = if let Some(found) = existing_asgs.iter().find(|a| {
+        a.work_role_id == role.id
+            && a.slot_key == clean_slot
+            && a.status == zembla_core::harness::identity::EntityLifecycleStatus::Active
+    }) {
+        (found.clone(), true)
+    } else {
+        let new_asg = Assignment {
+            id: AssignmentId::generate(),
+            work_id: expected_work_id.clone(),
+            work_role_id: role.id.clone(),
+            assistant_id: input.assistant_id.clone(),
+            slot_key: clean_slot.to_owned(),
+            display_alias: input
+                .display_alias
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            custom_instructions: String::new(),
+            status: zembla_core::harness::identity::EntityLifecycleStatus::Active,
+            revision: zembla_core::harness::ids::Revision::INITIAL,
+            started_at: input.now.to_owned(),
+            ended_at: None,
+            updated_at: input.now.to_owned(),
+        };
+        create_assignment(db, expected_work_id, &new_asg)?;
+        (new_asg, false)
+    };
+
+    // 3. 记录幂等事件，确保后续重复调用/并发/重启直接去重返回
+    let event = HarnessEvent {
+        event_id: EventId::generate(),
+        event_type: "staffing.completed".into(),
+        causation_id: None,
+        correlation_id: clean_need.to_owned(),
+        idempotency_key: IdempotencyKey::parse(idem_key)?,
+        scope: zembla_core::harness::identity::ScopeRef::work(expected_work_id),
+        revision: zembla_core::harness::ids::Revision::INITIAL,
+        payload: serde_json::json!({
+            "need_id": clean_need,
+            "role_id": role.id.as_str(),
+            "assignment_id": assignment.id.as_str(),
+            "slot_key": clean_slot,
+        }),
+        created_at: input.now.to_owned(),
+    };
+    let _ = append_harness_event(db, expected_work_id, None, None, None, None, &event)?;
+
+    Ok(IdempotentStaffResult {
+        role,
+        assignment,
+        deduplicated: reused,
+    })
+}
+
+/// 列出作品已记录的旧数据迁移运行（含回滚账本，用于幂等检测与手动回滚）。
+pub fn list_migration_runs(db: &WorkDb, expected_work_id: &WorkId) -> Result<Vec<Value>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, studio_id, status, markdown_hashes_json, review_queue_json,
+                    rollback_ledger_json, created_at, updated_at
+             FROM legacy_migration_runs
+             WHERE work_id = ?1
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([expected_work_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, studio_id, status, hashes, review, ledger, created_at, updated_at) = row?;
+            out.push(serde_json::json!({
+                "id": id,
+                "studio_id": studio_id,
+                "status": status,
+                "markdown_hashes": serde_json::from_str::<Value>(&hashes).unwrap_or(Value::Null),
+                "review_queue": serde_json::from_str::<Value>(&review).unwrap_or(Value::Null),
+                "rollback_ledger": serde_json::from_str::<Value>(&ledger).unwrap_or(Value::Null),
+                "created_at": created_at,
+                "updated_at": updated_at,
+            }));
+        }
+        Ok(out)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,6 +2364,19 @@ mod tests {
         identity::{EntityLifecycleStatus, RoleKind, ScopeRef},
         ids::Revision,
     };
+
+    #[test]
+    fn desk_threads_reject_cross_work_and_out_of_order_updates() {
+        let db = WorkDb::open_in_memory().unwrap();
+        let id = WorkId::parse("wrk_book").unwrap();
+        let other = WorkId::parse("wrk_other").unwrap();
+        let new = r#"{"req":{"id":"desk","workId":"wrk_book"},"revision":2}"#;
+        save_desk_thread(&db, &id, new).unwrap();
+        save_desk_thread(&db, &id, &new.replace(":2", ":1")).unwrap();
+        assert!(save_desk_thread(&db, &other, new).is_err());
+        assert_eq!(list_desk_threads(&db, &id).unwrap(), vec![new]);
+        assert!(list_desk_threads(&db, &other).unwrap().is_empty());
+    }
 
     #[test]
     fn recovers_run_after_reopen_marks_unknown_attempts_and_deduplicates_events() {
@@ -1907,5 +2582,56 @@ mod tests {
             })
             .unwrap();
         assert_eq!(attempt_status, "unknown");
+    }
+
+    #[test]
+    fn staff_role_idempotent_deduplicates_repeated_requests() {
+        let db = WorkDb::open_in_memory().unwrap();
+        let work = WorkId::parse("wrk_staff").unwrap();
+        let ast = AssistantId::parse("ast_qing").unwrap();
+
+        let first = staff_role_idempotent(
+            &db,
+            &work,
+            IdempotentStaffInput {
+                need_id: "writer-core",
+                role_name: "主笔",
+                role_kind: RoleKind::Standard,
+                responsibilities: "起草正文",
+                deliverable_spec: "候选正文",
+                parent_work_role_id: None,
+                assistant_id: &ast,
+                slot_key: "main-draft",
+                display_alias: None,
+                now: "2026-12-29T00:00:00Z",
+            },
+        )
+        .unwrap();
+        assert!(!first.deduplicated);
+
+        // 模拟重复点击/重试/重启后再次请求相同补位：必须去重，仅产生一份有效岗位与任职
+        let second = staff_role_idempotent(
+            &db,
+            &work,
+            IdempotentStaffInput {
+                need_id: "writer-core",
+                role_name: "主笔",
+                role_kind: RoleKind::Standard,
+                responsibilities: "起草正文",
+                deliverable_spec: "候选正文",
+                parent_work_role_id: None,
+                assistant_id: &ast,
+                slot_key: "main-draft",
+                display_alias: None,
+                now: "2026-12-29T00:00:05Z",
+            },
+        )
+        .unwrap();
+        assert!(second.deduplicated);
+        assert_eq!(first.role.id, second.role.id);
+        assert_eq!(first.assignment.id, second.assignment.id);
+        assert_eq!(list_work_roles(&db, &work).unwrap().len(), 1);
+        assert_eq!(list_assignments(&db, &work).unwrap().len(), 1);
+        assert_eq!(list_harness_events(&db, &work, None, 20).unwrap().len(), 1);
     }
 }

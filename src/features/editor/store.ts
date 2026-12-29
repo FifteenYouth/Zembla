@@ -107,6 +107,12 @@ export function registerEditorSelectionGetter(getter: (() => EditorSelectionInfo
   selectionGetter = getter;
 }
 
+export function currentManuscript(path: string) {
+  const state = useEditorStore.getState();
+  if (state.activePath !== path || state.loading || state.conflictMessage) return null;
+  return contentGetter ? contentGetter() : state.initialContent;
+}
+
 export function getEditorContextSnapshot(): EditorContextSnapshot {
   const state = useEditorStore.getState();
   const selection = selectionGetter?.() ?? {

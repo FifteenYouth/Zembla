@@ -120,6 +120,94 @@ export const commands = {
 	appConfirmClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_confirm_close", undefined, options),
 	forgeListViews: (workId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewSummaryDto_Serialize[]>("forge_list_views", { workId }, options),
 	forgeLoadView: (workId: string, viewId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeViewDetailDto_Serialize>("forge_load_view", { workId, viewId }, options),
+	/**  读取编辑室全局概览（无作品时也可正常读取，自动初始化 Folio 与 Atlas）。 */
+	harnessStudioOverview: (options?: InvokeOptions) => __TAURI_INVOKE<StudioOverviewDto_Serialize>("harness_studio_overview", undefined, options),
+	/**  在编辑室中创建一位新的独立助手（允许重名，独立 `PERSONA.md` 路径）。 */
+	harnessCreateAssistant: (displayName: string, personalInstructions: string, options?: InvokeOptions) => __TAURI_INVOKE<AssistantDto>("harness_create_assistant", { displayName, personalInstructions }, options),
+	/**  更新编辑室中已有助手的名称与个人工作指令。 */
+	harnessUpdateAssistant: (assistantId: string, displayName: string, personalInstructions: string, options?: InvokeOptions) => __TAURI_INVOKE<AssistantDto>("harness_update_assistant", { assistantId, displayName, personalInstructions }, options),
+	/**  在编辑室技能库中保存一条跨书可复用技能。 */
+	harnessSaveStudioSkill: (name: string, description: string, body: string, commandSlug: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SkillItemDto_Serialize>("harness_save_studio_skill", { name, description, body, commandSlug }, options),
+	/**  在编辑室记忆库中保存一条作者或助手级跨书偏好。 */
+	harnessSaveStudioMemory: (scopeKind: string, ownerId: string, topic: string, statement: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto>("harness_save_studio_memory", { scopeKind, ownerId, topic, statement }, options),
+	/**  遗忘一条编辑室记忆（清空正文并保留去重墓碑）。 */
+	harnessForgetStudioMemory: (memoryId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_forget_studio_memory", { memoryId }, options),
+	/**  读取编辑室级默认偏好与（若有活动作品）当前作品的本书偏好覆盖。 */
+	harnessGetPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<HarnessPreferencesDto_Serialize>("harness_get_preferences", undefined, options),
+	/**  保存编辑室级默认偏好（不改写各本书的独立覆盖）。 */
+	harnessSaveStudioPreferences: (prefsJson: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_studio_preferences", { prefsJson }, options),
+	/**  保存指定作品的单书偏好覆盖（严格校验 `expected_work_id`，目标失联或已切换时拒绝保存）。 */
+	harnessSaveBookPreferences: (expectedWorkId: string, prefsJson: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_book_preferences", { expectedWorkId, prefsJson }, options),
+	/**  读取当前活动作品的 Harness 岗位、任职、工作流运行、技能绑定、记忆与 Forge 概览。 */
+	harnessWorkOverview: (options?: InvokeOptions) => __TAURI_INVOKE<WorkHarnessOverviewDto_Serialize>("harness_work_overview", undefined, options),
+	/**  在当前作品创建一条新的自定义岗位（不绑定旧固定区域）。 */
+	harnessCreateWorkRole: (name: string, kind: string, responsibilities: string, deliverableSpec: string, parentWorkRoleId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_create_work_role", { name, kind, responsibilities, deliverableSpec, parentWorkRoleId }, options),
+	/**  更新当前作品的岗位名称、职责、交付要求、系统提示与汇报上级。 */
+	harnessUpdateWorkRole: (roleId: string, name: string, responsibilities: string, deliverableSpec: string, customPrompt: string, parentWorkRoleId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_update_work_role", { roleId, name, responsibilities, deliverableSpec, customPrompt, parentWorkRoleId }, options),
+	/**  为当前作品的指定岗位创建一份助手任职（支持同岗多人独立槽位）。 */
+	harnessCreateAssignment: (workRoleId: string, assistantId: string, slotKey: string, displayAlias: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AssignmentDto_Serialize>("harness_create_assignment", { workRoleId, assistantId, slotKey, displayAlias }, options),
+	/**  创建一条可持久恢复的 `WorkflowRun` 及步骤列表。 */
+	harnessCreateWorkflowRun: (goalText: string, steps: CreateWorkflowStepInput_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<WorkflowRunDto_Serialize>("harness_create_workflow_run", { goalText, steps }, options),
+	/**  控制工作流运行状态（`pause` / `resume` / `cancel`）。 */
+	harnessControlRun: (runId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_control_run", { runId, action }, options),
+	/**  回答一条可恢复的作者待答问题。 */
+	harnessAnswerQuestion: (questionId: string, answerText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_answer_question", { questionId, answerText }, options),
+	harnessDeskThreads: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("harness_desk_threads", { expectedWorkId }, options),
+	harnessSaveDeskThread: (expectedWorkId: string, payload: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_desk_thread", { expectedWorkId, payload }, options),
+	harnessStudioSkillBody: (skillId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_studio_skill_body", { skillId }, options),
+	/**  预览旧数据向新 Harness 迁移（只读，不改动磁盘与数据库）。 */
+	harnessPreviewMigration: (options?: InvokeOptions) => __TAURI_INVOKE<MigrationPreviewDto>("harness_preview_migration", undefined, options),
+	/**  在当前作品安装官方「时间线与物件追踪」Forge 插件。 */
+	harnessInstallOfficialForge: (options?: InvokeOptions) => __TAURI_INVOKE<ForgePluginDto>("harness_install_official_forge", undefined, options),
+	/**  列出当前作品的官方 Forge 时间线事件与实体记录。 */
+	harnessListForgeItems: (options?: InvokeOptions) => __TAURI_INVOKE<ForgeItemsDto_Serialize>("harness_list_forge_items", undefined, options),
+	/**  在当前作品的官方「时间线与物件追踪」插件中记录一条事件，并可选锚定到当前正文摘录。 */
+	harnessSaveForgeEvent: (workId: string, title: string, storyOrder: number | null, narrativeChapterOrder: number | null, sourcePath: string | null, excerptText: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ForgeEventItemDto_Serialize>("harness_save_forge_event", { workId, title, storyOrder, narrativeChapterOrder, sourcePath, excerptText }, options),
+	harnessForgeSources: (workId: string, targetId: string, options?: InvokeOptions) => __TAURI_INVOKE<ForgeProvenanceDto_Serialize[]>("harness_forge_sources", { workId, targetId }, options),
+	/**  从当前正文路径反向查询关联的 Forge 出处记录。 */
+	harnessForgeReverseLookup: (sourcePath: string, cutoffChapterOrder: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ForgeProvenanceDto_Serialize[]>("harness_forge_reverse_lookup", { sourcePath, cutoffChapterOrder }, options),
+	/**  进程启动/打开作品时核对前一次进程遗留的在途运行与尝试，绝不静默重放副作用。 */
+	harnessReconcileRuns: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReconcileSummaryDto>("harness_reconcile_runs", { expectedWorkId }, options),
+	/**  启动一次持久化 `WorkflowAttempt`，推进运行与步骤状态并记录审计事件。 */
+	harnessStartStepAttempt: (input: StartAttemptInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AttemptDto_Serialize>("harness_start_step_attempt", { input }, options),
+	/**  结束一次 `WorkflowAttempt`：严格拦截过期/中断/未知尝试的迟到回执，并持久化带证据交付物。 */
+	harnessFinishStepAttempt: (input: FinishAttemptInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArtifactDto | null>("harness_finish_step_attempt", { input }, options),
+	/**  改派步骤：使旧活跃尝试和待审批过期，绑定新的同作品有效任职，并将步骤切回 `ready`。 */
+	harnessReassignStep: (expectedWorkId: string, stepId: string, newAssignmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_reassign_step", { expectedWorkId, stepId, newAssignmentId }, options),
+	/**  按幂等键登记一条工具/写入审批请求。 */
+	harnessRecordApproval: (input: RecordApprovalInput, options?: InvokeOptions) => __TAURI_INVOKE<IdempotentIdDto>("harness_record_approval", { input }, options),
+	/**  裁决一条待审批记录（`approved` / `denied` / `revoked` / `expired`）。 */
+	harnessDecideApproval: (expectedWorkId: string, decisionId: string, outcome: string, decidedBy: string, reason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_decide_approval", { expectedWorkId, decisionId, outcome, decidedBy, reason }, options),
+	/**  按幂等键登记一条受基准哈希约束的 `ChangeSet`。 */
+	harnessRecordChangeSet: (input: RecordChangeSetInput, options?: InvokeOptions) => __TAURI_INVOKE<IdempotentIdDto>("harness_record_change_set", { input }, options),
+	/**  更新变更集状态与写前快照 ID（已落盘 `applied` 严禁回退）。 */
+	harnessUpdateChangeSet: (expectedWorkId: string, changeSetId: string, status: string, snapshotId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_update_change_set", { expectedWorkId, changeSetId, status, snapshotId }, options),
+	/**  查询某次运行的持久化尝试、交付、审批、变更集与审计事件。 */
+	harnessListRunRecords: (expectedWorkId: string, runId: string, options?: InvokeOptions) => __TAURI_INVOKE<RunRecordsDto_Serialize>("harness_list_run_records", { expectedWorkId, runId }, options),
+	/**  保存一条作品级七层记忆（`work` / `work_role` / `assignment` / `goal` / `thread`）。 */
+	harnessSaveWorkMemory: (input: SaveWorkMemoryInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<MemoryItemDto>("harness_save_work_memory", { input }, options),
+	/**  采纳、更正、排除、替代或遗忘记忆条目（支持 `studio` 与 `work` 两级库）。 */
+	harnessUpdateMemoryStatus: (layer: string, expectedWorkId: string | null, memoryId: string, nextStatus: string, statementOverride: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_update_memory_status", { layer, expectedWorkId, memoryId, nextStatus, statementOverride }, options),
+	/**  启停一条编辑室技能定义。 */
+	harnessToggleStudioSkill: (skillId: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_toggle_studio_skill", { skillId, enabled }, options),
+	/**  绑定或更新作品/岗位/任职/步骤级 `SkillBinding`。 */
+	harnessUpsertWorkSkillBinding: (input: UpsertSkillBindingInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_upsert_work_skill_binding", { input }, options),
+	/**  在当前作品的受控可见范围与盲读截止点内查询共享上下文池索引。 */
+	harnessSearchContextPool: (expectedWorkId: string, keyword: string, allowedPrefixes: string[], blindRead: boolean, cutoffChapterOrder: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ContextPoolHitDto_Serialize[]>("harness_search_context_pool", { expectedWorkId, keyword, allowedPrefixes, blindRead, cutoffChapterOrder }, options),
+	/**  幂等补齐本书岗位与任职（同作品、同需求与同槽位重复点击/并发/重启仅产生一份有效任职）。 */
+	harnessStaffRoleIdempotent: (input: StaffRoleCommandInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<StaffRoleResultDto_Serialize>("harness_staff_role_idempotent", { input }, options),
+	/**  幂等登记一条作者待答问题（同运行同 `topic_key` 自动去重，不重复打扰作者）。 */
+	harnessCreateOpenQuestion: (input: CreateOpenQuestionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("harness_create_open_question", { input }, options),
+	/**  列出编辑室级可复用岗位模板（支持无书时由 Atlas 创建与管理）。 */
+	harnessListRoleTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<RoleTemplateDto[]>("harness_list_role_templates", undefined, options),
+	/**  在编辑室中创建可复用岗位模板（不依赖打开作品，供 Atlas 与作者定制）。 */
+	harnessCreateRoleTemplate: (name: string, kind: string, responsibilities: string, rolePrompt: string, deliverableSpec: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleTemplateDto>("harness_create_role_template", { name, kind, responsibilities, rolePrompt, deliverableSpec }, options),
+	/**  执行当前作品的旧数据无损迁移（重复执行幂等跳过，不修改 Markdown 字节，保存完整回滚账本）。 */
+	harnessExecuteMigration: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<MigrationExecuteResultDto>("harness_execute_migration", { expectedWorkId }, options),
+	/**  回滚指定迁移批次，清除新写入对象并完整保留原 Markdown 与旧历史表。 */
+	harnessRollbackMigration: (expectedWorkId: string, migrationId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_rollback_migration", { expectedWorkId, migrationId }, options),
+	/**  列出当前作品的迁移运行历史（含状态与待审项数量）。 */
+	harnessListMigrationRuns: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<MigrationRunSummaryDto[]>("harness_list_migration_runs", { expectedWorkId }, options),
 };
 
 /* Types */
@@ -978,6 +1066,108 @@ export type AppUpdateInfo_Serialize = {
 	staged: boolean,
 };
 
+export type ApprovalRecordDto = ApprovalRecordDto_Serialize | ApprovalRecordDto_Deserialize;
+
+export type ApprovalRecordDto_Deserialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	operation_id: string,
+	capability_id: string,
+	target_summary: string,
+	target_revision: string,
+	approval_mode: string,
+	outcome: string,
+	decided_by?: string | null,
+	reason?: string | null,
+	created_at: string,
+	decided_at?: string | null,
+};
+
+export type ApprovalRecordDto_Serialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	operation_id: string,
+	capability_id: string,
+	target_summary: string,
+	target_revision: string,
+	approval_mode: string,
+	outcome: string,
+	decided_by: string | null,
+	reason: string | null,
+	created_at: string,
+	decided_at: string | null,
+};
+
+export type ArtifactDto = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	kind: string,
+	title: string,
+	content_json: string,
+	evidence_ids: string[],
+	created_at: string,
+};
+
+export type AssignmentDto = AssignmentDto_Serialize | AssignmentDto_Deserialize;
+
+export type AssignmentDto_Deserialize = {
+	id: string,
+	work_role_id: string,
+	assistant_id: string,
+	slot_key: string,
+	display_alias?: string | null,
+	status: string,
+};
+
+export type AssignmentDto_Serialize = {
+	id: string,
+	work_role_id: string,
+	assistant_id: string,
+	slot_key: string,
+	display_alias: string | null,
+	status: string,
+};
+
+export type AssistantDto = {
+	id: string,
+	display_name: string,
+	persona_doc_path: string,
+	personal_instructions: string,
+	status: string,
+};
+
+export type AttemptDto = AttemptDto_Serialize | AttemptDto_Deserialize;
+
+export type AttemptDto_Deserialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_number: number,
+	assistant_id?: string | null,
+	assignment_id?: string | null,
+	status: string,
+	created_at: string,
+	updated_at: string,
+};
+
+export type AttemptDto_Serialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_number: number,
+	assistant_id: string | null,
+	assignment_id: string | null,
+	status: string,
+	created_at: string,
+	updated_at: string,
+};
+
 export type BookLengthDto = "short" | "novella" | "long";
 
 export type BookMetaDto = {
@@ -989,7 +1179,101 @@ export type BookMetaDto = {
 	audience: string,
 };
 
+export type ChangeSetRecordDto = ChangeSetRecordDto_Serialize | ChangeSetRecordDto_Deserialize;
+
+export type ChangeSetRecordDto_Deserialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	target_path: string,
+	operation_kind: string,
+	base_hash: string,
+	snapshot_id?: string | null,
+	status: string,
+	created_at: string,
+	updated_at: string,
+};
+
+export type ChangeSetRecordDto_Serialize = {
+	id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	target_path: string,
+	operation_kind: string,
+	base_hash: string,
+	snapshot_id: string | null,
+	status: string,
+	created_at: string,
+	updated_at: string,
+};
+
 export type ConflictResolutionChoice = "keep_editor" | "use_disk" | "keep_both";
+
+export type ContextPoolHitDto = ContextPoolHitDto_Serialize | ContextPoolHitDto_Deserialize;
+
+export type ContextPoolHitDto_Deserialize = {
+	id: string,
+	record_kind: string,
+	canonical_name: string,
+	aliases: string[],
+	source_path: string,
+	disclosure_chapter_order?: number | null,
+	stale: boolean,
+	updated_at: string,
+};
+
+export type ContextPoolHitDto_Serialize = {
+	id: string,
+	record_kind: string,
+	canonical_name: string,
+	aliases: string[],
+	source_path: string,
+	disclosure_chapter_order: number | null,
+	stale: boolean,
+	updated_at: string,
+};
+
+export type CreateOpenQuestionInput = CreateOpenQuestionInput_Serialize | CreateOpenQuestionInput_Deserialize;
+
+export type CreateOpenQuestionInput_Deserialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id?: string | null,
+	topic_key: string,
+	prompt: string,
+	options: string[],
+	recommended_option?: string | null,
+	blocking: boolean,
+};
+
+export type CreateOpenQuestionInput_Serialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string | null,
+	topic_key: string,
+	prompt: string,
+	options: string[],
+	recommended_option: string | null,
+	blocking: boolean,
+};
+
+export type CreateWorkflowStepInput = CreateWorkflowStepInput_Serialize | CreateWorkflowStepInput_Deserialize;
+
+export type CreateWorkflowStepInput_Deserialize = {
+	step_key: string,
+	title: string,
+	work_role_id?: string | null,
+	assignment_id?: string | null,
+};
+
+export type CreateWorkflowStepInput_Serialize = {
+	step_key: string,
+	title: string,
+	work_role_id: string | null,
+	assignment_id: string | null,
+};
 
 export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
 
@@ -1130,6 +1414,130 @@ export type FileSaveResult = {
 	saved_at: string,
 };
 
+export type FinishAttemptInput = FinishAttemptInput_Serialize | FinishAttemptInput_Deserialize;
+
+export type FinishAttemptInput_Deserialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	outcome: string,
+	artifact_kind?: string | null,
+	artifact_title?: string | null,
+	artifact_content_json?: string | null,
+	evidence_ids: string[],
+	idempotency_key: string,
+};
+
+export type FinishAttemptInput_Serialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	outcome: string,
+	artifact_kind: string | null,
+	artifact_title: string | null,
+	artifact_content_json: string | null,
+	evidence_ids: string[],
+	idempotency_key: string,
+};
+
+export type ForgeEventItemDto = ForgeEventItemDto_Serialize | ForgeEventItemDto_Deserialize;
+
+export type ForgeEventItemDto_Deserialize = {
+	id: string,
+	plugin_id: string,
+	event_kind: string,
+	title: string,
+	story_order?: number | null,
+	narrative_chapter_order?: number | null,
+	confirmation_status: string,
+	updated_at: string,
+};
+
+export type ForgeEventItemDto_Serialize = {
+	id: string,
+	plugin_id: string,
+	event_kind: string,
+	title: string,
+	story_order: number | null,
+	narrative_chapter_order: number | null,
+	confirmation_status: string,
+	updated_at: string,
+};
+
+export type ForgeItemsDto = ForgeItemsDto_Serialize | ForgeItemsDto_Deserialize;
+
+export type ForgeItemsDto_Deserialize = {
+	work_id: string,
+	installed: boolean,
+	events: ForgeEventItemDto_Deserialize[],
+	records: ForgeRecordItemDto_Deserialize[],
+};
+
+export type ForgeItemsDto_Serialize = {
+	work_id: string,
+	installed: boolean,
+	events: ForgeEventItemDto_Serialize[],
+	records: ForgeRecordItemDto_Serialize[],
+};
+
+export type ForgePluginDto = {
+	plugin_id: string,
+	name: string,
+	version: number,
+	status: string,
+	description: string,
+};
+
+export type ForgeProvenanceDto = ForgeProvenanceDto_Serialize | ForgeProvenanceDto_Deserialize;
+
+export type ForgeProvenanceDto_Deserialize = {
+	id: string,
+	plugin_id: string,
+	target_kind: string,
+	target_id: string,
+	source_path: string,
+	excerpt_text: string,
+	stale: boolean,
+	stale_reason?: string | null,
+};
+
+export type ForgeProvenanceDto_Serialize = {
+	id: string,
+	plugin_id: string,
+	target_kind: string,
+	target_id: string,
+	source_path: string,
+	excerpt_text: string,
+	stale: boolean,
+	stale_reason: string | null,
+};
+
+export type ForgeRecordItemDto = ForgeRecordItemDto_Serialize | ForgeRecordItemDto_Deserialize;
+
+export type ForgeRecordItemDto_Deserialize = {
+	id: string,
+	plugin_id: string,
+	record_type: string,
+	title: string,
+	story_order?: number | null,
+	narrative_chapter_order?: number | null,
+	confirmation_status: string,
+	updated_at: string,
+};
+
+export type ForgeRecordItemDto_Serialize = {
+	id: string,
+	plugin_id: string,
+	record_type: string,
+	title: string,
+	story_order: number | null,
+	narrative_chapter_order: number | null,
+	confirmation_status: string,
+	updated_at: string,
+};
+
 export type ForgeViewDetailDto = ForgeViewDetailDto_Serialize | ForgeViewDetailDto_Deserialize;
 
 export type ForgeViewDetailDto_Deserialize = {
@@ -1182,7 +1590,90 @@ export type ForgeViewSummaryDto_Serialize = {
 	error: string | null,
 };
 
+export type HarnessEventRecordDto = HarnessEventRecordDto_Serialize | HarnessEventRecordDto_Deserialize;
+
+export type HarnessEventRecordDto_Deserialize = {
+	event_id: string,
+	run_id?: string | null,
+	step_id?: string | null,
+	attempt_id?: string | null,
+	event_type: string,
+	idempotency_key: string,
+	payload_json: string,
+	created_at: string,
+};
+
+export type HarnessEventRecordDto_Serialize = {
+	event_id: string,
+	run_id: string | null,
+	step_id: string | null,
+	attempt_id: string | null,
+	event_type: string,
+	idempotency_key: string,
+	payload_json: string,
+	created_at: string,
+};
+
+export type HarnessPreferencesDto = HarnessPreferencesDto_Serialize | HarnessPreferencesDto_Deserialize;
+
+export type HarnessPreferencesDto_Deserialize = {
+	studio_prefs_json: string,
+	book_prefs_json?: string | null,
+	active_work_id?: string | null,
+};
+
+export type HarnessPreferencesDto_Serialize = {
+	studio_prefs_json: string,
+	book_prefs_json: string | null,
+	active_work_id: string | null,
+};
+
+export type IdempotentIdDto = {
+	id: string,
+	duplicate: boolean,
+};
+
+export type MemoryItemDto = {
+	id: string,
+	scope_kind: string,
+	owner_id: string,
+	topic: string,
+	statement: string,
+	status: string,
+	revision: number,
+};
+
 export type MemoryWriteOpDto = "append" | "replace";
+
+export type MigrationExecuteResultDto = {
+	migration_id: string,
+	work_id: string,
+	markdown_files_verified: number,
+	assistants_migrated: number,
+	roles_migrated: number,
+	skills_migrated: number,
+	historical_papyrus_runs_migrated: number,
+	review_item_count: number,
+	deduplicated: boolean,
+};
+
+export type MigrationPreviewDto = {
+	work_id: string,
+	markdown_file_count: number,
+	legacy_profile_count: number,
+	legacy_skill_count: number,
+	legacy_conversation_count: number,
+	legacy_papyrus_count: number,
+	review_item_count: number,
+};
+
+export type MigrationRunSummaryDto = {
+	id: string,
+	status: string,
+	review_item_count: number,
+	created_at: string,
+	updated_at: string,
+};
 
 export type ModelAdvancedOverride = ModelAdvancedOverride_Serialize | ModelAdvancedOverride_Deserialize;
 
@@ -1194,6 +1685,30 @@ export type ModelAdvancedOverride_Deserialize = {
 export type ModelAdvancedOverride_Serialize = {
 	model: string,
 	advanced: AgentAdvanced_Serialize,
+};
+
+export type OpenQuestionDto = OpenQuestionDto_Serialize | OpenQuestionDto_Deserialize;
+
+export type OpenQuestionDto_Deserialize = {
+	id: string,
+	run_id: string,
+	topic_key: string,
+	prompt: string,
+	options: string[],
+	recommended_option?: string | null,
+	status: string,
+	answer_text?: string | null,
+};
+
+export type OpenQuestionDto_Serialize = {
+	id: string,
+	run_id: string,
+	topic_key: string,
+	prompt: string,
+	options: string[],
+	recommended_option: string | null,
+	status: string,
+	answer_text: string | null,
 };
 
 export type OrganizeMove = {
@@ -1225,9 +1740,123 @@ export type RecentWorkInfo = {
 	path: string,
 };
 
+export type ReconcileSummaryDto = {
+	runs_marked_reconcile: number,
+	attempts_marked_unknown: number,
+};
+
+export type RecordApprovalInput = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	operation_id: string,
+	capability_id: string,
+	target_summary: string,
+	target_revision: string,
+	approval_mode: string,
+	idempotency_key: string,
+};
+
+export type RecordChangeSetInput = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	attempt_id: string,
+	target_path: string,
+	operation_kind: string,
+	base_hash: string,
+	patch_json: string,
+	idempotency_key: string,
+};
+
+export type RoleTemplateDto = {
+	id: string,
+	name: string,
+	kind: string,
+	responsibilities: string,
+	role_prompt: string,
+	deliverable_spec: string,
+	source: string,
+	status: string,
+	revision: number,
+};
+
+export type RunRecordsDto = RunRecordsDto_Serialize | RunRecordsDto_Deserialize;
+
+export type RunRecordsDto_Deserialize = {
+	run_id: string,
+	attempts: AttemptDto_Deserialize[],
+	artifacts: ArtifactDto[],
+	approvals: ApprovalRecordDto_Deserialize[],
+	change_sets: ChangeSetRecordDto_Deserialize[],
+	events: HarnessEventRecordDto_Deserialize[],
+};
+
+export type RunRecordsDto_Serialize = {
+	run_id: string,
+	attempts: AttemptDto_Serialize[],
+	artifacts: ArtifactDto[],
+	approvals: ApprovalRecordDto_Serialize[],
+	change_sets: ChangeSetRecordDto_Serialize[],
+	events: HarnessEventRecordDto_Serialize[],
+};
+
 export type SaveTrigger = "auto" | "manual";
 
+export type SaveWorkMemoryInput = SaveWorkMemoryInput_Serialize | SaveWorkMemoryInput_Deserialize;
+
+export type SaveWorkMemoryInput_Deserialize = {
+	expected_work_id: string,
+	scope_kind: string,
+	owner_id: string,
+	topic: string,
+	statement: string,
+	status?: string | null,
+	disclosure_chapter_order?: number | null,
+	spoiler_sensitive?: boolean | null,
+	supersedes_id?: string | null,
+};
+
+export type SaveWorkMemoryInput_Serialize = {
+	expected_work_id: string,
+	scope_kind: string,
+	owner_id: string,
+	topic: string,
+	statement: string,
+	status: string | null,
+	disclosure_chapter_order: number | null,
+	spoiler_sensitive: boolean | null,
+	supersedes_id: string | null,
+};
+
 export type SkillBranchDto = "manuscript" | "outline" | "entry" | "board";
+
+export type SkillItemDto = SkillItemDto_Serialize | SkillItemDto_Deserialize;
+
+export type SkillItemDto_Deserialize = {
+	id: string,
+	name: string,
+	description: string,
+	source_kind: string,
+	owner_scope_kind: string,
+	command_slug?: string | null,
+	trigger_mode: string,
+	enabled: boolean,
+	revision: number,
+};
+
+export type SkillItemDto_Serialize = {
+	id: string,
+	name: string,
+	description: string,
+	source_kind: string,
+	owner_scope_kind: string,
+	command_slug: string | null,
+	trigger_mode: string,
+	enabled: boolean,
+	revision: number,
+};
 
 export type SkillNodeDto = SkillNodeDto_Serialize | SkillNodeDto_Deserialize;
 
@@ -1289,6 +1918,111 @@ export type SkillTreeDto_Serialize = {
 
 export type SkillTriggerDto = "always" | "manual";
 
+export type StaffRoleCommandInput = StaffRoleCommandInput_Serialize | StaffRoleCommandInput_Deserialize;
+
+export type StaffRoleCommandInput_Deserialize = {
+	expected_work_id: string,
+	need_id: string,
+	role_name: string,
+	role_kind: string,
+	responsibilities: string,
+	deliverable_spec: string,
+	parent_work_role_id?: string | null,
+	assistant_id: string,
+	slot_key: string,
+	display_alias?: string | null,
+};
+
+export type StaffRoleCommandInput_Serialize = {
+	expected_work_id: string,
+	need_id: string,
+	role_name: string,
+	role_kind: string,
+	responsibilities: string,
+	deliverable_spec: string,
+	parent_work_role_id: string | null,
+	assistant_id: string,
+	slot_key: string,
+	display_alias: string | null,
+};
+
+export type StaffRoleResultDto = StaffRoleResultDto_Serialize | StaffRoleResultDto_Deserialize;
+
+export type StaffRoleResultDto_Deserialize = {
+	role: WorkRoleDto_Deserialize,
+	assignment: AssignmentDto_Deserialize,
+	deduplicated: boolean,
+};
+
+export type StaffRoleResultDto_Serialize = {
+	role: WorkRoleDto_Serialize,
+	assignment: AssignmentDto_Serialize,
+	deduplicated: boolean,
+};
+
+export type StartAttemptInput = StartAttemptInput_Serialize | StartAttemptInput_Deserialize;
+
+export type StartAttemptInput_Deserialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	assistant_id?: string | null,
+	assignment_id?: string | null,
+	context_snapshot_id?: string | null,
+	prompt_assembly_id?: string | null,
+	tool_grant_id?: string | null,
+};
+
+export type StartAttemptInput_Serialize = {
+	expected_work_id: string,
+	run_id: string,
+	step_id: string,
+	assistant_id: string | null,
+	assignment_id: string | null,
+	context_snapshot_id: string | null,
+	prompt_assembly_id: string | null,
+	tool_grant_id: string | null,
+};
+
+export type StudioOverviewDto = StudioOverviewDto_Serialize | StudioOverviewDto_Deserialize;
+
+export type StudioOverviewDto_Deserialize = {
+	studio_id: string,
+	studio_name: string,
+	assistants: AssistantDto[],
+	works: StudioWorkItemDto[],
+	skills: SkillItemDto_Deserialize[],
+	memories: MemoryItemDto[],
+};
+
+export type StudioOverviewDto_Serialize = {
+	studio_id: string,
+	studio_name: string,
+	assistants: AssistantDto[],
+	works: StudioWorkItemDto[],
+	skills: SkillItemDto_Serialize[],
+	memories: MemoryItemDto[],
+};
+
+export type StudioWorkItemDto = {
+	work_id: string,
+	title: string,
+	path: string,
+	pinned: boolean,
+};
+
+export type UpsertSkillBindingInput = {
+	expected_work_id: string,
+	skill_id: string,
+	skill_revision: number,
+	target_kind: string,
+	target_id: string,
+	trigger_mode: string,
+	enabled: boolean,
+	required: boolean,
+	priority: number,
+};
+
 export type WorkFileEntryInfo = {
 	path: string,
 	is_dir: boolean,
@@ -1299,6 +2033,32 @@ export type WorkFolderInfo = {
 	directory: string,
 	files: string[],
 	directories: string[],
+};
+
+export type WorkHarnessOverviewDto = WorkHarnessOverviewDto_Serialize | WorkHarnessOverviewDto_Deserialize;
+
+export type WorkHarnessOverviewDto_Deserialize = {
+	work_id: string,
+	roles: WorkRoleDto_Deserialize[],
+	assignments: AssignmentDto_Deserialize[],
+	runs: WorkflowRunDto_Deserialize[],
+	skill_bindings: SkillItemDto_Deserialize[],
+	memories: MemoryItemDto[],
+	forge_plugins: ForgePluginDto[],
+	forge_record_count: number,
+	forge_event_count: number,
+};
+
+export type WorkHarnessOverviewDto_Serialize = {
+	work_id: string,
+	roles: WorkRoleDto_Serialize[],
+	assignments: AssignmentDto_Serialize[],
+	runs: WorkflowRunDto_Serialize[],
+	skill_bindings: SkillItemDto_Serialize[],
+	memories: MemoryItemDto[],
+	forge_plugins: ForgePluginDto[],
+	forge_record_count: number,
+	forge_event_count: number,
 };
 
 export type WorkInfo = {
@@ -1315,4 +2075,72 @@ export type WorkLevelInput = {
 	name: string,
 	numbering: string,
 	style: string,
+};
+
+export type WorkRoleDto = WorkRoleDto_Serialize | WorkRoleDto_Deserialize;
+
+export type WorkRoleDto_Deserialize = {
+	id: string,
+	parent_work_role_id?: string | null,
+	name: string,
+	kind: string,
+	responsibilities: string,
+	custom_prompt: string,
+	deliverable_spec: string,
+	status: string,
+};
+
+export type WorkRoleDto_Serialize = {
+	id: string,
+	parent_work_role_id: string | null,
+	name: string,
+	kind: string,
+	responsibilities: string,
+	custom_prompt: string,
+	deliverable_spec: string,
+	status: string,
+};
+
+export type WorkflowRunDto = WorkflowRunDto_Serialize | WorkflowRunDto_Deserialize;
+
+export type WorkflowRunDto_Deserialize = {
+	id: string,
+	work_id: string,
+	goal_text: string,
+	status: string,
+	checkpoint_seq: number,
+	steps: WorkflowStepDto_Deserialize[],
+	open_questions: OpenQuestionDto_Deserialize[],
+	updated_at: string,
+};
+
+export type WorkflowRunDto_Serialize = {
+	id: string,
+	work_id: string,
+	goal_text: string,
+	status: string,
+	checkpoint_seq: number,
+	steps: WorkflowStepDto_Serialize[],
+	open_questions: OpenQuestionDto_Serialize[],
+	updated_at: string,
+};
+
+export type WorkflowStepDto = WorkflowStepDto_Serialize | WorkflowStepDto_Deserialize;
+
+export type WorkflowStepDto_Deserialize = {
+	id: string,
+	step_key: string,
+	title: string,
+	work_role_id?: string | null,
+	assignment_id?: string | null,
+	status: string,
+};
+
+export type WorkflowStepDto_Serialize = {
+	id: string,
+	step_key: string,
+	title: string,
+	work_role_id: string | null,
+	assignment_id: string | null,
+	status: string,
 };

@@ -173,7 +173,8 @@ fn estimate_tokens(text: &str) -> u32 {
     u32::try_from((score / 100).max(1)).unwrap_or(u32::MAX)
 }
 
-fn blake3_hex(text: &str) -> String {
+/// 使用 BLAKE3 计算文本内容的稳定十六进制摘要。
+pub fn blake3_hex(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 

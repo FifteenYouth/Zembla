@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./studio.css";
 @import "./preferences.css";
+@import "./workbench.css";
 
 @theme {
   /* 注册语义颜色，具体值随根节点和配色缩略图切换。 */

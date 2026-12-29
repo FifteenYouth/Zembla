@@ -7,6 +7,7 @@ pub mod agent;
 pub mod attachment;
 pub mod file;
 pub mod forge;
+pub mod harness;
 pub mod skills;
 pub mod system;
 pub mod work;

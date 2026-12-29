@@ -6,6 +6,7 @@ import { openSettingsDialogEvent } from "../settings/settings-controls";
 import { formatCompactTokens, type ContextBreakdown, type SessionTelemetry } from "./context";
 
 const tc = zhCN.agent.contextWindow;
+const tr = zhCN.harness.contextRing;
 
 export function ContextWindowPopover({
   activePath,
@@ -165,13 +166,21 @@ export function ContextWindowPopover({
           </div>
           <div className="context-key">
             <span>
-              {tc.system} {formatCompactTokens(breakdown.systemTokens)}
+              {tr.systemTools} {formatCompactTokens(breakdown.systemTokens)}
             </span>
             <span>
-              {tc.messages} {formatCompactTokens(breakdown.messageTokens)}
+              {tr.verifiedEvidence} {formatCompactTokens(breakdown.toolTokens)}
             </span>
             <span>
-              {tc.tools} {formatCompactTokens(breakdown.toolTokens)}
+              {tr.history} {formatCompactTokens(breakdown.messageTokens)}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[11px] text-ink-soft">
+            <span>{tr.reservedOutput}</span>
+            <span>
+              {formatCompactTokens(
+                Math.max(0, breakdown.limitTokens - breakdown.usedTokens),
+              )}
             </span>
           </div>
           <dl aria-label={tc.barTitle}>
@@ -216,21 +225,34 @@ export function ContextWindowPopover({
           </dl>
           <footer>
             <span>{tc.thresholdHint(breakdown.thresholdPercent, compactionCount)}</span>
-            <button
-              type="button"
-              disabled={disabled || compacting || !canCompact}
-              onClick={() => {
-                close();
-                onCompact();
-              }}
-            >
-              {compacting ? (
-                <LoaderCircle size={13} className="motion-safe:animate-spin" />
-              ) : (
-                <Shrink size={13} />
-              )}
-              {compacting ? tc.compacting : tc.compactNow}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  window.dispatchEvent(
+                    new CustomEvent(openSettingsDialogEvent, { detail: { section: "memory" } }),
+                  );
+                }}
+              >
+                {tr.manageMaterials}
+              </button>
+              <button
+                type="button"
+                disabled={disabled || compacting || !canCompact}
+                onClick={() => {
+                  close();
+                  onCompact();
+                }}
+              >
+                {compacting ? (
+                  <LoaderCircle size={13} className="motion-safe:animate-spin" />
+                ) : (
+                  <Shrink size={13} />
+                )}
+                {compacting ? tc.compacting : tc.compactNow}
+              </button>
+            </div>
           </footer>
         </div>
       )}

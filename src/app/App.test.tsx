@@ -57,6 +57,8 @@ vi.mock("../ipc/client", async (importOriginal) => {
   const actual = await importOriginal<typeof client>();
   return {
     ...actual,
+    harnessStudioOverview:()=>Promise.resolve({studio_id:"studio",studio_name:"编辑室",works:[],skills:[],memories:[],
+      assistants:["Folio","Atlas"].map(name=>({id:"ast_"+name,display_name:name,status:"active",personal_instructions:"",persona_doc_path:"PERSONA.md"}))}),
     recentWorks: mocks.recentWorks,
     openWork: mocks.openWork,
     closeWork: mocks.closeWork,
@@ -449,9 +451,9 @@ describe("工作区文件菜单", () => {
     expect(composer()?.value).toBe("草稿甲");
     await click("Agent", "[role=tab]");
     expect(composer()?.value).toBe("草稿甲");
-    await click("Folio", ".team-members button");
+    await click(zhCN.harness.folioLabel, "[data-harness-studio-nav] button");
     expect(composer()?.value).toBe("");
-    await click("Quill", ".team-members button");
+    await click(zhCN.harness.atlasLabel, "[data-harness-studio-nav] button");
     await click("Editor", "[role=tab]");
     expect(composer()?.value).toBe("草稿甲");
     mocks.choose.mockResolvedValue("D:/作品乙");

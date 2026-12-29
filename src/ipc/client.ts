@@ -1487,3 +1487,665 @@ export const agentSavePapyrus = (
   call(() => commands.agentPapyrus(workId, JSON.stringify({ area, session, nodes }))).then(
     () => undefined,
   );
+
+// ── 阶段 4：新一代 Harness / StudioDb / ContextPool / Forge IPC 包装 ──
+
+const harnessAssistantSchema = z.object({
+  id: z.string(),
+  display_name: z.string(),
+  persona_doc_path: z.string(),
+  personal_instructions: z.string(),
+  status: z.string(),
+});
+export type HarnessAssistant = z.infer<typeof harnessAssistantSchema>;
+
+const harnessStudioWorkSchema = z.object({
+  work_id: z.string(),
+  title: z.string(),
+  path: z.string(),
+  pinned: z.boolean(),
+});
+export type HarnessStudioWork = z.infer<typeof harnessStudioWorkSchema>;
+
+const harnessSkillItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  source_kind: z.string(),
+  owner_scope_kind: z.string(),
+  command_slug: z.string().nullable(),
+  trigger_mode: z.string(),
+  enabled: z.boolean(),
+  revision: z.number().int(),
+});
+export type HarnessSkillItem = z.infer<typeof harnessSkillItemSchema>;
+
+const harnessMemoryItemSchema = z.object({
+  id: z.string(),
+  scope_kind: z.string(),
+  owner_id: z.string(),
+  topic: z.string(),
+  statement: z.string(),
+  status: z.string(),
+  revision: z.number().int(),
+});
+export type HarnessMemoryItem = z.infer<typeof harnessMemoryItemSchema>;
+
+const harnessStudioOverviewSchema = z.object({
+  studio_id: z.string(),
+  studio_name: z.string(),
+  assistants: z.array(harnessAssistantSchema),
+  works: z.array(harnessStudioWorkSchema),
+  skills: z.array(harnessSkillItemSchema),
+  memories: z.array(harnessMemoryItemSchema),
+});
+export type HarnessStudioOverview = z.infer<typeof harnessStudioOverviewSchema>;
+
+const harnessWorkRoleSchema = z.object({
+  id: z.string(),
+  parent_work_role_id: z.string().nullable(),
+  name: z.string(),
+  kind: z.string(),
+  responsibilities: z.string(),
+  custom_prompt: z.string(),
+  deliverable_spec: z.string(),
+  status: z.string(),
+});
+export type HarnessWorkRole = z.infer<typeof harnessWorkRoleSchema>;
+
+const harnessAssignmentSchema = z.object({
+  id: z.string(),
+  work_role_id: z.string(),
+  assistant_id: z.string(),
+  slot_key: z.string(),
+  display_alias: z.string().nullable(),
+  status: z.string(),
+});
+export type HarnessAssignment = z.infer<typeof harnessAssignmentSchema>;
+
+const harnessWorkflowStepSchema = z.object({
+  id: z.string(),
+  step_key: z.string(),
+  title: z.string(),
+  work_role_id: z.string().nullable(),
+  assignment_id: z.string().nullable(),
+  status: z.string(),
+});
+export type HarnessWorkflowStep = z.infer<typeof harnessWorkflowStepSchema>;
+
+const harnessOpenQuestionSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  topic_key: z.string(),
+  prompt: z.string(),
+  options: z.array(z.string()),
+  recommended_option: z.string().nullable(),
+  status: z.string(),
+  answer_text: z.string().nullable(),
+});
+export type HarnessOpenQuestion = z.infer<typeof harnessOpenQuestionSchema>;
+
+const harnessWorkflowRunSchema = z.object({
+  id: z.string(),
+  work_id: z.string(),
+  goal_text: z.string(),
+  status: z.string(),
+  checkpoint_seq: z.number().int(),
+  steps: z.array(harnessWorkflowStepSchema),
+  open_questions: z.array(harnessOpenQuestionSchema),
+  updated_at: z.string(),
+});
+export type HarnessWorkflowRun = z.infer<typeof harnessWorkflowRunSchema>;
+
+const harnessForgePluginSchema = z.object({
+  plugin_id: z.string(),
+  name: z.string(),
+  version: z.number().int(),
+  status: z.string(),
+  description: z.string(),
+});
+export type HarnessForgePlugin = z.infer<typeof harnessForgePluginSchema>;
+
+const harnessForgeProvenanceSchema = z.object({
+  id: z.string(),
+  plugin_id: z.string(),
+  target_kind: z.string(),
+  target_id: z.string(),
+  source_path: z.string(),
+  excerpt_text: z.string(),
+  stale: z.boolean(),
+  stale_reason: z.string().nullable(),
+});
+export type HarnessForgeProvenance = z.infer<typeof harnessForgeProvenanceSchema>;
+
+const harnessWorkOverviewSchema = z.object({
+  work_id: z.string(),
+  roles: z.array(harnessWorkRoleSchema),
+  assignments: z.array(harnessAssignmentSchema),
+  runs: z.array(harnessWorkflowRunSchema),
+  skill_bindings: z.array(harnessSkillItemSchema),
+  memories: z.array(harnessMemoryItemSchema),
+  forge_plugins: z.array(harnessForgePluginSchema),
+  forge_record_count: z.number().int(),
+  forge_event_count: z.number().int(),
+});
+export type HarnessWorkOverview = z.infer<typeof harnessWorkOverviewSchema>;
+
+const harnessMigrationPreviewSchema = z.object({
+  work_id: z.string(),
+  markdown_file_count: z.number().int(),
+  legacy_profile_count: z.number().int(),
+  legacy_skill_count: z.number().int(),
+  legacy_conversation_count: z.number().int(),
+  legacy_papyrus_count: z.number().int(),
+  review_item_count: z.number().int(),
+});
+export type HarnessMigrationPreview = z.infer<typeof harnessMigrationPreviewSchema>;
+
+const harnessForgeEventItemSchema = z.object({
+  id: z.string(),
+  plugin_id: z.string(),
+  event_kind: z.string(),
+  title: z.string(),
+  story_order: z.number().int().nullable(),
+  narrative_chapter_order: z.number().int().nullable(),
+  confirmation_status: z.string(),
+  updated_at: z.string(),
+});
+export type HarnessForgeEventItem = z.infer<typeof harnessForgeEventItemSchema>;
+
+const harnessForgeRecordItemSchema = z.object({
+  id: z.string(),
+  plugin_id: z.string(),
+  record_type: z.string(),
+  title: z.string(),
+  story_order: z.number().int().nullable(),
+  narrative_chapter_order: z.number().int().nullable(),
+  confirmation_status: z.string(),
+  updated_at: z.string(),
+});
+export type HarnessForgeRecordItem = z.infer<typeof harnessForgeRecordItemSchema>;
+
+const harnessForgeItemsSchema = z.object({
+  work_id: z.string(),
+  installed: z.boolean(),
+  events: z.array(harnessForgeEventItemSchema),
+  records: z.array(harnessForgeRecordItemSchema),
+});
+export type HarnessForgeItems = z.infer<typeof harnessForgeItemsSchema>;
+
+const harnessPreferencesSchema = z.object({
+  studio_prefs_json: z.string(),
+  book_prefs_json: z.string().nullable(),
+  active_work_id: z.string().nullable(),
+});
+export type HarnessPreferencesPayload = z.infer<typeof harnessPreferencesSchema>;
+
+export const harnessStudioOverview = async () =>
+  harnessStudioOverviewSchema.parse(await call(() => commands.harnessStudioOverview()));
+
+export const harnessCreateAssistant = async (
+  displayName: string,
+  personalInstructions: string,
+) =>
+  harnessAssistantSchema.parse(
+    await call(() => commands.harnessCreateAssistant(displayName, personalInstructions)),
+  );
+
+export const harnessUpdateAssistant = async (
+  assistantId: string,
+  displayName: string,
+  personalInstructions: string,
+) =>
+  harnessAssistantSchema.parse(
+    await call(() =>
+      commands.harnessUpdateAssistant(assistantId, displayName, personalInstructions),
+    ),
+  );
+
+export const harnessSaveStudioSkill = async (
+  name: string,
+  description: string,
+  body: string,
+  commandSlug: string | null,
+) =>
+  harnessSkillItemSchema.parse(
+    await call(() => commands.harnessSaveStudioSkill(name, description, body, commandSlug)),
+  );
+
+export const harnessSaveStudioMemory = async (
+  scopeKind: "author" | "assistant",
+  ownerId: string,
+  topic: string,
+  statement: string,
+) =>
+  harnessMemoryItemSchema.parse(
+    await call(() => commands.harnessSaveStudioMemory(scopeKind, ownerId, topic, statement)),
+  );
+
+export const harnessForgetStudioMemory = (memoryId: string) =>
+  call(() => commands.harnessForgetStudioMemory(memoryId)).then(() => undefined);
+
+export const harnessGetPreferences = async () =>
+  harnessPreferencesSchema.parse(await call(() => commands.harnessGetPreferences()));
+
+export const harnessSaveStudioPreferences = (prefsJson: string) =>
+  call(() => commands.harnessSaveStudioPreferences(prefsJson)).then(() => undefined);
+
+export const harnessSaveBookPreferences = (expectedWorkId: string, prefsJson: string) =>
+  call(() => commands.harnessSaveBookPreferences(expectedWorkId, prefsJson)).then(() => undefined);
+
+export const harnessWorkOverview = async () =>
+  harnessWorkOverviewSchema.parse(await call(() => commands.harnessWorkOverview()));
+
+export const harnessCreateWorkRole = async (
+  name: string,
+  kind: "editor_in_chief" | "standard",
+  responsibilities: string,
+  deliverableSpec: string,
+  parentWorkRoleId: string | null = null,
+) =>
+  harnessWorkRoleSchema.parse(
+    await call(() =>
+      commands.harnessCreateWorkRole(
+        name,
+        kind,
+        responsibilities,
+        deliverableSpec,
+        parentWorkRoleId,
+      ),
+    ),
+  );
+
+export const harnessUpdateWorkRole = async (
+  roleId: string,
+  name: string,
+  responsibilities: string,
+  deliverableSpec: string,
+  customPrompt: string,
+  parentWorkRoleId: string | null,
+) =>
+  harnessWorkRoleSchema.parse(
+    await call(() =>
+      commands.harnessUpdateWorkRole(
+        roleId,
+        name,
+        responsibilities,
+        deliverableSpec,
+        customPrompt,
+        parentWorkRoleId,
+      ),
+    ),
+  );
+
+export const harnessCreateAssignment = async (
+  workRoleId: string,
+  assistantId: string,
+  slotKey: string,
+  displayAlias: string | null,
+) =>
+  harnessAssignmentSchema.parse(
+    await call(() =>
+      commands.harnessCreateAssignment(workRoleId, assistantId, slotKey, displayAlias),
+    ),
+  );
+
+export const harnessCreateWorkflowRun = async (
+  goalText: string,
+  steps: {
+    step_key: string;
+    title: string;
+    work_role_id: string | null;
+    assignment_id: string | null;
+  }[],
+) =>
+  harnessWorkflowRunSchema.parse(
+    await call(() => commands.harnessCreateWorkflowRun(goalText, steps)),
+  );
+
+export const harnessControlRun = async (
+  runId: string,
+  action: "pause" | "resume" | "cancel",
+) => z.string().parse(await call(() => commands.harnessControlRun(runId, action)));
+
+export const harnessAnswerQuestion = (questionId: string, answerText: string) =>
+  call(() => commands.harnessAnswerQuestion(questionId, answerText)).then(() => undefined);
+
+export const harnessPreviewMigration = async () =>
+  harnessMigrationPreviewSchema.parse(await call(() => commands.harnessPreviewMigration()));
+
+export const harnessInstallOfficialForge = async () =>
+  harnessForgePluginSchema.parse(await call(() => commands.harnessInstallOfficialForge()));
+
+export const harnessListForgeItems = async () =>
+  harnessForgeItemsSchema.parse(await call(() => commands.harnessListForgeItems()));
+
+export const harnessForgeSources = async (workId:string,targetId:string) =>
+  z.array(harnessForgeProvenanceSchema).parse(await call(()=>commands.harnessForgeSources(workId,targetId)));
+
+export const harnessSaveForgeEvent = async (
+  workId: string,
+  title: string,
+  storyOrder: number | null,
+  narrativeChapterOrder: number | null,
+  sourcePath: string | null,
+  excerptText: string | null,
+) =>
+  harnessForgeEventItemSchema.parse(
+    await call(() =>
+      commands.harnessSaveForgeEvent(
+        workId,
+        title,
+        storyOrder,
+        narrativeChapterOrder,
+        sourcePath,
+        excerptText,
+      ),
+    ),
+  );
+
+export const harnessForgeReverseLookup = async (
+  sourcePath: string,
+  cutoffChapterOrder: number | null,
+) =>
+  z
+    .array(harnessForgeProvenanceSchema)
+    .parse(await call(() => commands.harnessForgeReverseLookup(sourcePath, cutoffChapterOrder)));
+
+export const deskThreads=async(workId:string)=>
+  z.array(z.string()).parse(await call(()=>commands.harnessDeskThreads(workId)));
+export const saveDeskThread=(workId:string,payload:string)=>
+  call(()=>commands.harnessSaveDeskThread(workId,payload));
+export const studioSkillBody=async(skillId:string)=>
+  z.string().parse(await call(()=>commands.harnessStudioSkillBody(skillId)));
+
+const reconcileSummarySchema = z.object({
+  runs_marked_reconcile: z.number().int(),
+  attempts_marked_unknown: z.number().int(),
+});
+export type HarnessReconcileSummary = z.infer<typeof reconcileSummarySchema>;
+
+const idempotentIdSchema = z.object({
+  id: z.string(),
+  duplicate: z.boolean(),
+});
+export type HarnessIdempotentId = z.infer<typeof idempotentIdSchema>;
+
+const harnessAttemptSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  step_id: z.string(),
+  attempt_number: z.number().int(),
+  assistant_id: z.string().nullable(),
+  assignment_id: z.string().nullable(),
+  status: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type HarnessAttempt = z.infer<typeof harnessAttemptSchema>;
+
+const harnessArtifactSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  step_id: z.string(),
+  attempt_id: z.string(),
+  kind: z.string(),
+  title: z.string(),
+  content_json: z.string(),
+  evidence_ids: z.array(z.string()),
+  created_at: z.string(),
+});
+export type HarnessArtifact = z.infer<typeof harnessArtifactSchema>;
+
+const harnessApprovalRecordSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  step_id: z.string(),
+  attempt_id: z.string(),
+  operation_id: z.string(),
+  capability_id: z.string(),
+  target_summary: z.string(),
+  target_revision: z.string(),
+  approval_mode: z.string(),
+  outcome: z.string(),
+  decided_by: z.string().nullable(),
+  reason: z.string().nullable(),
+  created_at: z.string(),
+  decided_at: z.string().nullable(),
+});
+export type HarnessApprovalRecord = z.infer<typeof harnessApprovalRecordSchema>;
+
+const harnessChangeSetRecordSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  step_id: z.string(),
+  attempt_id: z.string(),
+  target_path: z.string(),
+  operation_kind: z.string(),
+  base_hash: z.string(),
+  snapshot_id: z.string().nullable(),
+  status: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type HarnessChangeSetRecord = z.infer<typeof harnessChangeSetRecordSchema>;
+
+const harnessEventRecordSchema = z.object({
+  event_id: z.string(),
+  run_id: z.string().nullable(),
+  step_id: z.string().nullable(),
+  attempt_id: z.string().nullable(),
+  event_type: z.string(),
+  idempotency_key: z.string(),
+  payload_json: z.string(),
+  created_at: z.string(),
+});
+export type HarnessEventRecord = z.infer<typeof harnessEventRecordSchema>;
+
+const harnessRunRecordsSchema = z.object({
+  run_id: z.string(),
+  attempts: z.array(harnessAttemptSchema),
+  artifacts: z.array(harnessArtifactSchema),
+  approvals: z.array(harnessApprovalRecordSchema),
+  change_sets: z.array(harnessChangeSetRecordSchema),
+  events: z.array(harnessEventRecordSchema),
+});
+export type HarnessRunRecords = z.infer<typeof harnessRunRecordsSchema>;
+
+const contextPoolHitSchema = z.object({
+  id: z.string(),
+  record_kind: z.string(),
+  canonical_name: z.string(),
+  aliases: z.array(z.string()),
+  source_path: z.string(),
+  disclosure_chapter_order: z.number().int().nullable(),
+  stale: z.boolean(),
+  updated_at: z.string(),
+});
+export type HarnessContextPoolHit = z.infer<typeof contextPoolHitSchema>;
+
+const roleTemplateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.string(),
+  responsibilities: z.string(),
+  role_prompt: z.string(),
+  deliverable_spec: z.string(),
+  source: z.string(),
+  status: z.string(),
+  revision: z.number().int(),
+});
+export type HarnessRoleTemplate = z.infer<typeof roleTemplateSchema>;
+
+const staffRoleResultSchema = z.object({
+  role: harnessWorkRoleSchema,
+  assignment: harnessAssignmentSchema,
+  deduplicated: z.boolean(),
+});
+export type HarnessStaffRoleResult = z.infer<typeof staffRoleResultSchema>;
+
+const migrationExecuteResultSchema = z.object({
+  migration_id: z.string(),
+  work_id: z.string(),
+  markdown_files_verified: z.number().int(),
+  assistants_migrated: z.number().int(),
+  roles_migrated: z.number().int(),
+  skills_migrated: z.number().int(),
+  historical_papyrus_runs_migrated: z.number().int(),
+  review_item_count: z.number().int(),
+  deduplicated: z.boolean(),
+});
+export type HarnessMigrationExecuteResult = z.infer<typeof migrationExecuteResultSchema>;
+
+const migrationRunSummarySchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  review_item_count: z.number().int(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type HarnessMigrationRunSummary = z.infer<typeof migrationRunSummarySchema>;
+
+export const harnessReconcileRuns = async (expectedWorkId: string) =>
+  reconcileSummarySchema.parse(await call(() => commands.harnessReconcileRuns(expectedWorkId)));
+
+export const harnessStartStepAttempt = async (
+  input: Parameters<typeof commands.harnessStartStepAttempt>[0],
+) => harnessAttemptSchema.parse(await call(() => commands.harnessStartStepAttempt(input)));
+
+export const harnessFinishStepAttempt = async (
+  input: Parameters<typeof commands.harnessFinishStepAttempt>[0],
+) =>
+  harnessArtifactSchema
+    .nullable()
+    .parse(await call(() => commands.harnessFinishStepAttempt(input)));
+
+export const harnessReassignStep = (
+  expectedWorkId: string,
+  stepId: string,
+  newAssignmentId: string,
+) => call(() => commands.harnessReassignStep(expectedWorkId, stepId, newAssignmentId)).then(() => undefined);
+
+export const harnessRecordApproval = async (
+  input: Parameters<typeof commands.harnessRecordApproval>[0],
+) => idempotentIdSchema.parse(await call(() => commands.harnessRecordApproval(input)));
+
+export const harnessDecideApproval = async (
+  expectedWorkId: string,
+  decisionId: string,
+  outcome: "approved" | "denied" | "revoked" | "expired",
+  decidedBy: string,
+  reason: string | null = null,
+) =>
+  z
+    .string()
+    .parse(
+      await call(() =>
+        commands.harnessDecideApproval(expectedWorkId, decisionId, outcome, decidedBy, reason),
+      ),
+    );
+
+export const harnessRecordChangeSet = async (
+  input: Parameters<typeof commands.harnessRecordChangeSet>[0],
+) => idempotentIdSchema.parse(await call(() => commands.harnessRecordChangeSet(input)));
+
+export const harnessUpdateChangeSet = (
+  expectedWorkId: string,
+  changeSetId: string,
+  status: "proposed" | "approved" | "applied" | "rejected" | "stale" | "reconciling",
+  snapshotId: string | null = null,
+) =>
+  call(() =>
+    commands.harnessUpdateChangeSet(expectedWorkId, changeSetId, status, snapshotId),
+  ).then(() => undefined);
+
+export const harnessListRunRecords = async (expectedWorkId: string, runId: string) =>
+  harnessRunRecordsSchema.parse(
+    await call(() => commands.harnessListRunRecords(expectedWorkId, runId)),
+  );
+
+export const harnessSaveWorkMemory = async (
+  input: Parameters<typeof commands.harnessSaveWorkMemory>[0],
+) => harnessMemoryItemSchema.parse(await call(() => commands.harnessSaveWorkMemory(input)));
+
+export const harnessUpdateMemoryStatus = (
+  layer: "studio" | "work",
+  expectedWorkId: string | null,
+  memoryId: string,
+  nextStatus: "active" | "candidate" | "excluded" | "needs_review" | "superseded" | "forgotten",
+  statementOverride: string | null = null,
+) =>
+  call(() =>
+    commands.harnessUpdateMemoryStatus(
+      layer,
+      expectedWorkId,
+      memoryId,
+      nextStatus,
+      statementOverride,
+    ),
+  ).then(() => undefined);
+
+export const harnessToggleStudioSkill = (skillId: string, enabled: boolean) =>
+  call(() => commands.harnessToggleStudioSkill(skillId, enabled)).then(() => undefined);
+
+export const harnessUpsertWorkSkillBinding = async (
+  input: Parameters<typeof commands.harnessUpsertWorkSkillBinding>[0],
+) => z.string().parse(await call(() => commands.harnessUpsertWorkSkillBinding(input)));
+
+export const harnessSearchContextPool = async (
+  expectedWorkId: string,
+  keyword: string,
+  allowedPrefixes: string[] = [],
+  blindRead = false,
+  cutoffChapterOrder: number | null = null,
+) =>
+  z
+    .array(contextPoolHitSchema)
+    .parse(
+      await call(() =>
+        commands.harnessSearchContextPool(
+          expectedWorkId,
+          keyword,
+          allowedPrefixes,
+          blindRead,
+          cutoffChapterOrder,
+        ),
+      ),
+    );
+
+export const harnessStaffRoleIdempotent = async (
+  input: Parameters<typeof commands.harnessStaffRoleIdempotent>[0],
+) => staffRoleResultSchema.parse(await call(() => commands.harnessStaffRoleIdempotent(input)));
+
+export const harnessCreateOpenQuestion = async (
+  input: Parameters<typeof commands.harnessCreateOpenQuestion>[0],
+) => z.boolean().parse(await call(() => commands.harnessCreateOpenQuestion(input)));
+
+export const harnessListRoleTemplates = async () =>
+  z.array(roleTemplateSchema).parse(await call(() => commands.harnessListRoleTemplates()));
+
+export const harnessCreateRoleTemplate = async (
+  name: string,
+  kind: "editor_in_chief" | "standard",
+  responsibilities: string,
+  rolePrompt: string,
+  deliverableSpec: string,
+) =>
+  roleTemplateSchema.parse(
+    await call(() =>
+      commands.harnessCreateRoleTemplate(name, kind, responsibilities, rolePrompt, deliverableSpec),
+    ),
+  );
+
+export const harnessExecuteMigration = async (expectedWorkId: string) =>
+  migrationExecuteResultSchema.parse(
+    await call(() => commands.harnessExecuteMigration(expectedWorkId)),
+  );
+
+export const harnessRollbackMigration = (expectedWorkId: string, migrationId: string) =>
+  call(() => commands.harnessRollbackMigration(expectedWorkId, migrationId)).then(() => undefined);
+
+export const harnessListMigrationRuns = async (expectedWorkId: string) =>
+  z
+    .array(migrationRunSummarySchema)
+    .parse(await call(() => commands.harnessListMigrationRuns(expectedWorkId)));

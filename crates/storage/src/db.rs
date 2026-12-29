@@ -41,10 +41,12 @@ const MIGRATIONS: &[(i32, &str)] = &[
         11,
         include_str!("../migrations/0011_forge_engine_and_migration.sql"),
     ),
+    (12, include_str!("../migrations/0012_book_preferences.sql")),
+    (13, include_str!("../migrations/0013_desk_threads.sql")),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 11;
+pub const LATEST_SCHEMA_VERSION: i32 = 13;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]

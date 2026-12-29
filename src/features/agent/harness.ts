@@ -58,6 +58,8 @@ import {
   type AgentId,
 } from "../settings/store";
 import { formatAgentTreeSummary } from "./agent-tree";
+import { buildLiveRuntimePrompt } from "../harness/runtime-prompt-adapter";
+import { resolveEffectiveHarnessPref, useHarnessStore } from "../harness/store";
 import { compactRuntimeMessages } from "./compaction";
 import {
   computeRuntimeContextBreakdown,
@@ -1110,6 +1112,124 @@ export async function runHarness({
   const role = manuscript
     ? buildManuscriptInstructions(agentNames)
     : buildAssistantRole(area, agentNames);
+
+  // 真实接入阶段二 PromptAssembly：将当前作品的自定义岗位、任职助手、编辑室/单书记忆与本书偏好装配进系统提示并记录实时预览
+  const harnessState = useHarnessStore.getState();
+  const workHarness = harnessState.workOverviews[workId];
+  const studioState = harnessState.studio;
+  const bookPrefs = harnessState.bookPrefsByWork[workId];
+  const studioPrefs = harnessState.studioPrefs;
+  const isChiefArea = area === "preference";
+  const matchedWorkRole = isChiefArea
+    ? workHarness?.roles.find((r) => r.kind === "editor_in_chief")
+    : workHarness?.roles.find((r) =>
+        area === "manuscript"
+          ? r.name.includes("主笔")
+          : area === "outline"
+            ? r.name.includes("架构")
+            : false,
+      );
+  const matchedSeat = matchedWorkRole
+    ? workHarness?.assignments.find(
+        (a) => a.work_role_id === matchedWorkRole.id && a.status === "active",
+      )
+    : undefined;
+  const matchedAssistant = matchedSeat
+    ? studioState?.assistants.find((a) => a.id === matchedSeat.assistant_id)
+    : studioState?.assistants.find((a) =>
+        isChiefArea ? a.display_name === "Folio" : area === "board" ? a.display_name === "Atlas" : false,
+      );
+  const activeStudioMemories = (studioState?.memories ?? []).filter((m) => m.status === "active");
+  const activeWorkMemories = (workHarness?.memories ?? []).filter((m) => m.status === "active");
+  const activeRunGoal = workHarness?.runs.find(
+    (r) => r.status !== "completed" && r.status !== "cancelled",
+  )?.goal_text;
+
+  const citeOriginal = resolveEffectiveHarnessPref("citeOriginal", studioPrefs, bookPrefs).value;
+  const fillVacancies = resolveEffectiveHarnessPref("fillVacancies", studioPrefs, bookPrefs).value;
+  const confirmOutlineFirst = resolveEffectiveHarnessPref(
+    "confirmOutlineFirst",
+    studioPrefs,
+    bookPrefs,
+  ).value;
+
+  const assembled = buildLiveRuntimePrompt({
+    workId,
+    roleKind: isChiefArea ? "editor_in_chief" : "standard",
+    role: matchedWorkRole ?? null,
+    fallbackRoleName: agentNames[normalizeAgentId(area)],
+    assistant: matchedAssistant ?? null,
+    fallbackAssistantName: agentNames[normalizeAgentId(area)],
+    assignment: matchedSeat ?? null,
+    taskType: area,
+    goalText: activeRunGoal ?? "",
+    extraConstraints: [
+      isChiefArea
+        ? `本书主编偏好：缺岗处理=${fillVacancies}，开写前先看大纲=${confirmOutlineFirst ? "是" : "否"}，交付附原句=${citeOriginal ? "是" : "否"}。`
+        : citeOriginal
+          ? "点评与核查结论优先附原句出处。"
+          : "",
+    ].filter(Boolean),
+    studioMemories: activeStudioMemories,
+    workMemories: activeWorkMemories,
+    skills: studioState?.skills ?? [],
+    toolNames: availableTools.map((tool) => tool.function.name),
+    evidencePath: activePath,
+    evidenceSummary: activePath ? `当前活动文稿：${activePath}` : null,
+  });
+
+  harnessState.recordLiveAssembly({
+    workId,
+    roleName: matchedWorkRole?.name ?? agentNames[normalizeAgentId(area)],
+    assistantName:
+      matchedSeat?.display_alias ?? matchedAssistant?.display_name ?? agentNames[normalizeAgentId(area)],
+    protocolRevision: assembled.manifest.protocolRevision,
+    segments: assembled.segments.map((seg) => ({
+      label: seg.meta.kind,
+      summary: seg.text.slice(0, 140),
+    })),
+    visibleMaterials: [
+      activePath ? `当前文稿：${activePath}` : "当前作品概览与目录",
+      ...(activeWorkMemories.length ? [`本书有效记忆（${activeWorkMemories.length}）`] : []),
+      ...(activeStudioMemories.length ? [`跨书合作偏好（${activeStudioMemories.length}）`] : []),
+    ],
+    excludedMaterials: ["其他作品的正文、记忆、线索与对话历史", "未获本轮授权的工具与外部路径"],
+    activeTools: availableTools.map((tool) => tool.function.name),
+    activeMemories: [...activeStudioMemories, ...activeWorkMemories].map((m) => m.statement),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const harnessOverlayLines: string[] = [];
+  if (matchedWorkRole) {
+    harnessOverlayLines.push(
+      `[本书岗位] ${matchedWorkRole.name}${matchedWorkRole.responsibilities ? `：${matchedWorkRole.responsibilities}` : ""}`,
+    );
+    if (matchedWorkRole.custom_prompt.trim()) {
+      harnessOverlayLines.push(`[岗位定制提示] ${matchedWorkRole.custom_prompt.trim()}`);
+    }
+    if (matchedWorkRole.deliverable_spec.trim()) {
+      harnessOverlayLines.push(`[交付标准] ${matchedWorkRole.deliverable_spec.trim()}`);
+    }
+  }
+  if (matchedAssistant?.personal_instructions.trim()) {
+    harnessOverlayLines.push(
+      `[助手个人指令 · ${matchedSeat?.display_alias ?? matchedAssistant.display_name}] ${matchedAssistant.personal_instructions.trim()}`,
+    );
+  }
+  if (activeRunGoal) {
+    harnessOverlayLines.push(`[当前工作流目标] ${activeRunGoal}`);
+  }
+  if (activeWorkMemories.length > 0) {
+    harnessOverlayLines.push(
+      `[本书记忆] ${activeWorkMemories.map((m) => `${m.topic}: ${m.statement}`).join("；")}`,
+    );
+  }
+  if (activeStudioMemories.length > 0) {
+    harnessOverlayLines.push(
+      `[跨书合作偏好] ${activeStudioMemories.map((m) => `${m.topic}: ${m.statement}`).join("；")}`,
+    );
+  }
+  const harnessProtocolBlock = harnessOverlayLines.join("\n");
   const shellLine = formatShellInstruction(shellInfo);
   const activePlanBlock = formatActivePlanPrompt(currentPlan);
   const windowTokens = inferContextWindow(preferences.model, contextWindowTokens);
@@ -1117,6 +1237,7 @@ export async function runHarness({
   if (truncated && active()) onNotice(t.contextWindow.historyTruncatedNotice);
   let projectBrief = "";
   const systemMessageContent = () => [
+    harnessProtocolBlock,
     role,
     systemInstructions,
     "Earlier conversation summaries may omit details. Treat them as incomplete; verify important facts against source documents or ask the author rather than inventing missing context.",

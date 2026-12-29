@@ -15,6 +15,7 @@ export default tseslint.config(
       ".toolchain",
       ".npm-cache",
       ".tmp",
+      "linktmp",
       "src/ipc/bindings.ts",
     ],
   },

@@ -27,7 +27,6 @@ export function EditorRightSidebar({
   ask,
   slot,
   open,
-  agent,
   select,
   close,
   folders,
@@ -41,7 +40,7 @@ export function EditorRightSidebar({
   ask: (text: string) => void;
   slot: EditorRightSlot;
   open: boolean;
-  agent: boolean;
+
   select: (slot: EditorRightSlot) => void;
   close: () => void;
   folders: WorkFolder[] | null;
@@ -53,17 +52,16 @@ export function EditorRightSidebar({
   const [pos, setPos] = useState({ x: 240, y: 72 });
   const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement; path: string }>();
   const drag = useRef<{ x: number; y: number } | null>(null);
-  const detached = floating && !agent && open;
+  const detached = floating && open;
   const resources = folders?.filter(
     (f) => f.id === "entry" || f.id === "material" || f.id === "guide",
   );
   return (
     <>
       <section
-        className={
-          agent ? "agent-stage" : detached ? "editor-dock liquid-float detached" : "editor-dock"
-        }
-        hidden={!agent && !open}
+        className={detached ? "editor-dock liquid-float detached" : "editor-dock"}
+        data-editor-right-sidebar=""
+        hidden={!open}
         style={
           detached
             ? {
@@ -73,9 +71,11 @@ export function EditorRightSidebar({
             : undefined
         }
       >
-        {!agent && (
+        {
           <header
-            className="dock-title"
+            className={
+              slot === "assistant" && !detached ? "dock-title wb-dock-actions" : "dock-title"
+            }
             onPointerDown={(e) => {
               if (!detached || e.button !== 0 || (e.target as Element).closest("button,select"))
                 return;
@@ -103,12 +103,19 @@ export function EditorRightSidebar({
               drag.current = null;
             }}
           >
-            <strong>{t[slot]}</strong>
+            {(slot !== "assistant" || detached) && (
+              <div className="dock-title-copy">
+                <strong>{t[slot]}</strong>
+              </div>
+            )}
             {detached && <small>{t.floatDesc}</small>}
             <button
               aria-label={detached ? t.toggleRightSidebar : t.detachFloat}
               title={detached ? t.toggleRightSidebar : t.detachFloat}
-              onClick={() => setFloating(!floating)}
+              onClick={() => {
+                if (!open) select(slot);
+                setFloating(!floating);
+              }}
             >
               {detached ? <PanelRight /> : <ExternalLink />}
             </button>
@@ -116,8 +123,8 @@ export function EditorRightSidebar({
               <X />
             </button>
           </header>
-        )}
-        {!agent && slot === "resources" && (
+        }
+        {slot === "resources" && (
           <div className="studio-list resources">
             {resources?.map((folder) => (
               <details open key={folder.id}>
@@ -149,15 +156,21 @@ export function EditorRightSidebar({
             {!resources?.length && <p>{t.noResources}</p>}
           </div>
         )}
-        {!agent && open && slot === "forge" && (
-          <ForgeInspector workId={workId} files={files} ask={ask} openFile={openFile} />
+        {open && slot === "forge" && (
+          <ForgeInspector
+            readOnly={readOnly}
+            workId={workId}
+            files={files}
+            ask={ask}
+            openFile={openFile}
+          />
         )}
-        <div className="assistant-host" hidden={!agent && slot !== "assistant"}>
+        <div className="assistant-host" hidden={slot !== "assistant"}>
           {children}
         </div>
       </section>
-      {!agent && (
-        <nav className="studio-rail right-rail">
+      {
+        <nav className="studio-rail right-rail" aria-label="工作区侧栏" data-workbench-rail="">
           <button
             title={t.assistant}
             aria-label={t.assistant}
@@ -183,7 +196,7 @@ export function EditorRightSidebar({
             <PanelsTopLeft />
           </button>
         </nav>
-      )}
+      }
       {menu && (
         <FileAreaContextMenu
           x={menu.x}

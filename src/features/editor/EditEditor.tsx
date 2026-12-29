@@ -392,7 +392,12 @@ export function EditEditor({
       }
     };
 
-    void createEditor();
+    void createEditor().catch((err: unknown) => {
+      if (cancelled) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      useEditorStore.setState({ error: msg, loading: false });
+      setEditorReady(true);
+    });
 
     return () => {
       cancelled = true;

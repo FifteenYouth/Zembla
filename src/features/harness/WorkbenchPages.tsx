@@ -1,0 +1,1031 @@
+import { studioSkillBody } from "../../ipc/client";
+import { useEffect, useState } from "react";
+import {
+  BookOpen,
+  Check,
+  ChevronRight,
+  Circle,
+  FileText,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { zhCN } from "../../i18n/zh-CN";
+import { type WorkInfo } from "../../ipc/bindings";
+import { pick } from "./desk-actions";
+import { FolioWorkflowStrip } from "./FolioWorkflowStrip";
+import { dispatchWorkflowStep, useDesk, studioId } from "./desk-run";
+import { buildAtlasAssetPreview, BUILTIN_HARNESS_GUIDES } from "./folio-protocol";
+import { mapStatusToAuthorStage, useHarnessStore, type AgentStageView } from "./store";
+import { ForgeInspector } from "../forge/forge-inspector";
+import { buildParticipantOptions } from "./interaction-state";
+
+const t = zhCN.desk;
+const th = zhCN.harness;
+
+export function TicketList({ id, records = false }: { id: string; records?: boolean }) {
+  const { tickets, select, current } = useDesk();
+  const go = useHarnessStore((s) => s.setAgentStageView);
+  const [query, filter] = useState("");
+  const list = Object.values(tickets)
+    .filter(
+      (j) =>
+        j.req.workId === id &&
+        (!records || j.turns.length > 0 || j.toolTrace.length > 0) &&
+        [
+          j.goal,
+          j.draft,
+          j.req.path,
+          ...j.req.participants.map((p) => p.name),
+          ...j.turns.map((turn) => turn.goal),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.trim().toLowerCase()),
+    )
+    .reverse();
+  return (
+    <div className="wb-list">
+      {(records || list.length > 5 || query) && (
+        <input
+          value={query}
+          onChange={(e) => filter(e.target.value)}
+          placeholder={t.searchTickets}
+        />
+      )}
+      {list.map((j) => (
+        <button
+          key={j.req.id}
+          aria-pressed={current[id] === j.req.id}
+          onClick={() => {
+            select(id, j.req.id);
+            go("chat");
+          }}
+        >
+          <span>
+            <b>{j.goal || j.draft || t.intents[j.req.intent]}</b>
+            <small>
+              {j.req.participants.map((p) => p.name).join(" · ")}
+              {j.toolTrace.length > 0 ? ` · ${j.toolTrace.length} 回执` : ""}
+            </small>
+          </span>
+          <small>{t[j.state]}</small>
+        </button>
+      ))}
+      {!list.length && <p>{query ? t.noResults : t.noHistory}</p>}
+    </div>
+  );
+}
+
+export function RunList({
+  id,
+  local = false,
+  files = [],
+}: {
+  id: string;
+  local?: boolean;
+  files?: string[];
+}) {
+  const book = useHarnessStore((s) => s.workOverviews[id]);
+  const rows = book?.runs;
+  const studio = useHarnessStore((s) => s.studio);
+  const runRecordsByRunId = useHarnessStore((s) => s.runRecordsByRunId);
+  const loadRunRecords = useHarnessStore((s) => s.loadRunRecords);
+  const reassignRunStep = useHarnessStore((s) => s.reassignRunStep);
+  const setAgentStageView = useHarnessStore((s) => s.setAgentStageView);
+  const people = buildParticipantOptions(studio, book, id);
+  const activeAssignments = people.filter((p) => p.kind === "assignment");
+
+  return (
+    <section data-harness-workflow-inspector="">
+      {rows?.map((run) => {
+        const records = runRecordsByRunId[run.id];
+        return (
+          <details
+            key={run.id}
+            className="wb-run"
+            open={run.status === "running"}
+            onToggle={(e) => {
+              if (e.currentTarget.open && id !== studioId) {
+                void loadRunRecords(id, run.id);
+              }
+            }}
+          >
+            <summary>
+              {run.goal_text}{" "}
+              <small>
+                {run.status === "cancelled"
+                  ? t.cancelled
+                  : run.status === "paused"
+                    ? t.paused
+                    : th.stages[mapStatusToAuthorStage(run.status)]}
+              </small>
+            </summary>
+            {run.steps.map((s) => {
+              const member = people.find(
+                (p) =>
+                  p.kind === "assignment" &&
+                  p.assignmentId === s.assignment_id &&
+                  p.roleId === s.work_role_id,
+              );
+              const finishedStep =
+                ["cancelled", "completed"].includes(run.status) ||
+                ["cancelled", "completed"].includes(s.status);
+              return (
+                <div key={s.id}>
+                  <Circle size={9} />
+                  <span>{s.title}</span>
+                  <small>
+                    {s.status === "failed"
+                      ? t.failed
+                      : s.status === "cancelled"
+                        ? t.cancelled
+                        : th.stages[mapStatusToAuthorStage(s.status)]}
+                  </small>
+                  {local && !finishedStep && member && (
+                    <button
+                      title={t.goStep}
+                      onClick={() => {
+                        void dispatchWorkflowStep({
+                          workId: id,
+                          runId: run.id,
+                          stepId: s.id,
+                          stepTitle: s.title,
+                          goalText: run.goal_text,
+                          participant: member,
+                          files,
+                        }).then(() => setAgentStageView("chat"));
+                      }}
+                    >
+                      <Users size={14} />
+                      {t.goStep}
+                    </button>
+                  )}
+                  {local && !finishedStep && activeAssignments.length > 1 && (
+                    <select
+                      aria-label={t.reassign}
+                      defaultValue={s.assignment_id ?? ""}
+                      onChange={(e) => {
+                        if (e.target.value && e.target.value !== s.assignment_id) {
+                          void reassignRunStep(id, s.id, e.target.value);
+                        }
+                      }}
+                    >
+                      <option value="">{t.reassign}</option>
+                      {activeAssignments.map((p) => (
+                        <option key={p.assignmentId} value={p.assignmentId}>
+                          {p.name} · {p.roleName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              );
+            })}
+            {records &&
+              (records.artifacts.length > 0 ||
+                records.approvals.length > 0 ||
+                records.change_sets.length > 0) && (
+                <div className="mt-2 space-y-1 border-t border-line/60 pt-2 text-[11.5px] text-ink-soft">
+                  <div>
+                    尝试 {records.attempts.length} · 交付 {records.artifacts.length} · 审批{" "}
+                    {records.approvals.length} · 变更集 {records.change_sets.length} · 事件{" "}
+                    {records.events.length}
+                  </div>
+                  {records.artifacts.map((art) => (
+                    <div key={art.id}>
+                      交付：{art.title}（{art.kind} · {art.evidence_ids.length} 证据）
+                    </div>
+                  ))}
+                  {records.change_sets.map((cs) => (
+                    <div key={cs.id}>
+                      变更：{cs.target_path} [{cs.status}]
+                    </div>
+                  ))}
+                </div>
+              )}
+          </details>
+        );
+      })}
+    </section>
+  );
+}
+
+export function Inspector({
+  id,
+  files,
+  open,
+}: {
+  id: string;
+  files: string[];
+  open: (path: string) => void;
+}) {
+  const { current, tickets } = useDesk();
+  const job = tickets[current[id] ?? ""];
+  const go = useHarnessStore((s) => s.setAgentStageView);
+  const [query, set] = useState("");
+  return (
+    <aside className="wb-inspector">
+      <header>
+        {t.metadata}
+        <button title={t.newRequest} onClick={() => pick(id, "agent")}>
+          <Plus size={16} />
+        </button>
+      </header>
+      {job && (
+        <section>
+          <strong>
+            {t.intents[job.req.intent]} · {t[job.state]}
+          </strong>
+          <p>{t.visibility[job.req.collaboration]}</p>
+          {job.steps.map((b, i) => (
+            <div key={i}>
+              {i < job.output.length ? <Check size={13} /> : <Circle size={10} />} {b.person.name} ·{" "}
+              {t[b.phase]}
+            </div>
+          ))}
+          <p>
+            {t.scope[job.req.materialScope]} {job.req.materialScope !== "none" && job.req.path}
+          </p>
+          {job.route && (
+            <p>
+              {t.model} · {job.route.model}
+            </p>
+          )}
+          {job.skill && (
+            <p>
+              {t.skill} ·{" "}
+              {useHarnessStore.getState().studio?.skills.find((s) => s.id === job.skill)?.name ??
+                t.unavailable}
+            </p>
+          )}
+          {job.lastAssembly && (
+            <p>
+              装配 {job.lastAssembly.protocolRevision} · {job.lastAssembly.segmentCount} 段 · 工具{" "}
+              {job.lastAssembly.exposedTools.length} · 估算 {job.lastAssembly.estimatedInputTokens}{" "}
+              tok
+            </p>
+          )}
+          {job.compactionCount > 0 && <p>已压缩 {job.compactionCount} 次</p>}
+          {job.usage && (
+            <p>
+              用量（{job.usage.real ? t.realUsage : t.estimatedUsage}）：{job.usage.inputTokens} /{" "}
+              {job.usage.outputTokens}
+            </p>
+          )}
+          <small>{id === studioId ? t.draftOnly : t.snapshotHelp}</small>
+        </section>
+      )}
+      <button onClick={() => go("tasks")}>
+        {t.pages.tasks}
+        <ChevronRight size={13} />
+      </button>
+      {id !== studioId && (
+        <button onClick={() => go("records")}>
+          {zhCN.studio.agentRight.review}
+          <ChevronRight size={13} />
+        </button>
+      )}
+      <RunList id={id} files={files} />
+      <details open>
+        <summary>{t.turns}</summary>
+        <TicketList id={id} />
+      </details>
+      <details>
+        <summary>{zhCN.studio.agentRight.filesSection}</summary>
+        <input placeholder={t.filter} value={query} onChange={(e) => set(e.target.value)} />
+        {files
+          .filter((f) => f.toLowerCase().includes(query.toLowerCase()))
+          .slice(0, 100)
+          .map((f) => (
+            <button key={f} title={f} onClick={() => open(f)}>
+              <FileText size={13} />
+              <span>{f.split("/").at(-1)}</span>
+            </button>
+          ))}
+      </details>
+    </aside>
+  );
+}
+
+function Goals({
+  work,
+  initial,
+  clear,
+  files,
+}: {
+  work: WorkInfo;
+  initial: string | null;
+  clear: () => void;
+  files: string[];
+}) {
+  const { workOverviews, createRun, loading, setAgentStageView } = useHarnessStore();
+  const [goal, set] = useState(initial ?? "");
+  const [output, spec] = useState("");
+  const [selected, choose] = useState<string[]>([]);
+  const { studio } = useHarnessStore();
+  const people = buildParticipantOptions(studio, workOverviews[work.id], work.id).filter(
+    (o) => o.kind === "assignment",
+  );
+  const members = selected.flatMap((id) => people.filter((p) => p.id === id));
+  return (
+    <>
+      <FolioWorkflowStrip
+        workId={work.id}
+        readOnly={work.read_only}
+        onOpenRoleWorkbench={() => setAgentStageView("roles")}
+      />
+      {!work.read_only && (
+        <details open={initial !== null} className="wb-block">
+          <summary>
+            <Plus size={14} />
+            {t.newGoal}
+          </summary>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createRun(
+                work.id,
+                goal.trim() + "\n" + t.output + " · " + output.trim(),
+                members.map((p, i) => ({
+                  step_key: "step-" + i,
+                  title: p.name + " · " + p.subtitle,
+                  work_role_id: p.roleId ?? null,
+                  assignment_id: p.assignmentId ?? null,
+                })),
+              ).then(() => {
+                if (!useHarnessStore.getState().error) {
+                  set("");
+                  spec("");
+                  choose([]);
+                  clear();
+                }
+              });
+            }}
+          >
+            <textarea
+              required
+              value={goal}
+              placeholder={t.goal}
+              onChange={(e) => set(e.target.value)}
+            />
+            <input
+              required
+              value={output}
+              placeholder={t.output}
+              onChange={(e) => spec(e.target.value)}
+            />
+            <div className="wb-controls">
+              {people.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={selected.includes(p.id)}
+                  onClick={() =>
+                    choose((xs) =>
+                      xs.includes(p.id) ? xs.filter((x) => x !== p.id) : [...xs, p.id],
+                    )
+                  }
+                >
+                  {p.name} · {p.roleName}
+                </button>
+              ))}
+              {!people.length && (
+                <button type="button" onClick={() => setAgentStageView("roles")}>
+                  {t.newRole}
+                </button>
+              )}
+            </div>
+            <button
+              className="wb-primary"
+              disabled={loading || !goal.trim() || !output.trim() || !members.length}
+            >
+              {t.confirm}
+            </button>
+          </form>
+        </details>
+      )}
+      <RunList id={work.id} local files={files} />
+    </>
+  );
+}
+
+function SkillActions({
+  skillId,
+  skillRevision,
+  enabled,
+  id,
+  remote,
+}: {
+  skillId: string;
+  skillRevision: number;
+  enabled: boolean;
+  id: string;
+  remote: boolean;
+}) {
+  const [body, show] = useState("");
+  const toggleStudioSkill = useHarnessStore((s) => s.toggleStudioSkill);
+  const bindSkillToWork = useHarnessStore((s) => s.bindSkillToWork);
+  const loading = useHarnessStore((s) => s.loading);
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {enabled && (
+        <details
+          onToggle={(e) => {
+            if (e.currentTarget.open)
+              void studioSkillBody(skillId)
+                .then(show)
+                .catch(() => show(t.unavailable));
+          }}
+        >
+          <summary>{t.body}</summary>
+          <pre className="selectable">{body}</pre>
+        </details>
+      )}
+      <button
+        type="button"
+        disabled={loading}
+        onClick={() => void toggleStudioSkill(skillId, !enabled)}
+      >
+        {enabled ? t.skillToggleOff : t.skillToggleOn}
+      </button>
+      {enabled && (
+        <button
+          type="button"
+          disabled={remote}
+          onClick={() => pick(id, "agent", undefined, undefined, undefined, skillId)}
+        >
+          {t.useSkill}
+        </button>
+      )}
+      {enabled && !remote && id !== studioId && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void bindSkillToWork(id, skillId, skillRevision, "work", id)}
+        >
+          {t.skillBindBook}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Library({ id, view, remote }: { id: string; view: AgentStageView; remote: boolean }) {
+  const h = useHarnessStore();
+  const people = h.studio?.assistants ?? [];
+  const [query, filter] = useState("");
+  const [edit, setEdit] = useState<string | null>(null);
+  const [createKind, setCreateKind] = useState<"assistant" | "role_template" | "skill">(
+    view === "skills" ? "skill" : "assistant",
+  );
+  const [name, setName] = useState("");
+  const [body, write] = useState("");
+  const [description, describe] = useState("");
+  const [owner, setOwner] = useState("");
+  const [memScope, setMemScope] = useState<
+    "author" | "assistant" | "work" | "work_role" | "assignment" | "goal" | "thread"
+  >("author");
+
+  const loadRoleTemplates = useHarnessStore((s) => s.loadRoleTemplates);
+
+  useEffect(() => {
+    if (view === "team") {
+      void loadRoleTemplates();
+    }
+  }, [view, loadRoleTemplates]);
+
+  const memory = view === "memory",
+    team = view === "team";
+  const label = memory ? t.note : team ? t.createAssistant : t.createSkill;
+  const rows = team
+    ? people.map((p) => ({
+        id: p.id,
+        title: p.display_name,
+        body: p.personal_instructions,
+        meta: t.studioMember,
+        enabled: true,
+        revision: 1,
+        status: p.status,
+      }))
+    : memory
+      ? (h.studio?.memories ?? [])
+          .filter((m) => m.status !== "forgotten")
+          .map((m) => ({
+            id: m.id,
+            title: m.topic,
+            body: m.statement,
+            meta: `${t.memoryLayers[m.scope_kind as keyof typeof t.memoryLayers] ?? m.scope_kind} · ${
+              people.find((a) => a.id === m.owner_id)?.display_name ?? t.global
+            } · ${m.status}`,
+            enabled: m.status === "active",
+            revision: m.revision,
+            status: m.status,
+          }))
+      : (h.studio?.skills ?? []).map((s) => ({
+          id: s.id,
+          title: s.name,
+          body: s.description,
+          meta: `${s.command_slug ? "/" + s.command_slug : s.source_kind} · v${s.revision}${s.enabled ? "" : " · 已停用"}`,
+          enabled: s.enabled,
+          revision: s.revision,
+          status: s.enabled ? "active" : "disabled",
+        }));
+
+  function begin(
+    key: string | null,
+    title = "",
+    content = "",
+    kind: "assistant" | "role_template" | "skill" = view === "skills" ? "skill" : "assistant",
+  ) {
+    setCreateKind(kind);
+    setName(title);
+    write(content);
+    describe("");
+    setEdit(key);
+  }
+
+  async function save() {
+    if (team && createKind === "role_template") {
+      await h.addRoleTemplate(name, "standard", description || name, body, description || "结构化交付");
+    } else if (team) {
+      if (edit) await h.editAssistant(edit, name, body);
+      else await h.addAssistant(name, body);
+    } else if (memory) {
+      if (memScope === "author" || memScope === "assistant") {
+        await h.addStudioMemory(
+          memScope === "assistant" && owner ? "assistant" : "author",
+          memScope === "assistant" && owner ? owner : h.studio?.studio_id || "",
+          name,
+          body,
+        );
+      } else if (id !== studioId && !remote) {
+        await h.saveWorkMemory(id, memScope, owner || id, name, body, "active", null);
+      }
+    } else {
+      await h.addStudioSkill(name, description, body, null);
+    }
+    if (!useHarnessStore.getState().error) begin(null);
+  }
+
+  const matches = rows.filter((r) =>
+    (r.title + r.body + r.meta).toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const atlasPreview =
+    edit !== null && !memory ? buildAtlasAssetPreview(createKind, name) : null;
+
+  return (
+    <>
+      <div className="wb-filter">
+        <label>
+          <Search size={14} />
+          <input value={query} placeholder={t.filter} onChange={(e) => filter(e.target.value)} />
+        </label>
+        <button className="wb-primary" onClick={() => begin("", "", "", view === "skills" ? "skill" : "assistant")}>
+          <Plus size={14} />
+          {label}
+        </button>
+        {team && (
+          <button onClick={() => begin("", "", "", "role_template")}>
+            <Sparkles size={14} />
+            {t.atlasCreateRoleTemplate}
+          </button>
+        )}
+      </div>
+
+      {edit !== null && (
+        <form
+          className="wb-block"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          {memory && (
+            <div className="flex flex-wrap gap-2">
+              <select
+                aria-label={t.memoryOwner}
+                value={memScope}
+                onChange={(e) => setMemScope(e.target.value as typeof memScope)}
+              >
+                <option value="author">{t.memoryLayers.author}</option>
+                <option value="assistant">{t.memoryLayers.assistant}</option>
+                {id !== studioId && !remote && (
+                  <>
+                    <option value="work">{t.memoryLayers.work}</option>
+                    <option value="work_role">{t.memoryLayers.work_role}</option>
+                    <option value="assignment">{t.memoryLayers.assignment}</option>
+                    <option value="goal">{t.memoryLayers.goal}</option>
+                    <option value="thread">{t.memoryLayers.thread}</option>
+                  </>
+                )}
+              </select>
+              {memScope === "assistant" && (
+                <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+                  <option value="">{t.global}</option>
+                  {people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.display_name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+          <input
+            required
+            placeholder={
+              memory
+                ? t.topic
+                : createKind === "role_template"
+                  ? zhCN.harness.roleWorkbench.fields.roleName
+                  : team
+                    ? t.personName
+                    : t.skillName
+            }
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {((!team && !memory) || createKind === "role_template") && (
+            <input
+              required
+              placeholder={
+                createKind === "role_template"
+                  ? zhCN.harness.roleWorkbench.fields.roleResp
+                  : t.description
+              }
+              value={description}
+              onChange={(e) => describe(e.target.value)}
+            />
+          )}
+          <textarea
+            rows={5}
+            placeholder={memory ? t.note : team ? t.voice : t.body}
+            value={body}
+            onChange={(e) => write(e.target.value)}
+          />
+          {atlasPreview && (
+            <div className="rounded border border-line bg-surface/80 p-2.5 text-[12px]" data-atlas-preview="">
+              <strong>
+                <ShieldCheck size={13} /> {t.atlasPreviewTitle} · {atlasPreview.title}
+              </strong>
+              <p className="mt-1 text-ink-soft">{atlasPreview.scopeLabel}</p>
+              <p className="text-ink-soft">{atlasPreview.inputsOutputs}</p>
+              <p className="text-ink-faint">{atlasPreview.permissionDeclaration}</p>
+            </div>
+          )}
+          <div className="wb-controls">
+            <button type="button" onClick={() => begin(null)}>
+              {t.cancel}
+            </button>
+            <button
+              className="wb-primary"
+              disabled={!name.trim() || (!team && !body.trim()) || h.loading}
+            >
+              {t.save}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="wb-library">
+        {matches.map((r) => (
+          <article key={r.id}>
+            <i>{r.title.slice(0, 1)}</i>
+            <div>
+              <strong>{r.title}</strong>
+              <small>{r.meta}</small>
+              <p>{r.body}</p>
+            </div>
+            {view === "skills" && (
+              <SkillActions
+                id={id}
+                skillId={r.id}
+                skillRevision={r.revision}
+                enabled={r.enabled}
+                remote={remote}
+              />
+            )}
+            {team && (
+              <>
+                <button title={t.edit} onClick={() => begin(r.id, r.title, r.body, "assistant")}>
+                  <Pencil size={14} />
+                </button>
+                <button
+                  disabled={remote}
+                  title={remote ? t.other : t.ask}
+                  onClick={() => pick(id, "agent", "assistant:" + r.id)}
+                >
+                  {t.ask}
+                </button>
+              </>
+            )}
+            {memory && (
+              <div className="flex flex-wrap gap-1">
+                {r.status !== "active" && (
+                  <button
+                    disabled={h.loading}
+                    onClick={() => void h.updateMemoryStatus("studio", null, r.id, "active")}
+                  >
+                    {t.memoryAdopt}
+                  </button>
+                )}
+                {r.status === "active" && (
+                  <button
+                    disabled={h.loading}
+                    onClick={() => void h.updateMemoryStatus("studio", null, r.id, "excluded")}
+                  >
+                    {t.memoryExclude}
+                  </button>
+                )}
+                <button
+                  disabled={h.loading}
+                  onClick={() => {
+                    if (window.confirm(t.forget + " · " + r.title + "?"))
+                      void h.forgetStudioMemory(r.id);
+                  }}
+                >
+                  {t.forget}
+                </button>
+              </div>
+            )}
+          </article>
+        ))}
+        {!matches.length && <p>{query ? t.noResults : team ? t.noPeople : t.noHistory}</p>}
+      </div>
+
+      {team && h.roleTemplates.length > 0 && (
+        <section className="mt-4">
+          <h3>{t.atlasRoleTemplatesTitle}</h3>
+          <div className="wb-library">
+            {h.roleTemplates.map((tpl) => (
+              <article key={tpl.id}>
+                <i>{tpl.name.slice(0, 1)}</i>
+                <div>
+                  <strong>{tpl.name}</strong>
+                  <small>
+                    {tpl.source} · v{tpl.revision}
+                  </small>
+                  <p>{tpl.responsibilities}</p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {view === "skills" && (
+        <section className="mt-4" data-builtin-guides="">
+          <h3>{t.folioGuidesTitle}</h3>
+          <div className="wb-library">
+            {BUILTIN_HARNESS_GUIDES.map((g) => (
+              <article key={g.id}>
+                <i>指</i>
+                <div>
+                  <strong>{g.name}</strong>
+                  <small>{g.category}</small>
+                  <p>{g.description}</p>
+                  <details>
+                    <summary>{t.body}</summary>
+                    <pre className="selectable whitespace-pre-wrap">{g.body}</pre>
+                  </details>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(memory || view === "skills") && id !== studioId && (
+        <>
+          <h3>{t.book}</h3>
+          {memory
+            ? h.workOverviews[id]?.memories
+                .filter((m) => m.status !== "forgotten")
+                .map((m) => (
+                  <div key={m.id} className="flex items-center justify-between gap-2 py-1 text-[12.5px]">
+                    <span>
+                      <strong>
+                        [{t.memoryLayers[m.scope_kind as keyof typeof t.memoryLayers] ?? m.scope_kind}]
+                      </strong>{" "}
+                      {m.topic} · {m.statement} <small>({m.status})</small>
+                    </span>
+                    {!remote && (
+                      <div className="flex gap-1">
+                        {m.status !== "active" && (
+                          <button
+                            disabled={h.loading}
+                            onClick={() => void h.updateMemoryStatus("work", id, m.id, "active")}
+                          >
+                            {t.memoryAdopt}
+                          </button>
+                        )}
+                        <button
+                          disabled={h.loading}
+                          onClick={() => void h.updateMemoryStatus("work", id, m.id, "forgotten")}
+                        >
+                          {t.forget}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+            : h.workOverviews[id]?.skill_bindings.map((s) => (
+                <p key={s.id}>
+                  {s.name} · {s.description}（{s.trigger_mode}）
+                </p>
+              ))}
+        </>
+      )}
+    </>
+  );
+}
+
+function MigrationPanel({ work }: { work: WorkInfo }) {
+  const {
+    migrationPreview,
+    migrationRunsByWork,
+    lastMigrationResult,
+    loading,
+    previewMigration,
+    executeMigration,
+    rollbackMigration,
+    loadMigrationRuns,
+  } = useHarnessStore();
+  const [notice, setNotice] = useState("");
+  const runs = migrationRunsByWork[work.id] ?? [];
+
+  useEffect(() => {
+    void loadMigrationRuns(work.id);
+  }, [work.id, loadMigrationRuns]);
+
+  return (
+    <section className="wb-block mt-4 space-y-2 text-[12.5px]" data-legacy-migration-panel="">
+      <strong>{th.assets.migrationHeading}</strong>
+      <div className="wb-controls">
+        <button type="button" disabled={loading} onClick={() => void previewMigration()}>
+          {th.assets.previewMigrationBtn}
+        </button>
+        {!work.read_only && (
+          <button
+            type="button"
+            className="wb-primary"
+            disabled={loading}
+            onClick={() =>
+              void executeMigration(work.id).then((res) => {
+                if (res) {
+                  setNotice(
+                    t.migrationDone(
+                      res.markdown_files_verified,
+                      res.roles_migrated,
+                      res.deduplicated,
+                    ),
+                  );
+                }
+              })
+            }
+          >
+            {t.migrationExecuteBtn}
+          </button>
+        )}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {migrationPreview && migrationPreview.work_id === work.id && (
+        <p className="text-ink-soft">
+          预览：Markdown {migrationPreview.markdown_file_count} 篇 · 旧人格{" "}
+          {migrationPreview.legacy_profile_count} · 旧技能 {migrationPreview.legacy_skill_count} ·
+          旧会话 {migrationPreview.legacy_conversation_count} · 待审记忆{" "}
+          {migrationPreview.review_item_count}
+        </p>
+      )}
+      {lastMigrationResult && lastMigrationResult.work_id === work.id && (
+        <p className="text-ink-soft">
+          批次 {lastMigrationResult.migration_id} · 已验证 {lastMigrationResult.markdown_files_verified}{" "}
+          篇 Markdown 零字节改动
+        </p>
+      )}
+      {runs.length > 0 && (
+        <div className="space-y-1">
+          {runs.map((r) => (
+            <div key={r.id} className="flex items-center justify-between gap-2">
+              <span>
+                {r.id} · {r.status} · 待审 {r.review_item_count}
+              </span>
+              {r.status === "completed" && !work.read_only && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    void rollbackMigration(work.id, r.id).then(() =>
+                      setNotice(t.migrationRolledBack),
+                    )
+                  }
+                >
+                  <RotateCcw size={12} /> {t.migrationRollbackBtn}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function WorkbenchPage({
+  view,
+  work,
+  id,
+  files,
+  open,
+  seed,
+  initial,
+  clear,
+}: {
+  initial: string | null;
+  clear: () => void;
+  view: AgentStageView;
+  work: WorkInfo | null;
+  id: string;
+  files: string[];
+  open: (path: string) => void;
+  seed: { text: string; path: string | null } | null;
+}) {
+  const { error, workOverviews, agentTargetWork, setAgentStageView: go } = useHarnessStore();
+  const global = ["team", "skills", "memory"].includes(view);
+  const remote = id !== studioId && work?.id !== id;
+  return (
+    <main className="wb-page">
+      <div>
+        <header>
+          <div>
+            <small>{global ? t.noWork : (agentTargetWork?.title ?? t.noWork)}</small>
+            <h1>{t.pages[view]}</h1>
+          </div>
+          <button onClick={() => go("chat")}>
+            <Users size={15} />
+            {t.pages.chat}
+          </button>
+        </header>
+        {error && view !== "forge" && <p role="alert">{error}</p>}
+        {global ? (
+          <Library remote={remote} view={view} id={id} />
+        ) : view === "records" ? (
+          <>
+            {id !== studioId && <RunList id={id} local={!remote} files={files} />}
+            <TicketList id={id} records />
+            {work && !remote && (
+              <div className="wb-controls mt-4">
+                <button type="button" onClick={() => go("tools")}>
+                  {t.pages.tools}（兼容旧历史会话）
+                </button>
+              </div>
+            )}
+          </>
+        ) : remote ? (
+          <>
+            <p>{t.other}</p>
+            <RunList id={id} />
+            <TicketList id={id} />
+          </>
+        ) : !work ? (
+          <p>{t.noBook}</p>
+        ) : view === "tasks" ? (
+          <>
+            <Goals work={work} initial={initial} clear={clear} files={files} />
+            <h3>{t.local}</h3>
+            <TicketList id={id} />
+          </>
+        ) : view === "forge" ? (
+          <>
+            <div className="wb-plugins">
+              {workOverviews[work.id]?.forge_plugins.map((p) => (
+                <article key={p.plugin_id}>
+                  <BookOpen size={18} />
+                  <strong>{p.name}</strong>
+                  <small>v{p.version}</small>
+                  <p>{p.description}</p>
+                </article>
+              ))}
+            </div>
+            <ForgeInspector
+              workId={work.id}
+              files={files}
+              readOnly={work.read_only}
+              openFile={open}
+              seed={seed?.text ?? ""}
+              seedPath={seed?.path ?? null}
+              ask={(text) => pick(id, "forge", undefined, text)}
+            />
+            <MigrationPanel work={work} />
+          </>
+        ) : null}
+      </div>
+    </main>
+  );
+}

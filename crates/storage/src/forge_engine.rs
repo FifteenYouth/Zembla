@@ -694,36 +694,57 @@ impl<'a> ForgePluginHost<'a> {
         source_path: &str,
         cutoff_chapter_order: Option<u32>,
     ) -> Result<Vec<ForgeProvenance>> {
+        self.lookup_sources(Some(source_path), None, cutoff_chapter_order)
+    }
+
+    /// 按事件或资料记录查找出处，遵守与按路径反查相同的作品和章节边界。
+    pub fn sources_for_target(
+        &self,
+        target_id: &str,
+        cutoff_chapter_order: Option<u32>,
+    ) -> Result<Vec<ForgeProvenance>> {
+        self.lookup_sources(None, Some(target_id), cutoff_chapter_order)
+    }
+
+    fn lookup_sources(
+        &self,
+        source_path: Option<&str>,
+        target_id: Option<&str>,
+        cutoff_chapter_order: Option<u32>,
+    ) -> Result<Vec<ForgeProvenance>> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, work_id, plugin_id, target_kind, target_id, file_id, source_path,
                         source_version_hash, byte_start, byte_end, excerpt_text, context_before,
                         context_after, chapter_order, stale, stale_reason, recorded_at
                  FROM forge_provenance
-                 WHERE work_id = ?1 AND source_path = ?2
+                 WHERE work_id = ?1 AND (source_path = ?2 OR target_id = ?3)
                  ORDER BY byte_start ASC, id ASC",
             )?;
-            let rows = stmt.query_map(params![self.work_id.as_str(), source_path], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, i64>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, Option<i64>>(13)?,
-                    r.get::<_, i32>(14)?,
-                    r.get::<_, Option<String>>(15)?,
-                    r.get::<_, String>(16)?,
-                ))
-            })?;
+            let rows = stmt.query_map(
+                params![self.work_id.as_str(), source_path, target_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, Option<i64>>(13)?,
+                        r.get::<_, i32>(14)?,
+                        r.get::<_, Option<String>>(15)?,
+                        r.get::<_, String>(16)?,
+                    ))
+                },
+            )?;
             let mut out = Vec::new();
             for row in rows {
                 let (

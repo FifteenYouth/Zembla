@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AtSign, CodeXml, Copy, PenLine, Replace, Save, Search } from "lucide-react";
 import { FileAreaContextMenu, type MenuAction } from "../workspace/file-area-context-menu";
-import { mentionSelectionEvent, mentionWorkFileEvent } from "../agent/composer-attachments";
+import { assistantPickerEvent } from "../harness/interaction-state";
 import { zhCN } from "../../i18n/zh-CN";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { AnnotationsPanel } from "./AnnotationsPanel";
@@ -74,12 +74,23 @@ export function EditorPane({
     if (hasSelection) {
       actions.push(
         {
+          label: zhCN.desk.selectionAsk,
+          Icon: AtSign,
+          disabled: workReadOnly,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent(assistantPickerEvent, {
+                detail: { area: mentionArea, snapshot },
+              }),
+            ),
+        },
+        {
           label: zhCN.agent.mentionSelection,
           Icon: AtSign,
           disabled: workReadOnly,
           run: () =>
             window.dispatchEvent(
-              new CustomEvent(mentionSelectionEvent, {
+              new CustomEvent(assistantPickerEvent, {
                 detail: { area: mentionArea, snapshot },
               }),
             ),
@@ -98,12 +109,23 @@ export function EditorPane({
     } else if (activePath) {
       actions.push(
         {
+          label: zhCN.desk.fileAsk,
+          Icon: AtSign,
+          disabled: workReadOnly,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent(assistantPickerEvent, {
+                detail: { area: mentionArea, path: activePath },
+              }),
+            ),
+        },
+        {
           label: zhCN.agent.mentionFile,
           Icon: AtSign,
           disabled: workReadOnly,
           run: () =>
             window.dispatchEvent(
-              new CustomEvent(mentionWorkFileEvent, {
+              new CustomEvent(assistantPickerEvent, {
                 detail: { area: mentionArea, path: activePath },
               }),
             ),

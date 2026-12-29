@@ -7,7 +7,7 @@ import { defaults, fonts, usePreferences } from "./store";
 import { useAppUpdater } from "./updater";
 import { useEditorStore } from "../editor/store";
 import { openAgentRequestLogs, type DesktopPreferences } from "../../ipc/client";
-import { openSettingsDialogEvent, actionClass } from "./settings-controls";
+import { actionClass } from "./settings-controls";
 import { BackupActions } from "./backup-actions";
 
 const t = zhCN.settings;
@@ -151,7 +151,8 @@ function Directory({ backup = false }: { backup?: boolean }) {
   );
 }
 const keys = {
-  general: ["reopen", "remember", "parent_dir", "auto_update"],
+  general: ["reopen", "remember", "parent_dir"],
+  updates: ["auto_update"],
   editor: [
     "font",
     "font_size",
@@ -271,13 +272,30 @@ export function GeneralPage() {
   return (
     <PreferencePage page="general">
       <div className="preference-group">
-        <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
-        <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
-        <Directory />
+        <div data-pref-row="reopen">
+          <Toggle field="reopen" title={t.reopen} hint={t.reopenHint} />
+        </div>
+        <div data-pref-row="remember">
+          <Toggle field="remember" title={t.remember} hint={t.rememberHint} />
+        </div>
+        <div data-pref-row="parent_dir">
+          <Directory />
+        </div>
       </div>
+    </PreferencePage>
+  );
+}
+
+export function UpdatesPage() {
+  return (
+    <PreferencePage page="updates">
       <div className="preference-group">
-        <Toggle field="auto_update" title={t.autoUpdate} hint={t.autoUpdateHint} />
-        <UpdateRow />
+        <div data-pref-row="auto_update">
+          <Toggle field="auto_update" title={t.autoUpdate} hint={t.autoUpdateHint} />
+        </div>
+        <div data-pref-row="update_check">
+          <UpdateRow />
+        </div>
       </div>
     </PreferencePage>
   );
@@ -388,7 +406,11 @@ export function ProtectionPage() {
     </PreferencePage>
   );
 }
-export function PrivacyPage() {
+export function PrivacyPage({
+  extraRows,
+}: {
+  extraRows?: ReactNode;
+}) {
   const [logError, setLogError] = useState("");
   async function openLogs() {
     setLogError("");
@@ -400,35 +422,23 @@ export function PrivacyPage() {
   }
   return (
     <PreferencePage page="privacy">
-      <Toggle field="agent_request_logs" title={t.requestLogs} hint={t.requestLogsHint} />
-      <Row title={t.requestLogsFolder} hint={logError || t.requestLogsRetention}>
-        <button type="button" className={actionClass} onClick={() => void openLogs()}>
-          <FolderOpen size={14} aria-hidden="true" />
-          {t.requestLogsOpen}
-        </button>
-      </Row>
-      <Toggle field="shell" title={t.shell} hint={t.shellHint} />
-      <Row title={t.webSearchHeading} hint={t.webScope}>
-        <button
-          className={actionClass}
-          onClick={() =>
-            window.dispatchEvent(
-              new CustomEvent(openSettingsDialogEvent, { detail: { section: "web_search" } }),
-            )
-          }
-        >
-          {t.goWeb}
-        </button>
-      </Row>
-      <Row title={t.boundary} hint={t.scope}>
-        {null}
-      </Row>
-      <Row title={t.permissions} hint={t.permissionHint}>
-        {null}
-      </Row>
-      <Row title={t.protect} hint={t.protectHint}>
-        {null}
-      </Row>
+      <div className="preference-group">
+        <div data-pref-row="shell">
+          <Toggle field="shell" title={t.shell} hint={t.shellHint} />
+        </div>
+        <div data-pref-row="agent_request_logs">
+          <Toggle field="agent_request_logs" title={t.requestLogs} hint={t.requestLogsHint} />
+        </div>
+        <div data-pref-row="request_logs_folder">
+          <Row title={t.requestLogsFolder} hint={logError || t.requestLogsRetention}>
+            <button type="button" className={actionClass} onClick={() => void openLogs()}>
+              <FolderOpen size={14} aria-hidden="true" />
+              {t.requestLogsOpen}
+            </button>
+          </Row>
+        </div>
+        {extraRows}
+      </div>
     </PreferencePage>
   );
 }

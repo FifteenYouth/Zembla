@@ -60,7 +60,7 @@ export function TitleBar({
     return () => window.removeEventListener("resize", sync);
   }, []);
   return (
-    <header className="studio-title">
+    <header className="studio-title studio-title-redesign" data-studio-title="">
       <div className="tb-leading">
         <div className="traffic-lights">
           <button
@@ -85,6 +85,10 @@ export function TitleBar({
             <Maximize2 />
           </button>
         </div>
+        <div className="studio-brand" aria-label={zhCN.app.name}>
+          <img className="workbench-icon" src="/icon.png" alt="" />
+          <span className="studio-brand-name">{zhCN.app.name}</span>
+        </div>
         {menu}
         <button
           className="tb-icon"
@@ -100,7 +104,7 @@ export function TitleBar({
           title={path ?? title ?? zhCN.workActions.openFolder}
           onClick={search}
         >
-          <span>
+          <span className="tb-path-inner">
             {title ?? zhCN.app.name}
             {path && (
               <>
@@ -120,7 +124,6 @@ export function TitleBar({
         <button
           role="tab"
           aria-selected={mode === "agent"}
-          disabled={!title}
           onClick={() => onModeChange("agent")}
         >
           <Sparkles />

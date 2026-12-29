@@ -453,6 +453,15 @@ fn phase3_forge_sandbox_plugin_lifecycle_official_timeline_and_provenance_invali
         .unwrap();
 
     // 从正文反查关联的 Forge 记录，并验证盲读截止点隐藏第 18 章出处
+    assert!(
+        host_a
+            .sources_for_target("evt_18", Some(14))
+            .unwrap()
+            .is_empty()
+    );
+    let sources = host_a.sources_for_target("evt_18", None).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].source_path, "正文/18-真相.md");
     let rev9 = host_a
         .reverse_lookup_by_path("正文/09-抽屉.md", Some(14))
         .unwrap();
