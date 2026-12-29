@@ -7,12 +7,17 @@ use crate::{Error, Result, db::ensure_not_link};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Mutex};
 use zembla_core::harness::{
+    context::{MemoryEntry, MemoryScopeKind, MemoryStatus, SkillDefinition},
     identity::{
-        Assistant, EntityLifecycleStatus, RoleKind, RoleTemplate, Studio, WorkRegistration,
-        normalize_entity_name,
+        Assistant, EntityLifecycleStatus, RoleKind, RoleTemplate, ScopeKind, ScopeRef, Studio,
+        WorkRegistration, normalize_entity_name,
     },
-    ids::{AssistantId, EventId, Revision, RoleTemplateId, StudioId, WorkId},
+    ids::{
+        AssistantId, EventId, EvidenceId, MemoryEntryId, Revision, RoleTemplateId, SkillId,
+        StudioId, WorkId,
+    },
     runtime::HarnessEvent,
+    skills_memory::{MemoryRecordInput, SkillCatalogEntry},
 };
 
 const STUDIO_MIGRATIONS: &[(i32, &str)] = &[(
@@ -438,6 +443,382 @@ impl StudioDb {
             tx.commit()?;
             Ok(EventAppendOutcome::Inserted(event.event_id.clone()))
         })
+    }
+
+    /// 持久化编辑室级或助手级 `SkillDefinition`（含正文、适用任务类型、反例与盲读标记）。
+    pub fn upsert_skill_definition(
+        &self,
+        studio_id: &StudioId,
+        entry: &SkillCatalogEntry,
+        created_at: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        let rev = i64::try_from(entry.definition.revision.value())
+            .map_err(|_| Error::DbState("技能版本号溢出".into()))?;
+        let owner_kind = serde_json::to_value(entry.definition.owner_scope.kind)?
+            .as_str()
+            .unwrap_or("studio")
+            .to_owned();
+        let metadata = serde_json::json!({
+            "body": entry.body,
+            "applicableTaskTypes": entry.applicable_task_types,
+            "antiExamples": entry.anti_examples,
+            "requiredCapabilities": entry.required_capabilities,
+            "sourceEnabled": entry.source_enabled,
+            "disclosureChapterOrder": entry.disclosure_chapter_order,
+            "containsSpoilerContext": entry.contains_spoiler_context,
+        });
+        let metadata_json = serde_json::to_string(&metadata)?;
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO skill_definitions (
+                    id, studio_id, owner_scope_kind, owner_scope_id, source_kind,
+                    name, description, command_slug, revision, content_hash,
+                    status, created_at, updated_at, metadata_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'active', ?11, ?12, ?13)
+                 ON CONFLICT(id) DO UPDATE SET
+                    owner_scope_kind = excluded.owner_scope_kind,
+                    owner_scope_id = excluded.owner_scope_id,
+                    source_kind = excluded.source_kind,
+                    name = excluded.name,
+                    description = excluded.description,
+                    command_slug = excluded.command_slug,
+                    revision = excluded.revision,
+                    content_hash = excluded.content_hash,
+                    updated_at = excluded.updated_at,
+                    metadata_json = excluded.metadata_json",
+                params![
+                    entry.definition.id.as_str(),
+                    studio_id.as_str(),
+                    owner_kind,
+                    &entry.definition.owner_scope.id,
+                    &entry.definition.source_kind,
+                    &entry.definition.name,
+                    &entry.definition.description,
+                    &entry.definition.command_slug,
+                    rev,
+                    &entry.definition.content_hash,
+                    created_at,
+                    updated_at,
+                    metadata_json,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// 列出编辑室下所有技能定义（供路由层先隔离后检索）。
+    pub fn list_skill_definitions(&self, studio_id: &StudioId) -> Result<Vec<SkillCatalogEntry>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, owner_scope_kind, owner_scope_id, source_kind, name, description,
+                        command_slug, revision, content_hash, metadata_json
+                 FROM skill_definitions
+                 WHERE studio_id = ?1 AND status = 'active'
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map([studio_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (
+                    id,
+                    owner_kind_raw,
+                    owner_id,
+                    source_kind,
+                    name,
+                    description,
+                    command_slug,
+                    rev,
+                    content_hash,
+                    metadata_json,
+                ) = row?;
+                let owner_kind: ScopeKind =
+                    serde_json::from_value(serde_json::Value::String(owner_kind_raw))?;
+                let meta: serde_json::Value = serde_json::from_str(&metadata_json)?;
+                let body = meta
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let applicable_task_types = parse_string_array(meta.get("applicableTaskTypes"));
+                let anti_examples = parse_string_array(meta.get("antiExamples"));
+                let required_capabilities = parse_string_array(meta.get("requiredCapabilities"));
+                let source_enabled = meta
+                    .get("sourceEnabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let disclosure_chapter_order = meta
+                    .get("disclosureChapterOrder")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok());
+                let contains_spoiler_context = meta
+                    .get("containsSpoilerContext")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                out.push(SkillCatalogEntry {
+                    definition: SkillDefinition {
+                        id: SkillId::parse(id)?,
+                        owner_scope: ScopeRef {
+                            kind: owner_kind,
+                            id: owner_id,
+                        },
+                        source_kind,
+                        name,
+                        description,
+                        command_slug,
+                        revision: parse_revision(rev)?,
+                        content_hash,
+                    },
+                    body,
+                    applicable_task_types,
+                    anti_examples,
+                    required_capabilities,
+                    source_enabled,
+                    disclosure_chapter_order,
+                    contains_spoiler_context,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// 持久化编辑室/作者或助手级记忆条目（绝不写入单部作品事实）。
+    pub fn upsert_studio_memory(
+        &self,
+        studio_id: &StudioId,
+        record: &MemoryRecordInput,
+    ) -> Result<()> {
+        if record.work_id.is_some()
+            || !matches!(
+                record.entry.scope_kind,
+                MemoryScopeKind::Author | MemoryScopeKind::Assistant
+            )
+        {
+            return Err(Error::InvalidPath(
+                "编辑室记忆库只允许保存作者或助手级跨书通用条目，严禁混入单部作品事实。".into(),
+            ));
+        }
+        let rev = i64::try_from(record.entry.revision.value())
+            .map_err(|_| Error::DbState("记忆版本号溢出".into()))?;
+        let scope_kind = memory_scope_as_str(record.entry.scope_kind);
+        let status = memory_status_as_str(record.entry.status);
+        let evidence_ref_json = serde_json::to_string(&record.entry.evidence_ids)?;
+        let conditions_json = serde_json::to_string(&serde_json::json!({
+            "applicableTaskTypes": record.applicable_task_types,
+            "conditionKey": record.condition_key,
+            "spoilerSensitive": record.spoiler_sensitive,
+        }))?;
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO studio_memory_entries (
+                    id, studio_id, scope_kind, owner_id, topic, statement, source_kind,
+                    evidence_ref_json, conditions_json, status, revision, superseded_by,
+                    created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(id) DO UPDATE SET
+                    topic = excluded.topic,
+                    statement = excluded.statement,
+                    conditions_json = excluded.conditions_json,
+                    status = excluded.status,
+                    revision = excluded.revision,
+                    superseded_by = excluded.superseded_by,
+                    updated_at = excluded.updated_at",
+                params![
+                    record.entry.id.as_str(),
+                    studio_id.as_str(),
+                    scope_kind,
+                    &record.entry.owner_id,
+                    &record.entry.topic,
+                    &record.entry.statement,
+                    &record.entry.source_kind,
+                    evidence_ref_json,
+                    conditions_json,
+                    status,
+                    rev,
+                    record
+                        .entry
+                        .superseded_by
+                        .as_ref()
+                        .map(MemoryEntryId::as_str),
+                    &record.entry.created_at,
+                    &record.entry.updated_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// 读取编辑室级与助手级记忆记录（含状态供投影器显式隔离）。
+    pub fn list_studio_memories(&self, studio_id: &StudioId) -> Result<Vec<MemoryRecordInput>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, scope_kind, owner_id, topic, statement, source_kind,
+                        evidence_ref_json, conditions_json, status, revision,
+                        superseded_by, created_at, updated_at
+                 FROM studio_memory_entries
+                 WHERE studio_id = ?1
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map([studio_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (
+                    id,
+                    scope_raw,
+                    owner_id,
+                    topic,
+                    statement,
+                    source_kind,
+                    evidence_ref_json,
+                    conditions_json,
+                    status_raw,
+                    rev,
+                    superseded_by,
+                    created_at,
+                    updated_at,
+                ) = row?;
+                let evidence_ids: Vec<EvidenceId> = serde_json::from_str(&evidence_ref_json)?;
+                let cond: serde_json::Value = serde_json::from_str(&conditions_json)?;
+                out.push(MemoryRecordInput {
+                    entry: MemoryEntry {
+                        id: MemoryEntryId::parse(id)?,
+                        scope_kind: parse_memory_scope(&scope_raw)?,
+                        owner_id,
+                        topic,
+                        statement,
+                        source_kind,
+                        source_version: None,
+                        evidence_ids,
+                        status: parse_memory_status(&status_raw)?,
+                        revision: parse_revision(rev)?,
+                        superseded_by: superseded_by.map(MemoryEntryId::parse).transpose()?,
+                        created_at,
+                        updated_at,
+                    },
+                    work_id: None,
+                    applicable_task_types: parse_string_array(cond.get("applicableTaskTypes")),
+                    condition_key: cond
+                        .get("conditionKey")
+                        .and_then(|v| v.as_str())
+                        .map(ToOwned::to_owned),
+                    disclosure_chapter_order: None,
+                    spoiler_sensitive: cond
+                        .get("spoilerSensitive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    excluded_in_current_scope: false,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// 遗忘一条编辑室/助手记忆：清空原文声明仅留去重墓碑，防止后台重建复活。
+    pub fn forget_studio_memory(
+        &self,
+        studio_id: &StudioId,
+        memory_id: &MemoryEntryId,
+        forgotten_at: &str,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE studio_memory_entries
+                 SET status = 'forgotten', statement = '', revision = revision + 1, updated_at = ?1
+                 WHERE id = ?2 AND studio_id = ?3",
+                params![forgotten_at, memory_id.as_str(), studio_id.as_str()],
+            )?;
+            if changed == 0 {
+                return Err(Error::InvalidPath("待遗忘的编辑室记忆不存在。".into()));
+            }
+            Ok(())
+        })
+    }
+}
+
+fn parse_string_array(val: Option<&serde_json::Value>) -> Vec<String> {
+    val.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn memory_scope_as_str(kind: MemoryScopeKind) -> &'static str {
+    match kind {
+        MemoryScopeKind::Author => "author",
+        MemoryScopeKind::Assistant => "assistant",
+        MemoryScopeKind::Work => "work",
+        MemoryScopeKind::WorkRole => "work_role",
+        MemoryScopeKind::Assignment => "assignment",
+        MemoryScopeKind::Goal => "goal",
+        MemoryScopeKind::Thread => "thread",
+    }
+}
+
+pub(crate) fn parse_memory_scope(raw: &str) -> Result<MemoryScopeKind> {
+    match raw {
+        "author" => Ok(MemoryScopeKind::Author),
+        "assistant" => Ok(MemoryScopeKind::Assistant),
+        "work" => Ok(MemoryScopeKind::Work),
+        "work_role" => Ok(MemoryScopeKind::WorkRole),
+        "assignment" => Ok(MemoryScopeKind::Assignment),
+        "goal" => Ok(MemoryScopeKind::Goal),
+        "thread" => Ok(MemoryScopeKind::Thread),
+        _ => Err(Error::DbState(format!("未知的记忆作用域：{raw}"))),
+    }
+}
+
+pub(crate) fn memory_status_as_str(status: MemoryStatus) -> &'static str {
+    match status {
+        MemoryStatus::Candidate => "candidate",
+        MemoryStatus::Active => "active",
+        MemoryStatus::Excluded => "excluded",
+        MemoryStatus::NeedsReview => "needs_review",
+        MemoryStatus::Superseded => "superseded",
+        MemoryStatus::Forgotten => "forgotten",
+    }
+}
+
+pub(crate) fn parse_memory_status(raw: &str) -> Result<MemoryStatus> {
+    match raw {
+        "candidate" => Ok(MemoryStatus::Candidate),
+        "active" => Ok(MemoryStatus::Active),
+        "excluded" => Ok(MemoryStatus::Excluded),
+        "needs_review" => Ok(MemoryStatus::NeedsReview),
+        "superseded" => Ok(MemoryStatus::Superseded),
+        "forgotten" => Ok(MemoryStatus::Forgotten),
+        _ => Err(Error::DbState(format!("未知的记忆状态：{raw}"))),
     }
 }
 

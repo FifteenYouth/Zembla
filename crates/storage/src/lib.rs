@@ -12,6 +12,7 @@ pub mod agent;
 pub mod annotations;
 pub mod atomic;
 pub mod attachment;
+pub mod context_pool;
 pub mod db;
 pub mod encoding;
 pub mod error;

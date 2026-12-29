@@ -4,8 +4,12 @@
 //! `docs/redesign/architecture-review.md` 与 `docs/redesign/development-plan.md`。
 
 pub mod capability;
+pub mod compaction;
 pub mod context;
+pub mod editor_protocol;
 pub mod identity;
 pub mod ids;
+pub mod prompt_assembly;
 pub mod runtime;
 pub mod scheduler;
+pub mod skills_memory;

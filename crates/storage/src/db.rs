@@ -33,10 +33,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
         9,
         include_str!("../migrations/0009_harness_runtime_objects.sql"),
     ),
+    (
+        10,
+        include_str!("../migrations/0010_harness_context_pool.sql"),
+    ),
 ];
 
 /// 当前程序支持的最高数据库架构版本。
-pub const LATEST_SCHEMA_VERSION: i32 = 9;
+pub const LATEST_SCHEMA_VERSION: i32 = 10;
 
 /// 持有作品 SQLite 连接的线程安全包装。
 #[derive(Debug)]
