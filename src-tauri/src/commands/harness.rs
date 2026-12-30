@@ -240,6 +240,33 @@ pub struct StudioWorkItemDto {
     pub pinned: bool,
 }
 
+fn scope_kind_snake(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::Studio => "studio",
+        ScopeKind::Work => "work",
+        ScopeKind::WorkInstance => "work_instance",
+        ScopeKind::Assistant => "assistant",
+        ScopeKind::RoleTemplate => "role_template",
+        ScopeKind::WorkRole => "work_role",
+        ScopeKind::Assignment => "assignment",
+        ScopeKind::WorkflowRun => "workflow_run",
+        ScopeKind::Step => "step",
+        ScopeKind::Thread => "thread",
+    }
+}
+
+fn memory_scope_kind_snake(kind: MemoryScopeKind) -> &'static str {
+    match kind {
+        MemoryScopeKind::Author => "author",
+        MemoryScopeKind::Assistant => "assistant",
+        MemoryScopeKind::Work => "work",
+        MemoryScopeKind::WorkRole => "work_role",
+        MemoryScopeKind::Assignment => "assignment",
+        MemoryScopeKind::Goal => "goal",
+        MemoryScopeKind::Thread => "thread",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SkillItemDto {
     pub owner_scope_id: String,
@@ -251,6 +278,8 @@ pub struct SkillItemDto {
     pub command_slug: Option<String>,
     pub trigger_mode: String,
     pub enabled: bool,
+    pub required: bool,
+    pub priority: i32,
     pub revision: u32,
 }
 
@@ -426,6 +455,8 @@ pub struct CreateWorkflowStepInput {
     pub title: String,
     pub work_role_id: Option<String>,
     pub assignment_id: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 fn role_to_dto(r: WorkRole) -> WorkRoleDto {
@@ -480,10 +511,12 @@ pub async fn harness_studio_overview(
                 description: s.definition.description,
                 source_kind: s.definition.source_kind,
                 owner_scope_id: s.definition.owner_scope.id,
-                owner_scope_kind: format!("{:?}", s.definition.owner_scope.kind).to_lowercase(),
+                owner_scope_kind: scope_kind_snake(s.definition.owner_scope.kind).to_owned(),
                 command_slug: s.definition.command_slug,
                 trigger_mode: "on_demand".into(),
                 enabled: s.source_enabled,
+                required: false,
+                priority: 0,
                 revision: u32::try_from(s.definition.revision.value()).unwrap_or(1),
             })
             .collect();
@@ -492,7 +525,7 @@ pub async fn harness_studio_overview(
             .into_iter()
             .map(|m| MemoryItemDto {
                 id: m.entry.id.as_str().to_owned(),
-                scope_kind: format!("{:?}", m.entry.scope_kind).to_lowercase(),
+                scope_kind: memory_scope_kind_snake(m.entry.scope_kind).to_owned(),
                 owner_id: m.entry.owner_id,
                 topic: m.entry.topic,
                 statement: m.entry.statement,
@@ -657,6 +690,8 @@ pub async fn harness_save_studio_skill(
             command_slug: entry.definition.command_slug,
             trigger_mode: "on_demand".into(),
             enabled: true,
+            required: false,
+            priority: 0,
             revision: 1,
         })
     })
@@ -921,10 +956,12 @@ pub async fn harness_work_overview(
                 description: format!("绑定目标：{:?}", b.target_scope.kind),
                 source_kind: "work_binding".into(),
                 owner_scope_id: b.target_scope.id,
-                owner_scope_kind: format!("{:?}", b.target_scope.kind).to_lowercase(),
+                owner_scope_kind: scope_kind_snake(b.target_scope.kind).to_owned(),
                 command_slug: None,
                 trigger_mode: format!("{:?}", b.trigger_mode).to_lowercase(),
                 enabled: b.enabled,
+                required: b.required,
+                priority: b.priority,
                 revision: u32::try_from(b.skill_revision.value()).unwrap_or(1),
             })
             .collect();
@@ -933,7 +970,7 @@ pub async fn harness_work_overview(
             .into_iter()
             .map(|m| MemoryItemDto {
                 id: m.entry.id.as_str().to_owned(),
-                scope_kind: format!("{:?}", m.entry.scope_kind).to_lowercase(),
+                scope_kind: memory_scope_kind_snake(m.entry.scope_kind).to_owned(),
                 owner_id: m.entry.owner_id,
                 topic: m.entry.topic,
                 statement: m.entry.statement,
@@ -973,11 +1010,12 @@ pub async fn harness_work_overview(
     .await
 }
 
-/// 在当前作品创建一条新的自定义岗位（不绑定旧固定区域）。
+/// 在指定可写作品创建一条新的自定义岗位（严格校验目标作品 ID 与可写性）。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_create_work_role(
     services: State<'_, WorkServices>,
+    expected_work_id: String,
     name: String,
     kind: String,
     responsibilities: String,
@@ -997,7 +1035,7 @@ pub async fn harness_create_work_role(
         .map(WorkRoleId::parse)
         .transpose()
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
-    let (_, db, _, work_id) = active_work_handle(&services)?;
+    let (_, db, work_id, _, _) = desk_session(&services, &expected_work_id, true)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         let role = WorkRole {
@@ -1023,18 +1061,33 @@ pub async fn harness_create_work_role(
     .await
 }
 
-/// 更新当前作品的岗位名称、职责、交付要求、系统提示与汇报上级。
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct UpdateWorkRoleCommandInput {
+    pub expected_work_id: String,
+    pub role_id: String,
+    pub name: String,
+    pub responsibilities: String,
+    pub deliverable_spec: String,
+    pub custom_prompt: String,
+    pub parent_work_role_id: Option<String>,
+}
+
+/// 更新指定可写作品的岗位名称、职责、交付要求、系统提示与汇报上级。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_update_work_role(
     services: State<'_, WorkServices>,
-    role_id: String,
-    name: String,
-    responsibilities: String,
-    deliverable_spec: String,
-    custom_prompt: String,
-    parent_work_role_id: Option<String>,
+    input: UpdateWorkRoleCommandInput,
 ) -> Result<WorkRoleDto, AppError> {
+    let UpdateWorkRoleCommandInput {
+        expected_work_id,
+        role_id,
+        name,
+        responsibilities,
+        deliverable_spec,
+        custom_prompt,
+        parent_work_role_id,
+    } = input;
     let parsed_role = WorkRoleId::parse(role_id)
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
     let parsed_parent = parent_work_role_id
@@ -1042,7 +1095,7 @@ pub async fn harness_update_work_role(
         .map(WorkRoleId::parse)
         .transpose()
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
-    let (_, db, _, work_id) = active_work_handle(&services)?;
+    let (_, db, work_id, _, _) = desk_session(&services, &expected_work_id, true)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         let updated = update_work_role(
@@ -1063,11 +1116,12 @@ pub async fn harness_update_work_role(
     .await
 }
 
-/// 为当前作品的指定岗位创建一份助手任职（支持同岗多人独立槽位）。
+/// 为指定可写作品的指定岗位创建一份助手任职（支持同岗多人独立槽位）。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_create_assignment(
     services: State<'_, WorkServices>,
+    expected_work_id: String,
     work_role_id: String,
     assistant_id: String,
     slot_key: String,
@@ -1080,7 +1134,7 @@ pub async fn harness_create_assignment(
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
     let parsed_assistant = AssistantId::parse(assistant_id)
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
-    let (_, db, _, work_id) = active_work_handle(&services)?;
+    let (_, db, work_id, _, _) = desk_session(&services, &expected_work_id, true)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         let asg = zembla_core::harness::identity::Assignment {
@@ -1113,18 +1167,31 @@ pub async fn harness_create_assignment(
     .await
 }
 
-/// 创建一条可持久恢复的 `WorkflowRun` 及步骤列表。
+/// 创建一条可持久恢复的 `WorkflowRun` 及步骤列表（校验目标作品与可写性，并保留话题/目标/依赖关联）。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_create_workflow_run(
     services: State<'_, WorkServices>,
+    expected_work_id: String,
     goal_text: String,
     steps: Vec<CreateWorkflowStepInput>,
+    thread_id: Option<String>,
+    goal_id: Option<String>,
 ) -> Result<WorkflowRunDto, AppError> {
     if goal_text.trim().is_empty() {
         return Err(AppError::new(ErrorCode::Parse, "任务目标不能为空。"));
     }
-    let (_, db, _, work_id, inst_id, inst_gen) = active_work_session(&services)?;
+    let (_, db, work_id, inst_id, inst_gen) = desk_session(&services, &expected_work_id, true)?;
+    let parsed_thread_id = thread_id
+        .filter(|s| !s.trim().is_empty())
+        .map(zembla_core::harness::ids::ThreadId::parse)
+        .transpose()
+        .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
+    let parsed_goal_id = goal_id
+        .filter(|s| !s.trim().is_empty())
+        .map(zembla_core::harness::ids::GoalId::parse)
+        .transpose()
+        .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         let run_id = WorkflowRunId::generate();
@@ -1135,8 +1202,8 @@ pub async fn harness_create_workflow_run(
             work_instance_generation: inst_gen,
             workflow_definition_id: None,
             definition_revision: None,
-            thread_id: None,
-            goal_id: None,
+            thread_id: parsed_thread_id,
+            goal_id: parsed_goal_id,
             goal_revision: Revision::INITIAL,
             goal_text: goal_text.trim().to_owned(),
             baseline: WorkflowBaseline {
@@ -1164,6 +1231,12 @@ pub async fn harness_create_workflow_run(
                 .map(AssignmentId::parse)
                 .transpose()
                 .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
+            let depends_on = item
+                .depends_on
+                .into_iter()
+                .map(StepId::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
             let step = WorkflowStep {
                 id: StepId::generate(),
                 run_id: run_id.clone(),
@@ -1171,7 +1244,7 @@ pub async fn harness_create_workflow_run(
                 title: item.title,
                 work_role_id: role_id,
                 assignment_id: asg_id,
-                depends_on: vec![],
+                depends_on,
                 status: StepStatus::Pending,
                 wait_reason: None,
                 active_attempt_id: None,
@@ -1204,17 +1277,18 @@ pub async fn harness_create_workflow_run(
     .await
 }
 
-/// 控制工作流运行状态（`pause` / `resume` / `cancel`）。
+/// 控制工作流运行状态（`pause` / `resume` / `cancel`，校验目标作品与可写性）。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_control_run(
     services: State<'_, WorkServices>,
+    expected_work_id: String,
     run_id: String,
     action: String,
 ) -> Result<String, AppError> {
     let parsed_run = WorkflowRunId::parse(run_id)
         .map_err(|err| AppError::new(ErrorCode::Parse, err.to_string()))?;
-    let (_, db, _, work_id, inst_id, inst_gen) = active_work_session(&services)?;
+    let (_, db, work_id, inst_id, inst_gen) = desk_session(&services, &expected_work_id, true)?;
     super::agent::blocking(move || {
         let now = now_iso_stamp();
         match action.as_str() {
@@ -1239,15 +1313,16 @@ pub async fn harness_control_run(
     .await
 }
 
-/// 回答一条可恢复的作者待答问题。
+/// 回答一条可恢复的作者待答问题（校验目标作品与可写性）。
 #[tauri::command]
 #[specta::specta]
 pub async fn harness_answer_question(
     services: State<'_, WorkServices>,
+    expected_work_id: String,
     question_id: String,
     answer_text: String,
 ) -> Result<(), AppError> {
-    let (_, db, _, work_id) = active_work_handle(&services)?;
+    let (_, db, work_id, _, _) = desk_session(&services, &expected_work_id, true)?;
     super::agent::blocking(move || {
         answer_open_question(&db, &work_id, &question_id, &answer_text, &now_iso_stamp())?;
         Ok(())
@@ -2068,7 +2143,7 @@ pub async fn harness_finish_step_attempt(
         let mut accepted_artifact_id: Option<ArtifactId> = None;
 
         match outcome.as_str() {
-            "accepted" | "completed" => {
+            "accepted" | "completed" | "awaiting_review" => {
                 if attempt.status == AttemptStatus::Requesting {
                     let _ = transition_attempt_status(
                         &db,
@@ -2078,6 +2153,13 @@ pub async fn harness_finish_step_attempt(
                         &now,
                     )?;
                 }
+                let has_evidence = !evidence_ids.is_empty();
+                let is_verification_kind = matches!(
+                    artifact_kind.as_deref(),
+                    Some("review" | "audit" | "research" | "plan")
+                );
+                let hold_for_review =
+                    outcome == "awaiting_review" || (is_verification_kind && !has_evidence);
                 if let Some(content_raw) = artifact_content_json {
                     let content: serde_json::Value = serde_json::from_str(&content_raw)
                         .unwrap_or_else(|_| serde_json::json!({ "text": content_raw }));
@@ -2138,7 +2220,7 @@ pub async fn harness_finish_step_attempt(
                         updated_at: &now,
                     },
                 )?;
-                if outcome == "completed" {
+                if (outcome == "completed" || outcome == "accepted") && !hold_for_review {
                     let _ = transition_step_status(
                         &db,
                         &work_id,
@@ -2186,12 +2268,12 @@ pub async fn harness_finish_step_attempt(
             _ => {
                 return Err(AppError::new(
                     ErrorCode::Parse,
-                    "不支持的尝试结束状态（支持 accepted / completed / rejected / failed / interrupted）。",
+                    "不支持的尝试结束状态（支持 accepted / completed / awaiting_review / rejected / failed / interrupted）。",
                 ));
             }
         }
 
-        // 若该运行下全部步骤都已完成，推进运行至 Reviewing / Completed
+        // 若该运行下全部步骤都已完成，推进运行至 Reviewing / Completed；若仅待审则停在 Reviewing
         let steps = list_workflow_steps(&db, &parsed_run)?;
         if !steps.is_empty() && steps.iter().all(|s| s.status == StepStatus::Completed) {
             if let Some(run) = get_workflow_run(&db, &work_id, &parsed_run)? {
@@ -2211,6 +2293,18 @@ pub async fn harness_finish_step_attempt(
                     WorkflowRunStatus::Completed,
                     &now,
                 )?;
+            }
+        } else if !steps.is_empty() && steps.iter().any(|s| s.status == StepStatus::AwaitingReview) {
+            if let Some(run) = get_workflow_run(&db, &work_id, &parsed_run)? {
+                if run.status == WorkflowRunStatus::Running {
+                    let _ = transition_workflow_run_status(
+                        &db,
+                        &work_id,
+                        &parsed_run,
+                        WorkflowRunStatus::Reviewing,
+                        &now,
+                    )?;
+                }
             }
         }
 

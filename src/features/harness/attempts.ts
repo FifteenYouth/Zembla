@@ -20,6 +20,8 @@ export const attemptSchema = z.object({
       rawArgs: z.string(),
       argsSummary: z.string(),
       risk: z.string(),
+      reviewReason: z.string().optional(),
+      approvalDecisionId: z.string().optional(),
     })
     .nullable()
     .default(null),

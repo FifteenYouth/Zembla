@@ -660,7 +660,11 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
               <select
                 aria-label={t.memoryOwner}
                 value={memScope}
-                onChange={(e) => setMemScope(e.target.value as typeof memScope)}
+                onChange={(e) => {
+                  const next = e.target.value as typeof memScope;
+                  setMemScope(next);
+                  setOwner("");
+                }}
               >
                 <option value="author">{t.memoryLayers.author}</option>
                 <option value="assistant">{t.memoryLayers.assistant}</option>
@@ -682,6 +686,72 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
                       {p.display_name}
                     </option>
                   ))}
+                </select>
+              )}
+              {memScope === "work_role" && id !== studioId && (
+                <select
+                  aria-label={t.memoryLayers.work_role}
+                  required
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                >
+                  <option value="">{t.memoryLayers.work_role}</option>
+                  {(h.workOverviews[id]?.roles ?? [])
+                    .filter((r) => r.status === "active")
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                </select>
+              )}
+              {memScope === "assignment" && id !== studioId && (
+                <select
+                  aria-label={t.memoryLayers.assignment}
+                  required
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                >
+                  <option value="">{t.memoryLayers.assignment}</option>
+                  {(h.workOverviews[id]?.assignments ?? [])
+                    .filter((a) => a.status === "active")
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.display_alias || a.slot_key}
+                      </option>
+                    ))}
+                </select>
+              )}
+              {memScope === "goal" && id !== studioId && (
+                <select
+                  aria-label={t.memoryLayers.goal}
+                  required
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                >
+                  <option value="">{t.memoryLayers.goal}</option>
+                  {(h.workOverviews[id]?.runs ?? []).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.goal_text}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {memScope === "thread" && id !== studioId && (
+                <select
+                  aria-label={t.memoryLayers.thread}
+                  required
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                >
+                  <option value="">{t.memoryLayers.thread}</option>
+                  {Object.values(useDesk.getState().tickets)
+                    .filter((tk) => tk.req.workId === id)
+                    .map((tk) => (
+                      <option key={tk.req.id} value={tk.req.id}>
+                        {tk.title || tk.goal || tk.req.id}
+                      </option>
+                    ))}
                 </select>
               )}
             </div>

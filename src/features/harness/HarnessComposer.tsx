@@ -301,7 +301,16 @@ export function HarnessComposer({
   }
   function intervene(append: boolean) {
     if (!item || !ready || loading || missingVision) return;
-    const packet = { text, attachments };
+    const packet = {
+      text,
+      attachments,
+      ...(model?.route ? { route: model.route } : {}),
+      permission,
+      vision: Boolean(model?.advanced.supports_vision),
+      windowTokens: model?.advanced.context_window_tokens ?? null,
+      reservedOutput: model?.advanced.max_output_tokens ?? null,
+      threshold: model?.advanced.auto_compact_threshold ?? null,
+    };
     patch(item.req.id, {
       draft: "",
       attachments: [],
@@ -371,6 +380,23 @@ export function HarnessComposer({
                 return (
                   <div key={key + i}>
                     {p.text || p.attachments.map((v) => v.name).join(" ")}
+                    {(p.route || p.permission) && (
+                      <small className="ml-1 opacity-70">
+                        {[
+                          p.route ? `${p.route.model} · ${a.efforts[p.route.effort]}` : "",
+                          p.permission
+                            ? {
+                                strict: t.permissionStrict,
+                                auto: t.permissionAuto,
+                                full: t.permissionFull,
+                              }[p.permission]
+                            : "",
+                          key === "additions" ? "待送达" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                    )}
                     <button type="button" onClick={remove}>
                       {t.remove}
                     </button>

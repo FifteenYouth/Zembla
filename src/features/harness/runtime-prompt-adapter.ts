@@ -124,6 +124,8 @@ export interface BuildRuntimePromptParams {
   evidenceSummary?: string | null;
   evidenceVersion?: string | null;
   windowTokens?: number;
+  reservedOutputTokens?: number;
+  softThresholdPercent?: number;
 }
 
 function normalizeMemoryScope(raw: string): RuntimeMemoryItem["scopeKind"] {
@@ -173,10 +175,11 @@ export function resolveScopedSkills(params: {
   const { skills, workId, roleId, assignmentId, explicitSkillIds, loadedSkillBodies } = params;
   const dedup = new Map<string, HarnessSkillItem>();
 
+  const normalizeSkillScope = (raw: string) =>
+    raw.replace("workrole", "work_role").replace("roletemplate", "role_template");
+
   for (const s of skills) {
-    const scope = s.owner_scope_kind
-      .replace("workrole", "work_role")
-      .replace("roletemplate", "role_template");
+    const scope = normalizeSkillScope(s.owner_scope_kind);
     const targets: Record<string, string | null | undefined> = {
       studio: params.studioId,
       assistant: params.assistantId,
@@ -198,8 +201,9 @@ export function resolveScopedSkills(params: {
       continue;
     }
     const key = s.id;
+    const normalizedItem: HarnessSkillItem = { ...s, owner_scope_kind: scope };
     const existing = dedup.get(key);
-    // 同一个稳定 ID 优先更具体的绑定，名称不参与去重。
+    // 同一个稳定 ID 优先更具体的绑定（使用规范化后的作用域），名称不参与去重。
     const scopeRank = (k: string) =>
       k === "task" || k === "step"
         ? 5
@@ -212,40 +216,47 @@ export function resolveScopedSkills(params: {
               : 1;
     if (
       !existing ||
-      scopeRank(s.owner_scope_kind) > scopeRank(existing.owner_scope_kind) ||
-      (scopeRank(s.owner_scope_kind) === scopeRank(existing.owner_scope_kind) &&
-        s.revision > existing.revision)
+      scopeRank(normalizedItem.owner_scope_kind) > scopeRank(existing.owner_scope_kind) ||
+      (scopeRank(normalizedItem.owner_scope_kind) === scopeRank(existing.owner_scope_kind) &&
+        normalizedItem.revision > existing.revision)
     ) {
-      dedup.set(key, s);
+      dedup.set(key, normalizedItem);
     }
   }
 
-  return [...dedup.values()]
-    .sort(
-      (a, b) =>
-        Number(explicitSkillIds?.has(b.id) ?? false) - Number(explicitSkillIds?.has(a.id) ?? false),
-    )
-    .slice(0, 12)
-    .map((s) => {
-      params.reasons?.push(s.id + " · " + s.owner_scope_kind + " v" + s.revision);
-      const explicit = explicitSkillIds?.has(s.id) ?? false;
-      const loadedBody = loadedSkillBodies?.[s.id];
-      const body = loadedBody
-        ? `${s.description ? `${s.description}\n` : ""}${loadedBody}`
-        : s.description;
-      return {
-        skillId: s.id,
-        revision: s.revision,
-        name: s.name,
-        body,
-        required: s.trigger_mode === "always",
-        explicit,
-        selectionReason: explicit ? "explicit_selected" : `${s.source_kind}:${s.owner_scope_kind}`,
-        ownerWorkId: s.owner_scope_kind === "work" ? workId : null,
-        disclosureChapterOrder: null,
-        containsSpoilerContext: false,
-      };
-    });
+  const isReq = (s: HarnessSkillItem) => Boolean(s.required || s.trigger_mode === "always");
+  const sorted = [...dedup.values()].sort((a, b) => {
+    const reqDiff = Number(isReq(b)) - Number(isReq(a));
+    if (reqDiff !== 0) return reqDiff;
+    const expDiff =
+      Number(explicitSkillIds?.has(b.id) ?? false) - Number(explicitSkillIds?.has(a.id) ?? false);
+    if (expDiff !== 0) return expDiff;
+    return (b.priority ?? 0) - (a.priority ?? 0);
+  });
+  const requiredItems = sorted.filter(isReq);
+  const optionalItems = sorted.filter((s) => !isReq(s));
+  const selected = [...requiredItems, ...optionalItems.slice(0, Math.max(0, 12 - requiredItems.length))];
+
+  return selected.map((s) => {
+    params.reasons?.push(s.id + " · " + s.owner_scope_kind + " v" + s.revision);
+    const explicit = explicitSkillIds?.has(s.id) ?? false;
+    const loadedBody = loadedSkillBodies?.[s.id];
+    const body = loadedBody
+      ? `${s.description ? `${s.description}\n` : ""}${loadedBody}`
+      : s.description;
+    return {
+      skillId: s.id,
+      revision: s.revision,
+      name: s.name,
+      body,
+      required: isReq(s),
+      explicit,
+      selectionReason: explicit ? "explicit_selected" : `${s.source_kind}:${s.owner_scope_kind}`,
+      ownerWorkId: s.owner_scope_kind === "work" ? workId : null,
+      disclosureChapterOrder: null,
+      containsSpoilerContext: false,
+    };
+  });
 }
 
 export function buildLiveRuntimePrompt(params: BuildRuntimePromptParams): AssembledRuntimePrompt {
@@ -470,9 +481,9 @@ export function buildLiveRuntimePrompt(params: BuildRuntimePromptParams): Assemb
     handoff: params.handoff ?? null,
     window: {
       windowTokens: params.windowTokens ?? 64_000,
-      reservedOutputTokens: 4_096,
+      reservedOutputTokens: params.reservedOutputTokens ?? 4_096,
       safetyMarginTokens: 1_024,
-      softThresholdPercent: 80,
+      softThresholdPercent: params.softThresholdPercent ?? 80,
     },
   });
 }

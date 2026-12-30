@@ -183,6 +183,7 @@ const agentChangeSchema = z.object({
   after: z.string().nullable(),
   diff: z.string().nullable().optional(),
   target_path: z.string().nullable().optional(),
+  preview_hash: z.string().optional(),
   recovery_blocked: z.boolean().optional(),
 });
 const agentDirectoryEntrySchema = z.object({
@@ -669,7 +670,10 @@ const agentStreamChunkSchema = z.discriminatedUnion("kind", [
 ]);
 export const agentComplete = async (
   input: string,
-  preferences: AgentSession["preferences"] & {onUsage?: (receipt: UsageReceipt) => void},
+  preferences: AgentSession["preferences"] & {
+    onUsage?: (receipt: UsageReceipt) => void;
+    usage_scope?: { work_id: string; area: string; session_id: string; through_seq: number } | null;
+  },
   onText: (text: string) => void,
   onReasoning?: (text: string) => void,
   signal?: AbortSignal,
@@ -873,8 +877,27 @@ export const agentApplyChange = async (
   area: string,
   changeId: string,
   approval: AgentApproval,
+  expectedPath?: string | null,
+  expectedPreviewHash?: string | null,
+  changeSetId?: string | null,
 ) =>
-  z.string().parse(await call(() => commands.agentApplyChange(workId, area, changeId, approval)));
+  z.string().parse(
+    await call(() =>
+      commands.agentApplyChange(
+        workId,
+        area,
+        changeId,
+        approval,
+        expectedPath != null || expectedPreviewHash != null || changeSetId != null
+          ? {
+              expected_path: expectedPath ?? null,
+              expected_preview_hash: expectedPreviewHash ?? null,
+              change_set_id: changeSetId ?? null,
+            }
+          : null,
+      ),
+    ),
+  );
 export const agentDiscardChange = (changeId: string) =>
   call(() => commands.agentDiscardChange(changeId));
 export const agentSearchWorkDecisions = async (workId: string, query: string) =>
@@ -1509,7 +1532,7 @@ const harnessStudioWorkSchema = z.object({
 export type HarnessStudioWork = z.infer<typeof harnessStudioWorkSchema>;
 
 const harnessSkillItemSchema = z.object({
-  owner_scope_id:z.string().optional(),
+  owner_scope_id: z.string().optional(),
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -1518,6 +1541,8 @@ const harnessSkillItemSchema = z.object({
   command_slug: z.string().nullable(),
   trigger_mode: z.string(),
   enabled: z.boolean(),
+  required: z.boolean().optional(),
+  priority: z.number().int().optional(),
   revision: z.number().int(),
 });
 export type HarnessSkillItem = z.infer<typeof harnessSkillItemSchema>;
@@ -1747,6 +1772,7 @@ export const harnessWorkOverview = async () =>
   harnessWorkOverviewSchema.parse(await call(() => commands.harnessWorkOverview()));
 
 export const harnessCreateWorkRole = async (
+  expectedWorkId: string,
   name: string,
   kind: "editor_in_chief" | "standard",
   responsibilities: string,
@@ -1756,6 +1782,7 @@ export const harnessCreateWorkRole = async (
   harnessWorkRoleSchema.parse(
     await call(() =>
       commands.harnessCreateWorkRole(
+        expectedWorkId,
         name,
         kind,
         responsibilities,
@@ -1766,6 +1793,7 @@ export const harnessCreateWorkRole = async (
   );
 
 export const harnessUpdateWorkRole = async (
+  expectedWorkId: string,
   roleId: string,
   name: string,
   responsibilities: string,
@@ -1775,18 +1803,20 @@ export const harnessUpdateWorkRole = async (
 ) =>
   harnessWorkRoleSchema.parse(
     await call(() =>
-      commands.harnessUpdateWorkRole(
-        roleId,
+      commands.harnessUpdateWorkRole({
+        expected_work_id: expectedWorkId,
+        role_id: roleId,
         name,
         responsibilities,
-        deliverableSpec,
-        customPrompt,
-        parentWorkRoleId,
-      ),
+        deliverable_spec: deliverableSpec,
+        custom_prompt: customPrompt,
+        parent_work_role_id: parentWorkRoleId,
+      }),
     ),
   );
 
 export const harnessCreateAssignment = async (
+  expectedWorkId: string,
   workRoleId: string,
   assistantId: string,
   slotKey: string,
@@ -1794,30 +1824,55 @@ export const harnessCreateAssignment = async (
 ) =>
   harnessAssignmentSchema.parse(
     await call(() =>
-      commands.harnessCreateAssignment(workRoleId, assistantId, slotKey, displayAlias),
+      commands.harnessCreateAssignment(
+        expectedWorkId,
+        workRoleId,
+        assistantId,
+        slotKey,
+        displayAlias,
+      ),
     ),
   );
 
 export const harnessCreateWorkflowRun = async (
+  expectedWorkId: string,
   goalText: string,
   steps: {
     step_key: string;
     title: string;
     work_role_id: string | null;
     assignment_id: string | null;
+    depends_on?: string[];
   }[],
+  threadId: string | null = null,
+  goalId: string | null = null,
 ) =>
   harnessWorkflowRunSchema.parse(
-    await call(() => commands.harnessCreateWorkflowRun(goalText, steps)),
+    await call(() =>
+      commands.harnessCreateWorkflowRun(
+        expectedWorkId,
+        goalText,
+        steps.map((s) => ({ ...s, depends_on: s.depends_on ?? [] })),
+        threadId,
+        goalId,
+      ),
+    ),
   );
 
 export const harnessControlRun = async (
+  expectedWorkId: string,
   runId: string,
   action: "pause" | "resume" | "cancel",
-) => z.string().parse(await call(() => commands.harnessControlRun(runId, action)));
+) => z.string().parse(await call(() => commands.harnessControlRun(expectedWorkId, runId, action)));
 
-export const harnessAnswerQuestion = (questionId: string, answerText: string) =>
-  call(() => commands.harnessAnswerQuestion(questionId, answerText)).then(() => undefined);
+export const harnessAnswerQuestion = (
+  expectedWorkId: string,
+  questionId: string,
+  answerText: string,
+) =>
+  call(() => commands.harnessAnswerQuestion(expectedWorkId, questionId, answerText)).then(
+    () => undefined,
+  );
 
 export const harnessPreviewMigration = async () =>
   harnessMigrationPreviewSchema.parse(await call(() => commands.harnessPreviewMigration()));

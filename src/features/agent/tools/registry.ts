@@ -53,6 +53,8 @@ export const toolArgs = {
       path: pathSchema,
       start_line: z.number().int().min(1).optional(),
       end_line: z.number().int().min(1).optional(),
+      char_offset: z.number().int().min(0).optional(),
+      max_chars: z.number().int().min(200).max(16_000).optional(),
     })
     .strict(),
   search_text: z
@@ -349,7 +351,7 @@ export const toolRegistry: Record<ToolName, ToolSpec> = {
     risk: "read_only",
     areas: nonPreferenceAreas,
     description:
-      "Read a Markdown document (or a Forge workbench file under 工作台/, such as .forge.json, forge.json, data.json, view.html, or .board.json) by full work-relative path. Supports optional 1-based start_line and end_line for large files (up to 2 MiB). Always returns full-file base_hash and frontmatter entry_refs.",
+      "Read a Markdown document (or a Forge workbench file under 工作台/, such as .forge.json, forge.json, data.json, view.html, or .board.json) by full work-relative path. Supports optional 1-based start_line/end_line and char_offset/max_chars for very long single lines. Always returns full-file base_hash and frontmatter entry_refs.",
   },
   search_text: {
     name: "search_text",

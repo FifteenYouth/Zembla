@@ -221,8 +221,8 @@ export function mapStatusToAuthorStage(status: string): AuthorLifecycleStage {
     case "reviewing":
     case "awaiting_review":
     case "applied":
-      return "executed";
     case "completed":
+      return "executed";
     case "accepted":
       return "accepted";
     default:
@@ -606,7 +606,14 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   ) {
     set({ loading: true, error: "" });
     try {
-      await harnessCreateWorkRole(name, kind, responsibilities, deliverableSpec, parentWorkRoleId);
+      await harnessCreateWorkRole(
+        workId,
+        name,
+        kind,
+        responsibilities,
+        deliverableSpec,
+        parentWorkRoleId,
+      );
       await get().loadWork(workId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
@@ -627,6 +634,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
     set({ loading: true, error: "" });
     try {
       await harnessUpdateWorkRole(
+        workId,
         roleId,
         name,
         responsibilities,
@@ -645,7 +653,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   async addAssignment(workId, workRoleId, assistantId, slotKey, displayAlias) {
     set({ loading: true, error: "" });
     try {
-      await harnessCreateAssignment(workRoleId, assistantId, slotKey, displayAlias);
+      await harnessCreateAssignment(workId, workRoleId, assistantId, slotKey, displayAlias);
       await get().loadWork(workId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
@@ -666,6 +674,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
       let chief = existingRoles.find((r) => r.kind === "editor_in_chief");
       if (!chief) {
         chief = await harnessCreateWorkRole(
+          workId,
           "主编",
           "editor_in_chief",
           "统筹创作目标、核对基本岗位与分工、汇总审读并向作者交付。",
@@ -677,6 +686,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
       let architect = existingRoles.find((r) => r.name.includes("架构"));
       if (!architect) {
         architect = await harnessCreateWorkRole(
+          workId,
           "架构师",
           "standard",
           "梳理章节结构、人物动机、世界设定与时间线连续性。",
@@ -688,6 +698,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
       let writer = existingRoles.find((r) => r.name.includes("主笔"));
       if (!writer) {
         writer = await harnessCreateWorkRole(
+          workId,
           "主笔",
           "standard",
           "把确认的场景意图写成可直接阅读的正文，保持本书叙述声音。",
@@ -705,7 +716,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
           (a) => a.status === "active" && a.id === studio?.default_assistant_id,
         );
         if (folio) {
-          await harnessCreateAssignment(chief.id, folio.id, "chief", null);
+          await harnessCreateAssignment(workId, chief.id, folio.id, "chief", null);
         }
       }
 
@@ -719,7 +730,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
           await get().loadStudio();
           studio = get().studio;
         }
-        await harnessCreateAssignment(architect.id, mio.id, "main-arc", null);
+        await harnessCreateAssignment(workId, architect.id, mio.id, "main-arc", null);
       }
 
       if (!currentAssignments.some((a) => a.work_role_id === writer.id)) {
@@ -731,7 +742,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
           );
           await get().loadStudio();
         }
-        await harnessCreateAssignment(writer.id, haru.id, "main-draft", null);
+        await harnessCreateAssignment(workId, writer.id, haru.id, "main-draft", null);
       }
 
       await get().loadWork(workId);
@@ -1027,7 +1038,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
           assignment_id: null,
         },
       ];
-      const receipt = await harnessCreateWorkflowRun(goalText, defaultSteps);
+      const receipt = await harnessCreateWorkflowRun(workId, goalText, defaultSteps);
       await get().loadWork(workId);
       return receipt.id;
     } catch (err) {
@@ -1041,7 +1052,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   async controlRun(workId, runId, action) {
     set({ loading: true, error: "" });
     try {
-      await harnessControlRun(runId, action);
+      await harnessControlRun(workId, runId, action);
       await get().loadWork(workId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
@@ -1053,7 +1064,7 @@ export const useHarnessStore = create<HarnessStoreState>((set, get) => ({
   async answerQuestion(workId, questionId, answerText) {
     set({ loading: true, error: "" });
     try {
-      await harnessAnswerQuestion(questionId, answerText);
+      await harnessAnswerQuestion(workId, questionId, answerText);
       await get().loadWork(workId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });

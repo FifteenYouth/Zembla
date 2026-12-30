@@ -679,6 +679,7 @@ export function App({
     proposal: AgentChange,
     approval: AgentApproval,
     signal?: AbortSignal,
+    changeSetId?: string,
   ) {
     const request = agentWriteQueue.current.then(async () => {
       signal?.throwIfAborted();
@@ -693,7 +694,15 @@ export function App({
         if (affectsCurrent && (editor.dirty || editor.saving || editor.composing)) {
           throw new Error(zhCN.agent.saveFirst);
         }
-        const path = await agentApplyChange(work.id, area, proposal.id, approval);
+        const path = await agentApplyChange(
+          work.id,
+          area,
+          proposal.id,
+          approval,
+          proposal.path,
+          proposal.preview_hash ?? null,
+          changeSetId ?? null,
+        );
         if (workRef.current !== work) return;
         const guidesPrefix = `${tf.folders.guide.toLowerCase()}/`;
         if (
@@ -1040,12 +1049,13 @@ export function App({
       folders={chatWorkId === studioId ? [] : (folderState.folders ?? [])}
       organize={organizeWork}
       area={(path) => inferAreaFromPath(folderState.folders, path)}
-      apply={(area, p, signal) =>
+      apply={(area, p, signal, changeSetId) =>
         applyAgentChange(
           area,
           p,
           p.kind === "trash" ? { kind: "trash", confirmed_path: p.path } : { kind: "write" },
           signal,
+          changeSetId,
         )
       }
       goal={(text) => {
@@ -1511,7 +1521,7 @@ export function App({
               id: staffingModalWork.workId,
               title: staffingModalWork.title,
               path: staffingModalWork.path,
-              read_only: work?.id === staffingModalWork.workId ? work.read_only : false,
+              read_only: work?.id === staffingModalWork.workId ? work.read_only : true,
               recent_saved: true,
             }}
             onBackToChat={() => setStaffingModalWork(null)}

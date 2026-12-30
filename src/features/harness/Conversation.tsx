@@ -49,8 +49,10 @@ import {
   decideToolApproval,
   discardDeskChange,
   halt,
+  parseSlashPacket,
   reconcileDeskTicketWrites,
   stopBranch,
+  stricterPermission,
   studioId,
   useDesk,
   type Ticket,
@@ -79,7 +81,12 @@ type Props = {
     line?: number,
   ) => Promise<{ opened: boolean; error?: string | undefined }>;
   area: (path: string) => WorkspaceArea;
-  apply: (area: WorkspaceArea, p: AgentChange, signal?: AbortSignal) => Promise<void>;
+  apply: (
+    area: WorkspaceArea,
+    p: AgentChange,
+    signal?: AbortSignal,
+    changeSetId?: string,
+  ) => Promise<void>;
   goal: (text: string) => void;
   forge: (title: string, path: string | null) => void;
 };
@@ -404,10 +411,35 @@ function Topic({
         .finally(() => setOrganizing(false));
       return;
     }
-    const plan = /^\/plan(?:\s|$)/.test(text);
-    const instruction = plan ? text.slice(5).trim() : text;
-    if (!plan && text.startsWith("/") && !/^\/goal(?:\s|$)/.test(text)) {
+    const parsedCmd = parseSlashPacket(text);
+    const plan = parsedCmd.kind === "plan";
+    const instruction = plan ? parsedCmd.body : text;
+    if (!plan && text.startsWith("/") && parsedCmd.kind !== "goal") {
       setCompactNotice(t.invalidCommand);
+      return;
+    }
+
+    if (parsedCmd.kind === "goal" && parsedCmd.goalAction) {
+      if (workId === studioId || readOnly) {
+        setCompactNotice(t.noBookPermission);
+        return;
+      }
+      const runs = workOverviews[workId]?.runs ?? [];
+      const activeRun =
+        (item?.runId ? runs.find((r) => r.id === item.runId) : undefined) ??
+        runs.find((r) =>
+          parsedCmd.goalAction === "pause"
+            ? r.status === "running" || r.status === "planned"
+            : parsedCmd.goalAction === "resume"
+              ? r.status === "paused"
+              : r.status !== "cancelled" && r.status !== "completed",
+        );
+      if (!activeRun) {
+        setCompactNotice(t.missing);
+        return;
+      }
+      edit("");
+      void useHarnessStore.getState().controlRun(workId, activeRun.id, parsedCmd.goalAction);
       return;
     }
 
@@ -419,9 +451,9 @@ function Topic({
       !retry &&
       !readOnly &&
       workId !== studioId &&
-      /^\/goal(?:\s|$)/.test(text)
+      parsedCmd.kind === "goal"
     ) {
-      goal(text.slice(5).trim());
+      goal(parsedCmd.body);
       return;
     }
     if (config && item?.restored && !model && options.length) {
@@ -480,10 +512,18 @@ function Topic({
       const createdStepAssignments: Record<string, { roleId: string; assignmentId: string }> = {};
       for (const missing of folioPlan.missingRoles) {
         if (fillPolicy === "existing_only") continue;
-        const assistantId = await addAssistant(
-          missing.suggestedAssistantName,
-          missing.suggestedAssistantInstructions,
-        );
+        // 重试补位时先按显示名复用已存在的活跃助手，避免第二步失败重试后创建重名助手（问题 13）
+        const existingAssistant = useHarnessStore
+          .getState()
+          .studio?.assistants.find(
+            (a) => a.status === "active" && a.display_name === missing.suggestedAssistantName,
+          );
+        const assistantId =
+          existingAssistant?.id ??
+          (await addAssistant(
+            missing.suggestedAssistantName,
+            missing.suggestedAssistantInstructions,
+          ));
         if (!assistantId) throw Error(useHarnessStore.getState().error || t.missing);
         if (useDesk.getState().tickets[id]?.req.workId !== workId) throw Error(t.stale);
         const receipt = await staffRoleIdempotent(
@@ -1360,9 +1400,21 @@ function Topic({
         write={edit}
         send={send}
         resumeQueue={() => {
-          if (!item?.queue[0] || !model?.ready) return;
+          const nextPacket = item?.queue[0];
+          if (!nextPacket) return;
+          const nextRoute = nextPacket.route ?? model?.route;
+          if (!nextRoute) return;
+          const nextPerm = stricterPermission(nextPacket.permission ?? permission, permission);
           patch(id, { queuePaused: false });
-          void advance(id, files, model.route, { ...advanceOpts(), packet: item.queue[0] });
+          void advance(id, files, nextRoute, {
+            ...advanceOpts(),
+            permission: nextPerm,
+            vision: nextPacket.vision ?? model?.advanced.supports_vision ?? false,
+            windowTokens: nextPacket.windowTokens ?? model?.advanced.context_window_tokens ?? null,
+            reservedOutput: nextPacket.reservedOutput ?? model?.advanced.max_output_tokens ?? null,
+            threshold: nextPacket.threshold ?? model?.advanced.auto_compact_threshold ?? null,
+            packet: nextPacket,
+          });
         }}
         attachments={attachments}
         attach={attach}
@@ -1379,7 +1431,12 @@ function Topic({
             }));
         }}
         skill={item?.skill ?? skill}
-        skills={studio?.skills.filter((s) => s.enabled && s.owner_scope_kind === "studio") ?? []}
+        skills={[
+          ...(studio?.skills.filter((s) => s.enabled && s.owner_scope_kind === "studio") ?? []),
+          ...(workOverviews[workId]?.skill_bindings.filter(
+            (s) => s.enabled && s.trigger_mode === "manual",
+          ) ?? []),
+        ]}
         pickSkill={(v) => (item ? patch(id, { skill: v }) : setSkill(v))}
         context={
           <ContextWindowPopover

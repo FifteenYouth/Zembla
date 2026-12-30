@@ -70,6 +70,8 @@ vi.mock("../../ipc/client", async (importOriginal) => {
     agentListSessions: () => Promise.resolve([]),
     agentLoadPapyrus: () => Promise.resolve([]),
     agentListAnnotations: () => Promise.resolve([]),
+    saveDeskThread: () => Promise.resolve(),
+    deskThreads: () => Promise.resolve([]),
     skillTreeGet: () => Promise.resolve({ guides_dir: "指南", root: null }),
     workPosition: () => Promise.resolve(null),
     harnessStudioOverview: mocks.harnessStudioOverview,

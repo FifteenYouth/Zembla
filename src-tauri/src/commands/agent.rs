@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tauri::{AppHandle, State, ipc::Channel};
 use zembla_core::path::WorkPath;
@@ -800,6 +800,7 @@ pub(crate) struct PendingChange {
     change: PendingAction,
     work_id: String,
     instance_generation: u64,
+    preview_hash: String,
     db: Weak<WorkDb>,
 }
 
@@ -935,6 +936,7 @@ pub struct AgentChangePreview {
     pub after: Option<String>,
     pub diff: Option<String>,
     pub target_path: Option<String>,
+    pub preview_hash: String,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -1835,7 +1837,6 @@ pub async fn agent_propose_change(
     area: String,
     request: AgentChangeRequest,
 ) -> Result<AgentChangePreview, AppError> {
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let manager = services.manager.clone();
     let pending = services.agent_changes.clone();
     let area = conversation_area(area)?;
@@ -2079,7 +2080,16 @@ pub async fn agent_propose_change(
                 )
             }
         };
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).to_string();
+        let id = zembla_core::harness::ids::ChangeSetId::generate()
+            .as_str()
+            .to_owned();
+        let preview_hash = zembla_core::harness::prompt_assembly::blake3_hex(&format!(
+            "{kind:?}\n{}\n{}\n{}\n{}",
+            file.as_str(),
+            target_path.as_deref().unwrap_or(""),
+            before.as_deref().unwrap_or(""),
+            after.as_deref().unwrap_or(""),
+        ));
         let preview = AgentChangePreview {
             id: id.clone(),
             path: file.to_string(),
@@ -2088,6 +2098,7 @@ pub async fn agent_propose_change(
             after,
             diff,
             target_path,
+            preview_hash: preview_hash.clone(),
         };
         let mut pending = pending.lock().map_err(|_| busy())?;
         pending.retain(|_, proposal| proposal.db.strong_count() != 0);
@@ -2099,12 +2110,20 @@ pub async fn agent_propose_change(
                 change,
                 work_id: work.manifest().id.clone(),
                 instance_generation: work.instance_generation().value(),
+                preview_hash,
                 db: Arc::downgrade(work.db()),
             },
         );
         Ok(preview)
     })
     .await
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct ApplyChangeGuard {
+    pub expected_path: Option<String>,
+    pub expected_preview_hash: Option<String>,
+    pub change_set_id: Option<String>,
 }
 
 #[tauri::command]
@@ -2115,7 +2134,11 @@ pub async fn agent_apply_change(
     area: String,
     change_id: String,
     approval: AgentApproval,
+    guard: Option<ApplyChangeGuard>,
 ) -> Result<String, AppError> {
+    let expected_path = guard.as_ref().and_then(|g| g.expected_path.clone());
+    let expected_preview_hash = guard.as_ref().and_then(|g| g.expected_preview_hash.clone());
+    let change_set_id = guard.as_ref().and_then(|g| g.change_set_id.clone());
     let manager = services.manager.clone();
     let pending = services.agent_changes.clone();
     let area = conversation_area(area)?;
@@ -2133,6 +2156,40 @@ pub async fn agent_apply_change(
                     && proposal.db.ptr_eq(&Arc::downgrade(work.db()))
             })
             .ok_or_else(|| AppError::new(ErrorCode::NotFound, "文稿提议已失效，请重新生成。"))?;
+        if let Some(ref exp_path) = expected_path
+            && proposal.path.as_str() != exp_path
+        {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "提案路径与待确认内容不一致，已拒绝写入。",
+            ));
+        }
+        if let Some(ref exp_hash) = expected_preview_hash
+            && !exp_hash.is_empty()
+            && proposal.preview_hash != *exp_hash
+        {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "预览哈希与待确认提案不一致，已拒绝写入。",
+            ));
+        }
+        if let Some(ref cs_raw) = change_set_id
+            && let Ok(parsed_wid) = zembla_core::harness::ids::WorkId::parse(&work.manifest().id)
+            && let Ok(parsed_cs) = zembla_core::harness::ids::ChangeSetId::parse(cs_raw)
+            && let Ok(Some((cs, _))) = zembla_storage::harness_store::get_change_set_with_payload(
+                work.db(),
+                &parsed_wid,
+                &parsed_cs,
+            )
+            && let Ok(Some(run)) =
+                zembla_storage::harness_store::get_workflow_run(work.db(), &parsed_wid, &cs.run_id)
+            && run.status == zembla_core::harness::runtime::WorkflowRunStatus::Cancelled
+        {
+            return Err(AppError::new(
+                ErrorCode::Conflict,
+                "关联工作流目标已取消，已拒绝写入。",
+            ));
+        }
         let target_area = proposal.area;
         let file = &proposal.path;
         let manifest = work.manifest();
@@ -2213,8 +2270,69 @@ pub async fn agent_apply_change(
                 ));
             }
         };
+        let old_path = file.as_str().to_owned();
         pending.remove(&change_id);
-        Ok(saved.to_string())
+        let saved_str = saved.to_string();
+        if let Ok(parsed_wid) = zembla_core::harness::ids::WorkId::parse(&manifest.id) {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let now = format!("ts-{secs}");
+            if let Err(err) = zembla_storage::context_pool::invalidate_for_changed_path(
+                db,
+                &parsed_wid,
+                &old_path,
+                "agent_apply_change",
+                &now,
+            ) {
+                tracing::warn!(?err, path = %old_path, "刷新共享上下文池失效状态失败");
+            }
+            if saved_str != old_path
+                && let Err(err) = zembla_storage::context_pool::invalidate_for_changed_path(
+                    db,
+                    &parsed_wid,
+                    &saved_str,
+                    "agent_apply_change_target",
+                    &now,
+                )
+            {
+                tracing::warn!(?err, path = %saved_str, "刷新目标路径上下文池失效状态失败");
+            }
+            let title = std::path::Path::new(&saved_str)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| saved_str.clone());
+            let rec_id_hex = zembla_core::harness::prompt_assembly::blake3_hex(&format!(
+                "{}:{saved_str}",
+                parsed_wid.as_str()
+            ));
+            if let Ok(rec_id) = zembla_core::harness::ids::IndexRecordId::parse(format!(
+                "idx_{}",
+                &rec_id_hex[..20.min(rec_id_hex.len())]
+            )) {
+                let record = zembla_core::harness::context::IndexRecord {
+                    id: rec_id,
+                    work_id: parsed_wid.clone(),
+                    record_kind: "document".into(),
+                    canonical_name: title,
+                    aliases: vec![],
+                    source_version: zembla_core::harness::ids::Revision::INITIAL,
+                    stale: false,
+                    updated_at: now,
+                };
+                if let Err(err) = zembla_storage::context_pool::upsert_index_record(
+                    db,
+                    &parsed_wid,
+                    &record,
+                    &saved_str,
+                    None,
+                ) {
+                    tracing::warn!(?err, path = %saved_str, "更新共享上下文池索引失败");
+                }
+            }
+        }
+        Ok(saved_str)
     })
     .await
 }

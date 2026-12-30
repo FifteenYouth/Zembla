@@ -18,6 +18,7 @@ import { zhCN } from "../../i18n/zh-CN";
 import {
   agentComplete,
   agentDiscardChange,
+  agentListDirectory,
   agentReadFile,
   harnessDecideApproval,
   harnessFinishStepAttempt,
@@ -33,7 +34,7 @@ import {
 } from "../../ipc/client";
 import { currentManuscript, useEditorStore } from "../editor/store";
 import type { AgentPermission } from "../agent/harness";
-import { readPermission } from "../agent/permissions";
+import { readPermission, useAgentPermissions } from "../agent/permissions";
 import { toolCallsSchema } from "../agent/tool-calls";
 import {
   estimateTokens,
@@ -61,8 +62,10 @@ import {
   buildDeskToolSchemas,
   evaluateDeskToolPermission,
   executeDeskToolCall,
+  isPathBlockedByCutoff,
   resolveDeskTools,
   summarizeToolArgs,
+  truncateAtCutoffAnchor,
   type DeskToolName,
   type DeskToolReceipt,
   type PendingDeskApproval,
@@ -142,7 +145,104 @@ interface TurnContinuation {
   readOnly: boolean;
 }
 
-export type InputPacket = { text: string; attachments: MessageAttachment[] };
+export type InputPacket = {
+  text: string;
+  attachments: MessageAttachment[];
+  route?: Route | undefined;
+  permission?: AgentPermission | undefined;
+  vision?: boolean | undefined;
+  windowTokens?: number | null | undefined;
+  reservedOutput?: number | null | undefined;
+  threshold?: number | null | undefined;
+  onlyPlan?: boolean | undefined;
+};
+
+function readExplicitPermission(
+  workId: string,
+  area: WorkspaceArea,
+  id: string,
+): AgentPermission | undefined {
+  const { entries } = useAgentPermissions.getState();
+  return (
+    entries[JSON.stringify([workId, area, id])] ?? entries[JSON.stringify([workId, area])]
+  );
+}
+
+const PERMISSION_RANK: Record<AgentPermission, number> = {
+  strict: 3,
+  auto: 2,
+  full: 1,
+};
+
+export function stricterPermission(a: AgentPermission, b: AgentPermission): AgentPermission {
+  return PERMISSION_RANK[a] >= PERMISSION_RANK[b] ? a : b;
+}
+
+export function parseSlashPacket(rawText: string): {
+  kind: "normal" | "plan" | "compact" | "goal" | "organize";
+  body: string;
+  goalAction?: "pause" | "resume" | "cancel";
+} {
+  const trimmed = rawText.trim();
+  if (/^\/plan(?:\s|$)/.test(trimmed)) {
+    return { kind: "plan", body: trimmed.slice(5).trim() };
+  }
+  if (/^\/compact(?:\s|$)/.test(trimmed)) {
+    return { kind: "compact", body: trimmed.slice(8).trim() };
+  }
+  if (/^\/organize(?:\s|$)/.test(trimmed)) {
+    return { kind: "organize", body: trimmed.slice(9).trim() };
+  }
+  if (/^\/goal(?:\s|$)/.test(trimmed)) {
+    const rest = trimmed.slice(5).trim();
+    const lower = rest.toLowerCase();
+    if (lower === "pause" || rest === "暂停") return { kind: "goal", body: "", goalAction: "pause" };
+    if (lower === "resume" || rest === "继续") return { kind: "goal", body: "", goalAction: "resume" };
+    if (lower === "cancel" || rest === "取消") return { kind: "goal", body: "", goalAction: "cancel" };
+    return { kind: "goal", body: rest };
+  }
+  return { kind: "normal", body: rawText };
+}
+
+const IMMUTABLE_CONSTRAINT_RE =
+  /(绝不改动|不要改|不得改动|禁止修改|必须保留|原句保留|千万别改|严禁改动|原封不动|一字不改|不可修改)/;
+
+export function extractImmutableConstraints(text: string): string[] {
+  if (!text || !IMMUTABLE_CONSTRAINT_RE.test(text)) return [];
+  const clauses = text
+    .split(/[\r\n。！？；]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4 && s.length <= 240 && IMMUTABLE_CONSTRAINT_RE.test(s));
+  return [...new Set(clauses)];
+}
+
+export function inferDeliveryKind(
+  goal: string,
+  defaultIntent: InteractionRequest["intent"],
+  hasPath: boolean,
+  hasTurns: boolean,
+): InteractionRequest["intent"] {
+  if (!hasTurns) return defaultIntent;
+  if (hasPath) {
+    if (/(续写|接着写|往后写)/.test(goal)) return "continue";
+    if (/(改一版|重写|改写|润色一版|修改版|交.*候选|换个写法)/.test(goal)) return "rewrite";
+  }
+  return "question";
+}
+
+const VERIFIED_READ_TOOLS = new Set<string>([
+  "read_file",
+  "search_text",
+  "list_files",
+  "list_directory",
+  "get_editor_context",
+  "search_entries",
+  "find_backlinks",
+  "check_links",
+  "extract_material",
+]);
+
+const VERIFICATION_STEP_RE = /(核查|逐章|通读|核对|审读|检查.*章|盘点)/;
 export type Delivery = {
   id: string;
   by: string;
@@ -229,7 +329,12 @@ export interface AdvanceOptions {
   readOnly?: boolean;
   permission?: AgentPermission;
   areaForPath?: (path: string) => WorkspaceArea;
-  applyChange?: (area: WorkspaceArea, change: AgentChange, signal?: AbortSignal) => Promise<void>;
+  applyChange?: (
+    area: WorkspaceArea,
+    change: AgentChange,
+    signal?: AbortSignal,
+    changeSetId?: string,
+  ) => Promise<void>;
   stepTimeoutMs?: number;
   navigate?: (
     path: string,
@@ -512,6 +617,15 @@ export function halt(id: string, state: "paused" | "cancelled") {
     reasoning: "",
     ...(state === "cancelled" ? { pendingApproval: null } : {}),
   });
+  // 级联中止全部活跃子任务（问题 12）
+  const children = Object.values(useDesk.getState().tickets).filter(
+    (child) =>
+      child.parentId === id &&
+      !["done", "accepted", "cancelled", "failed"].includes(child.state),
+  );
+  for (const child of children) {
+    halt(child.req.id, state);
+  }
 }
 
 export function suspendBook(work: string) {
@@ -567,12 +681,6 @@ export function resolveBeatIsolation(req: InteractionRequest, beat: Beat): Isola
     storyCutoffAnchor,
     memoryInheritance,
   };
-}
-
-function isPathBeyondCutoff(relPath: string | null | undefined, cutoff: number | null): boolean {
-  if (!relPath || cutoff === null) return false;
-  const order = inferChapterOrderFromPath(relPath);
-  return order !== null && order > cutoff;
 }
 
 export function assembleBeatContext(
@@ -739,7 +847,7 @@ export function assembleBeatContext(
     : (book?.memories.filter((m) => {
         if (m.status !== "active" || isRevokedId(m.id)) return false;
         if (!isWithinCutoff(m.disclosure_chapter_order)) return false;
-        switch (m.scope_kind) {
+        switch (m.scope_kind.replace("workrole", "work_role")) {
           case "work":
             return m.owner_id === "" || m.owner_id === req.workId;
           case "work_role":
@@ -794,16 +902,30 @@ export function assembleBeatContext(
         }
       : null;
 
-  // 剧情截止点材料裁剪（独立于同行可见性）
-  const materialBlockedByCutoff = isPathBeyondCutoff(req.path, isolation.storyCutoffChapter);
-  const filteredMaterialText = materialBlockedByCutoff
+  // 剧情截止点材料裁剪（独立于同行可见性，支持未编号尾声 fail-closed 与同章锚点截断）
+  const materialBlockedByCutoff = isPathBlockedByCutoff(req.path, isolation.storyCutoffChapter, {
+    strictUnnumbered: req.materialScope === "file" || req.materialScope === "selection",
+  });
+  const baseMaterialText = materialBlockedByCutoff
     ? undefined
     : hasCutoff && req.materialScope === "work" && job.material?.text
       ? job.material.text
           .split(/\r?\n/)
-          .filter((line) => !isPathBeyondCutoff(line, isolation.storyCutoffChapter))
+          .filter(
+            (line) =>
+              !isPathBlockedByCutoff(line, isolation.storyCutoffChapter, {
+                strictUnnumbered: true,
+              }),
+          )
           .join("\n")
       : job.material?.text;
+  const filteredMaterialText =
+    baseMaterialText &&
+    hasCutoff &&
+    isolation.storyCutoffAnchor &&
+    (!req.path || inferChapterOrderFromPath(req.path) === isolation.storyCutoffChapter)
+      ? truncateAtCutoffAnchor(baseMaterialText, isolation.storyCutoffAnchor).text
+      : baseMaterialText;
   const effectiveEvidencePath = materialBlockedByCutoff ? null : req.path;
   const effectiveEvidenceSummary =
     !materialBlockedByCutoff && filteredMaterialText && req.materialScope !== "none"
@@ -839,6 +961,8 @@ export function assembleBeatContext(
     studioId: studio?.studio_id ?? null,
     explicitSkillIds,
     windowTokens: job.windowTokens,
+    reservedOutputTokens: job.reservedOutput,
+    softThresholdPercent: job.threshold,
     loadedSkillBodies,
     toolNames: allowedTools,
     approvalMode: opts.permission ?? "strict",
@@ -907,8 +1031,12 @@ export function assembleBeatContext(
           ),
         }));
 
+  const systemSuffix =
+    assembled.exposedTools.length === 0
+      ? t.context
+      : "你可以调用本次授权的工具读取作品、检索资料或提交受控变更提案；写入前仍遵守当前权限与快照保护。";
   const messages: WireMessage[] = [
-    { role: "system", content: renderAssembledSystemText(assembled) + "\n" + t.context },
+    { role: "system", content: renderAssembledSystemText(assembled) + "\n" + systemSuffix },
     {
       role: "user",
       content: JSON.stringify({
@@ -1226,9 +1354,11 @@ async function executeSingleBeat(params: {
         }
 
         if (known) {
+          const explicitLive = readExplicitPermission(item.req.workId, area, id);
+          const livePerm = explicitLive ? stricterPermission(permission, explicitLive) : permission;
           const currentRoute = job().route;
           const check = await evaluateDeskToolPermission({
-            permission,
+            permission: livePerm,
             toolName,
             parsedArgs,
             goal: job().goal,
@@ -1302,6 +1432,36 @@ async function executeSingleBeat(params: {
           }
         }
 
+        // 运行中立即追加（插话）在执行下一个工具前即时生效，跳过尚未开始的剩余工具（问题 01）
+        if (job().additions.length > 0 && pendingBatch.length >= 0) {
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify({
+              ok: false,
+              skipped: true,
+              reason: "author_steered",
+              notice: "作者已发送新指令，已跳过本批尚未执行的工具。",
+            }),
+          });
+          for (const rest of pendingBatch) {
+            messages.push({
+              role: "tool",
+              tool_call_id: rest.id,
+              content: JSON.stringify({
+                ok: false,
+                skipped: true,
+                reason: "author_steered",
+              }),
+            });
+          }
+          pendingBatch = [];
+          break;
+        }
+        const explicitLiveForExec = readExplicitPermission(item.req.workId, area, id);
+        const livePermForExec = explicitLiveForExec
+          ? stricterPermission(permission, explicitLiveForExec)
+          : permission;
         const res = await executeDeskToolCall({
           researchOnly: item.researchOnly && opts.readOnly !== true,
           signal: ctrl.signal,
@@ -1317,11 +1477,13 @@ async function executeSingleBeat(params: {
           allowedTools,
           blindRead,
           blindCutoffChapter,
+          storyCutoffAnchor: item.req.isolation?.storyCutoffAnchor ?? null,
           readOnly,
         });
         if (!live()) throw new Error("cancelled");
 
         let proposedChange = res.proposedChange;
+        let changeRegistrationFailed = false;
         if (proposedChange) {
           const cur = job();
           if (cur.runId && cur.stepId && cur.attemptId && cur.req.workId !== studioId) {
@@ -1342,14 +1504,33 @@ async function executeSingleBeat(params: {
               });
               proposedChange = { ...proposedChange, changeSetId: cs.id };
             } catch (err) {
+              // 宿主登记失败严格 fail-closed：标为 stale 并阻止确认或自动写入（问题 04）
+              changeRegistrationFailed = true;
               const msg = err instanceof Error ? err.message : String(err);
-              markPersistenceDegraded(id, `变更提案持久化失败：${msg}`);
+              proposedChange = {
+                ...proposedChange,
+                status: "stale",
+                error: `变更提案登记失败，已阻止写入：${msg}`,
+              };
+              res.receipt.status = "failed";
+              res.receipt.ok = false;
+              res.receipt.error = msg;
+              res.receipt.outputSummary = proposedChange.error ?? msg;
+              res.toolMessageContent = JSON.stringify({
+                ok: false,
+                status: "registration_failed",
+                change_id: proposedChange.change.id,
+                path: proposedChange.change.path,
+                error: msg,
+              });
+              markReconcileRequired(id, `变更提案登记失败，已阻止写入：${msg}`, true);
             }
           }
           if (!live()) throw Error("cancelled");
-          // 仅完全模式或自动模式审批通过且宿主提供 applyChange 时自动落盘；严格模式永远留给作者二次确认
+          // 仅完全模式或自动模式审批通过且宿主提供 applyChange、未登记失败时自动落盘；严格模式永远留给作者二次确认
           if (
-            permission !== "strict" &&
+            !changeRegistrationFailed &&
+            livePermForExec !== "strict" &&
             opts.applyChange &&
             (!cur.runId || proposedChange.changeSetId)
           ) {
@@ -1359,6 +1540,7 @@ async function executeSingleBeat(params: {
               pendingChanges: [...job().pendingChanges, proposedChange],
               unknownWriteChangeIds: [...unknownIds],
             });
+            let preWriteSyncBlocked = false;
             if (proposedChange.changeSetId && cur.req.workId !== studioId) {
               await harnessUpdateChangeSet(
                 cur.req.workId,
@@ -1367,79 +1549,133 @@ async function executeSingleBeat(params: {
                 null,
               ).catch((err: unknown) => {
                 const msg = err instanceof Error ? err.message : String(err);
-                markPersistenceDegraded(id, `写入前状态落盘失败：${msg}`);
+                if (isConflictOrStaleError(msg)) {
+                  preWriteSyncBlocked = true;
+                  proposedChange = { ...proposedChange!, status: "stale", error: msg };
+                  res.receipt.status = "failed";
+                  res.receipt.ok = false;
+                  res.receipt.error = msg;
+                  res.toolMessageContent = JSON.stringify({
+                    ok: false,
+                    status: "stale_conflict",
+                    change_id: proposedChange.change.id,
+                    path: proposedChange.change.path,
+                    error: msg,
+                  });
+                  markReconcileRequired(id, `写前状态同步被宿主拒绝：${msg}`, true);
+                } else {
+                  markPersistenceDegraded(id, `写入前状态落盘失败：${msg}`);
+                }
               });
             }
-            try {
-              if (!live()) throw Error("cancelled");
-              await opts.applyChange(proposedChange.area, proposedChange.change, ctrl.signal);
-              let receiptConfirmed = true;
-              if (proposedChange.changeSetId && cur.req.workId !== studioId) {
-                await harnessUpdateChangeSet(
-                  cur.req.workId,
-                  proposedChange.changeSetId,
-                  "applied",
-                  null,
-                ).catch((err: unknown) => {
-                  receiptConfirmed = false;
-                  const msg = err instanceof Error ? err.message : String(err);
-                  markPersistenceDegraded(id, `写入完成但宿主回执更新失败：${msg}`);
-                });
-              }
-              proposedChange = { ...proposedChange, status: "applied", receiptConfirmed };
-              res.receipt.status = "applied";
-              res.receipt.outputSummary = `已写入并创建快照：${proposedChange.change.path}`;
+            if (preWriteSyncBlocked) {
               const nextUnknown = job().unknownWriteChangeIds.filter(
                 (cid) => cid !== proposedChange!.change.id,
               );
               const nextChanges = job().pendingChanges.map((c) =>
                 c.change.id === proposedChange!.change.id ? proposedChange! : c,
               );
-              patch({
-                pendingChanges: nextChanges,
-                unknownWriteChangeIds: nextUnknown,
-                applied: true,
-              });
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              if (isConflictOrStaleError(errMsg)) {
-                proposedChange = { ...proposedChange, status: "stale", error: errMsg };
-                res.receipt.status = "failed";
-                res.receipt.ok = false;
-                res.receipt.error = errMsg;
-                res.receipt.outputSummary = errMsg;
+              patch({ pendingChanges: nextChanges, unknownWriteChangeIds: nextUnknown });
+            } else {
+              try {
+                if (!live()) throw Error("cancelled");
+                await opts.applyChange(
+                  proposedChange.area,
+                  proposedChange.change,
+                  ctrl.signal,
+                  proposedChange.changeSetId,
+                );
+                let receiptConfirmed = true;
                 if (proposedChange.changeSetId && cur.req.workId !== studioId) {
                   await harnessUpdateChangeSet(
                     cur.req.workId,
                     proposedChange.changeSetId,
-                    "stale",
+                    "applied",
                     null,
-                  ).catch((uErr: unknown) => {
-                    const uMsg = uErr instanceof Error ? uErr.message : String(uErr);
-                    markPersistenceDegraded(id, `变更过期状态同步失败：${uMsg}`);
+                  ).catch((err: unknown) => {
+                    receiptConfirmed = false;
+                    const msg = err instanceof Error ? err.message : String(err);
+                    markPersistenceDegraded(id, `写入完成但宿主回执更新失败：${msg}`);
                   });
                 }
+                proposedChange = { ...proposedChange, status: "applied", receiptConfirmed };
+                res.receipt.status = "applied";
+                res.receipt.outputSummary = `已写入并创建快照：${proposedChange.change.path}`;
+                // 同步真实宿主结果给模型（问题 06）
+                res.toolMessageContent = JSON.stringify({
+                  ok: true,
+                  status: "applied",
+                  change_id: proposedChange.change.id,
+                  path: proposedChange.change.path,
+                  snapshot_created: true,
+                  receipt_confirmed: receiptConfirmed,
+                });
                 const nextUnknown = job().unknownWriteChangeIds.filter(
                   (cid) => cid !== proposedChange!.change.id,
                 );
                 const nextChanges = job().pendingChanges.map((c) =>
                   c.change.id === proposedChange!.change.id ? proposedChange! : c,
                 );
-                patch({ pendingChanges: nextChanges, unknownWriteChangeIds: nextUnknown });
-              } else {
-                proposedChange = { ...proposedChange, status: "reconciling", error: errMsg };
-                res.receipt.status = "failed";
-                res.receipt.ok = false;
-                res.receipt.error = errMsg;
-                res.receipt.outputSummary = `写入结果待对账：${errMsg}`;
-                const nextChanges = job().pendingChanges.map((c) =>
-                  c.change.id === proposedChange!.change.id ? proposedChange! : c,
-                );
                 patch({
                   pendingChanges: nextChanges,
-                  persistenceState: "reconcile_required",
-                  persistenceNotice: `写入未收到确定回执，需先对账磁盘：${errMsg}`,
+                  unknownWriteChangeIds: nextUnknown,
+                  applied: true,
                 });
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                if (isConflictOrStaleError(errMsg)) {
+                  proposedChange = { ...proposedChange, status: "stale", error: errMsg };
+                  res.receipt.status = "failed";
+                  res.receipt.ok = false;
+                  res.receipt.error = errMsg;
+                  res.receipt.outputSummary = errMsg;
+                  res.toolMessageContent = JSON.stringify({
+                    ok: false,
+                    status: "stale_conflict",
+                    change_id: proposedChange.change.id,
+                    path: proposedChange.change.path,
+                    error: errMsg,
+                  });
+                  if (proposedChange.changeSetId && cur.req.workId !== studioId) {
+                    await harnessUpdateChangeSet(
+                      cur.req.workId,
+                      proposedChange.changeSetId,
+                      "stale",
+                      null,
+                    ).catch((uErr: unknown) => {
+                      const uMsg = uErr instanceof Error ? uErr.message : String(uErr);
+                      markPersistenceDegraded(id, `变更过期状态同步失败：${uMsg}`);
+                    });
+                  }
+                  const nextUnknown = job().unknownWriteChangeIds.filter(
+                    (cid) => cid !== proposedChange!.change.id,
+                  );
+                  const nextChanges = job().pendingChanges.map((c) =>
+                    c.change.id === proposedChange!.change.id ? proposedChange! : c,
+                  );
+                  patch({ pendingChanges: nextChanges, unknownWriteChangeIds: nextUnknown });
+                } else {
+                  proposedChange = { ...proposedChange, status: "reconciling", error: errMsg };
+                  res.receipt.status = "failed";
+                  res.receipt.ok = false;
+                  res.receipt.error = errMsg;
+                  res.receipt.outputSummary = `写入结果待对账：${errMsg}`;
+                  res.toolMessageContent = JSON.stringify({
+                    ok: false,
+                    status: "reconcile_required",
+                    change_id: proposedChange.change.id,
+                    path: proposedChange.change.path,
+                    error: errMsg,
+                  });
+                  const nextChanges = job().pendingChanges.map((c) =>
+                    c.change.id === proposedChange!.change.id ? proposedChange! : c,
+                  );
+                  patch({
+                    pendingChanges: nextChanges,
+                    persistenceState: "reconcile_required",
+                    persistenceNotice: `写入未收到确定回执，需先对账磁盘：${errMsg}`,
+                  });
+                }
               }
             }
           } else {
@@ -1458,6 +1694,7 @@ async function executeSingleBeat(params: {
 
     while (job().additions.length && live()) {
       const packet = job().additions[0]!;
+      const addedConstraints = extractImmutableConstraints(packet.text);
       const content = await packetContent(packet);
       if (!live()) throw Error(t.cancel);
       messages.push({ role: "user", content });
@@ -1465,6 +1702,13 @@ async function executeSingleBeat(params: {
         additions: job().additions.slice(1),
         goal: job().goal + "\n" + packet.text,
         sentAttachments: [...job().sentAttachments, ...packet.attachments],
+        ...(addedConstraints.length > 0
+          ? {
+              immutableConstraints: [
+                ...new Set([...job().immutableConstraints, ...addedConstraints]),
+              ],
+            }
+          : {}),
       });
     }
     const used = job().modelCallsUsed;
@@ -1472,16 +1716,50 @@ async function executeSingleBeat(params: {
       throw new Error(`本次委托已达到模型调用上限（${maxCalls} 次），已安全暂停。`);
     }
 
+    // 轮内超限应急整理：若当前消息+工具输出逼近窗口上限，仅折叠较早的大块工具输出（问题 07）
+    const availableInLoop = Math.max(2048, job().windowTokens - job().reservedOutput - 512);
+    if (estimateTokens(JSON.stringify(messages)) > availableInLoop) {
+      let lastToolIdx = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === "tool") {
+          lastToolIdx = i;
+          break;
+        }
+      }
+      for (let i = 0; i < lastToolIdx; i++) {
+        const msg = messages[i];
+        if (msg?.role === "tool" && msg.content.length > 600) {
+          messages[i] = {
+            ...msg,
+            content: `${msg.content.slice(0, 320)}\n…（已按轮内窗口预算折叠旧工具输出）`,
+          };
+          if (estimateTokens(JSON.stringify(messages)) <= availableInLoop) break;
+        }
+      }
+    }
+
     patch({ modelCallsUsed: used + 1, stream: "", reasoning: "" });
     const payload = JSON.stringify({ messages, tools: toolSchemas });
     let capturedUsage: UsageReceipt | null = null;
     const activeRoute = job().route!;
+    const routeWithUsage: Parameters<typeof agentComplete>[1] =
+      item.req.workId !== studioId
+        ? {
+            ...activeRoute,
+            usage_scope: {
+              work_id: item.req.workId,
+              area,
+              session_id: item.req.id,
+              through_seq: item.turns.length + 1,
+            },
+          }
+        : activeRoute;
 
     if (!live()) throw Error("cancelled");
     const raw = await agentComplete(
       payload,
       {
-        ...activeRoute,
+        ...routeWithUsage,
         onUsage: (receipt) => {
           capturedUsage = receipt;
         },
@@ -1756,6 +2034,7 @@ export async function decideToolApproval(
       allowedTools: cont.allowedTools,
       blindRead: cont.blindRead,
       blindCutoffChapter: cont.blindCutoffChapter,
+      storyCutoffAnchor: current.req.isolation?.storyCutoffAnchor ?? null,
       readOnly: cont.readOnly || opts.readOnly === true || current.researchOnly,
       researchOnly: current.researchOnly && opts.readOnly !== true,
       signal: ctrl.signal,
@@ -1811,7 +2090,23 @@ export async function decideToolApproval(
         proposedChange = { ...proposedChange, changeSetId: cs.id };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        markPersistenceDegraded(id, `变更提案持久化失败：${msg}`);
+        proposedChange = {
+          ...proposedChange,
+          status: "stale",
+          error: `变更提案登记失败，已阻止写入：${msg}`,
+        };
+        res.receipt.status = "failed";
+        res.receipt.ok = false;
+        res.receipt.error = msg;
+        res.receipt.outputSummary = proposedChange.error ?? msg;
+        res.toolMessageContent = JSON.stringify({
+          ok: false,
+          status: "registration_failed",
+          change_id: proposedChange.change.id,
+          path: proposedChange.change.path,
+          error: msg,
+        });
+        markReconcileRequired(id, `变更提案登记失败，已阻止写入：${msg}`, true);
       }
     }
 
@@ -1860,7 +2155,12 @@ export async function decideToolApproval(
 export async function confirmDeskChange(
   ticketId: string,
   changeId: string,
-  applyChange: (area: WorkspaceArea, change: AgentChange) => Promise<void>,
+  applyChange: (
+    area: WorkspaceArea,
+    change: AgentChange,
+    signal?: AbortSignal,
+    changeSetId?: string,
+  ) => Promise<void>,
 ): Promise<{ ok: boolean; error?: string }> {
   const ticket = useDesk.getState().tickets[ticketId];
   if (!ticket) return { ok: false, error: "委托不存在。" };
@@ -1870,6 +2170,12 @@ export async function confirmDeskChange(
   const book = useHarnessStore.getState().workOverviews[ticket.req.workId];
   if (book && book.work_id !== ticket.req.workId) {
     return { ok: false, error: "当前作品上下文已切换或过期，已拒绝写入。" };
+  }
+  if (ticket.runId && book) {
+    const boundRun = book.runs.find((r) => r.id === ticket.runId);
+    if (boundRun && (boundRun.status === "cancelled" || boundRun.status === "completed")) {
+      return { ok: false, error: "关联目标已取消或结束，已拒绝写入。" };
+    }
   }
   if (book) {
     const revokedParticipant = ticket.req.participants.find(
@@ -1885,6 +2191,9 @@ export async function confirmDeskChange(
   const target = ticket.pendingChanges.find((c) => c.change.id === changeId);
   if (!target) {
     return { ok: false, error: "该变更提案已处理或不存在。" };
+  }
+  if (ticket.runId && !target.changeSetId) {
+    return { ok: false, error: "该工作流变更缺少宿主登记 ID，已拒绝写入。" };
   }
   if (target.status === "reconciling") {
     return { ok: false, error: "该变更写入结果待对账，请先执行磁盘对账后再操作。" };
@@ -1902,13 +2211,30 @@ export async function confirmDeskChange(
     pendingChanges: reconcilingChanges,
     unknownWriteChangeIds: reconcilingUnknown,
   });
+  let syncBlocked = false;
   if (target.changeSetId && ticket.req.workId !== studioId) {
     await harnessUpdateChangeSet(ticket.req.workId, target.changeSetId, "reconciling", null).catch(
       (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        markPersistenceDegraded(ticketId, `写前对账状态同步失败：${msg}`);
+        if (isConflictOrStaleError(msg)) {
+          syncBlocked = true;
+          const staleChanges = ticket.pendingChanges.map((c) =>
+            c.change.id === changeId ? { ...c, status: "stale" as const, error: msg } : c,
+          );
+          useDesk.getState().patch(ticketId, {
+            pendingChanges: staleChanges,
+            unknownWriteChangeIds: ticket.unknownWriteChangeIds.filter((cid) => cid !== changeId),
+            persistenceState: "reconcile_required",
+            persistenceNotice: `写前状态同步被宿主拒绝：${msg}`,
+          });
+        } else {
+          markPersistenceDegraded(ticketId, `写前对账状态同步失败：${msg}`);
+        }
       },
     );
+  }
+  if (syncBlocked) {
+    return { ok: false, error: "宿主已拒绝本次写入授权，请刷新或重新生成提案。" };
   }
 
   try {
@@ -1920,7 +2246,7 @@ export async function confirmDeskChange(
       now.state === "cancelled"
     )
       throw Error(t.stale);
-    await applyChange(target.area, target.change);
+    await applyChange(target.area, target.change, undefined, target.changeSetId);
     let receiptConfirmed = true;
     if (target.changeSetId && ticket.req.workId !== studioId) {
       await harnessUpdateChangeSet(ticket.req.workId, target.changeSetId, "applied", null).catch(
@@ -2021,6 +2347,107 @@ export async function reconcileDeskTicketWrites(
 
   for (const item of targets) {
     try {
+      // 非文本操作（重命名 / 回收 / 新建目录）使用专属对账证据（问题 06）
+      if (item.change.kind === "rename" && item.change.target_path) {
+        const oldGone = await reader(ticket.req.workId, item.area, item.change.path)
+          .then(() => false)
+          .catch(() => true);
+        const newExists = await reader(ticket.req.workId, item.area, item.change.target_path)
+          .then(() => true)
+          .catch(() => false);
+        if (oldGone && newExists) {
+          if (item.changeSetId && ticket.req.workId !== studioId) {
+            await harnessUpdateChangeSet(ticket.req.workId, item.changeSetId, "applied", null).catch(
+              () => {
+                anyReceiptSyncFailed = true;
+              },
+            );
+          }
+          const { error: _ignored, ...rest } = item;
+          void _ignored;
+          statusById.set(item.change.id, { ...rest, status: "applied", receiptConfirmed: !anyReceiptSyncFailed });
+          resolvedIds.add(item.change.id);
+          applied += 1;
+        } else if (!oldGone && !newExists) {
+          const { error: _ignored, ...rest } = item;
+          void _ignored;
+          statusById.set(item.change.id, { ...rest, status: "pending" });
+          resolvedIds.add(item.change.id);
+          pending += 1;
+        } else {
+          statusById.set(item.change.id, {
+            ...item,
+            status: "stale",
+            error: "源路径与目标路径状态不一致，需人工核查。",
+          });
+          resolvedIds.add(item.change.id);
+          stale += 1;
+        }
+        continue;
+      }
+      if (item.change.kind === "trash") {
+        let disk: Awaited<ReturnType<typeof reader>> | null = null;
+        let notFound = false;
+        try {
+          disk = await reader(ticket.req.workId, item.area, item.change.path);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/不存在|not found|no such|missing/i.test(msg)) notFound = true;
+          else throw err;
+        }
+        if (notFound) {
+          if (item.changeSetId && ticket.req.workId !== studioId) {
+            await harnessUpdateChangeSet(ticket.req.workId, item.changeSetId, "applied", null).catch(
+              () => {
+                anyReceiptSyncFailed = true;
+              },
+            );
+          }
+          const { error: _ignored, ...rest } = item;
+          void _ignored;
+          statusById.set(item.change.id, { ...rest, status: "applied", receiptConfirmed: !anyReceiptSyncFailed });
+          resolvedIds.add(item.change.id);
+          applied += 1;
+        } else if (disk && item.baseHash && disk.hash !== item.baseHash) {
+          statusById.set(item.change.id, {
+            ...item,
+            status: "stale",
+            error: "磁盘内容已被外部修改，已取消删除重放。",
+          });
+          resolvedIds.add(item.change.id);
+          stale += 1;
+        } else {
+          const { error: _ignored, ...rest } = item;
+          void _ignored;
+          statusById.set(item.change.id, { ...rest, status: "pending" });
+          resolvedIds.add(item.change.id);
+          pending += 1;
+        }
+        continue;
+      }
+      if (item.change.kind === "create_dir") {
+        const listing = await agentListDirectory(
+          ticket.req.workId,
+          item.area,
+          null,
+          null,
+          true,
+          200,
+        );
+        const dirExists = listing.entries.some(
+          (e) => e.is_dir && e.path === item.change.path,
+        );
+        const { error: _ignored, ...rest } = item;
+        void _ignored;
+        statusById.set(item.change.id, {
+          ...rest,
+          status: dirExists ? "applied" : "pending",
+        });
+        resolvedIds.add(item.change.id);
+        if (dirExists) applied += 1;
+        else pending += 1;
+        continue;
+      }
       const disk = await reader(ticket.req.workId, item.area, item.change.path);
       if (typeof item.change.after === "string" && disk.text === item.change.after) {
         let receiptConfirmed = true;
@@ -2319,10 +2746,25 @@ export async function advance(
     return;
   }
   const fresh = start.state === "ready" || start.state === "done";
-  const packet = opts.packet ?? { text: start.draft, attachments: start.attachments };
+  const rawPacket = opts.packet ?? { text: start.draft, attachments: start.attachments };
+  const parsedCmd = fresh ? parseSlashPacket(rawPacket.text) : { kind: "normal" as const, body: rawPacket.text };
+  if (fresh && parsedCmd.kind === "compact") {
+    patch(id, opts.packet ? { queue: start.queue.slice(1) } : { draft: "" });
+    await compactDeskTicket(id, true);
+    return;
+  }
+  const packet =
+    fresh && parsedCmd.kind === "plan"
+      ? { ...rawPacket, text: parsedCmd.body || t.intents.plan, onlyPlan: true }
+      : rawPacket;
   if (fresh && !packet.text.trim() && !packet.attachments.length) return;
   if (!fresh && start.route) route = start.route;
   if (!fresh) opts = { ...opts, permission: start.activePermission ?? "strict" };
+  const effectiveOnlyPlan = fresh
+    ? opts.packet
+      ? Boolean(packet.onlyPlan)
+      : Boolean(packet.onlyPlan || start.onlyPlan)
+    : start.onlyPlan;
   const ctrl = new AbortController();
   active.set(id, ctrl);
   const live = () => active.get(id) === ctrl;
@@ -2330,6 +2772,20 @@ export async function advance(
     if (live()) patch(id, v);
   };
   try {
+    const newConstraints = fresh ? extractImmutableConstraints(packet.text) : [];
+    const nextWindowTokens = inferContextWindow(
+      route?.model ?? "",
+      packet.windowTokens ?? opts.windowTokens,
+    );
+    const nextThreshold = packet.threshold ?? opts.threshold ?? 82;
+    const nextReservedOutput = packet.reservedOutput ?? opts.reservedOutput ?? 4096;
+    const requestedPermission = packet.permission ?? opts.permission ?? readPermission(start.req.workId, "manuscript", id);
+    const explicitSavedPerm = readExplicitPermission(start.req.workId, "manuscript", id);
+    const resolvedPermission = fresh
+      ? explicitSavedPerm
+        ? stricterPermission(requestedPermission, explicitSavedPerm)
+        : requestedPermission
+      : (start.activePermission ?? "strict");
     update({
       state: "busy",
       stream: "",
@@ -2339,12 +2795,20 @@ export async function advance(
       ...(fresh
         ? {
             goal: packet.text.trim() || zhCN.agent.attachments,
+            onlyPlan: effectiveOnlyPlan,
             ...(opts.packet ? { queue: start.queue.slice(1) } : { draft: "", attachments: [] }),
             sentAttachments: packet.attachments,
-            windowTokens: inferContextWindow(route?.model ?? "", opts.windowTokens),
-            threshold: opts.threshold ?? 82,
-            reservedOutput: opts.reservedOutput ?? 4096,
-            activePermission: opts.permission ?? readPermission(start.req.workId, "manuscript", id),
+            windowTokens: nextWindowTokens,
+            threshold: nextThreshold,
+            reservedOutput: nextReservedOutput,
+            activePermission: resolvedPermission,
+            ...(newConstraints.length > 0
+              ? {
+                  immutableConstraints: [
+                    ...new Set([...start.immutableConstraints, ...newConstraints]),
+                  ],
+                }
+              : {}),
             modelCallsUsed: 0,
             partial: "",
             output: [],
@@ -2355,6 +2819,7 @@ export async function advance(
           }
         : {}),
     });
+    if (fresh) opts = { ...opts, permission: resolvedPermission };
     if (fresh) turnMemoryKeys.delete(id);
     if (
       fresh &&
@@ -2403,7 +2868,13 @@ export async function advance(
                 item.attempts[index]?.state !== "completed"
               )
                 return [];
-              const kind = item.turns.length ? ("question" as const) : item.req.intent;
+              const kind = inferDeliveryKind(
+                item.goal,
+                item.req.intent,
+                Boolean(item.req.path),
+                item.turns.length > 0,
+              );
+              const keepOriginal = kind === "rewrite" || kind === "continue";
               return [
                 {
                   id: crypto.randomUUID(),
@@ -2411,7 +2882,7 @@ export async function advance(
                   by: reply.by,
                   text: reply.text,
                   path: item.req.path,
-                  original: item.material?.text ?? "",
+                  original: keepOriginal ? (item.material?.text ?? "") : "",
                   hash: item.material?.hash ?? null,
                   status: "ready" as const,
                 },
@@ -2419,32 +2890,42 @@ export async function advance(
             }),
           ],
           turns: finalTurns,
+          skill: "",
           partial: "",
           state: "done",
           stream: "",
           reasoning: "",
         });
-        // 若该委托绑定到持久化 WorkflowRun/Step/Attempt，提交带证据交付物并如实反映回执冲突或降级
+        // 若该委托绑定到持久化 WorkflowRun/Step/Attempt，严格区分核读证据与零证据待审（问题 11）
         if (item.runId && item.stepId && item.attemptId && item.req.workId !== studioId) {
-          const evidenceIds = item.toolTrace
-            .filter((r) => r.ok && r.hostReceiptId)
+          const verifiedReadReceipts = item.toolTrace
+            .filter((r) => r.ok && r.hostReceiptId && VERIFIED_READ_TOOLS.has(r.toolName))
             .map((r) => r.hostReceiptId!);
+          const isVerification = VERIFICATION_STEP_RE.test(item.goal);
+          const holdForAuthorReview = isVerification && verifiedReadReceipts.length === 0;
           try {
             await harnessFinishStepAttempt({
               expected_work_id: item.req.workId,
               run_id: item.runId,
               step_id: item.stepId,
               attempt_id: item.attemptId,
-              outcome: "completed",
-              artifact_kind: item.req.intent,
+              outcome: holdForAuthorReview ? "awaiting_review" : "completed",
+              artifact_kind: isVerification ? "audit" : item.req.intent,
               artifact_title: `${item.req.participants.map((p) => p.name).join("·")}交付`,
               artifact_content_json: JSON.stringify({
                 goal: item.goal,
                 replies: item.output,
                 absentMembers: item.absentMembers,
                 toolReceipts: item.toolTrace.length,
+                verifiedReadCount: verifiedReadReceipts.length,
+                ...(holdForAuthorReview
+                  ? {
+                      verification_status: "insufficient_evidence",
+                      missing_reason: "未检测到原文核读证据，需核读或由作者豁免后方可验收。",
+                    }
+                  : {}),
               }),
-              evidence_ids: evidenceIds,
+              evidence_ids: verifiedReadReceipts,
               idempotency_key: `finish:${item.attemptId}`,
             });
             await useHarnessStore.getState().loadWork(item.req.workId);
@@ -2615,7 +3096,32 @@ export async function advance(
         !next.runId &&
         !next.pendingChanges.some((c) => c.status === "pending" || c.status === "reconciling")
       ) {
-        await advance(id, files, next.route, { ...opts, packet: next.queue[0]! });
+        const nextPacket = next.queue[0]!;
+        const liveArea: WorkspaceArea =
+          next.req.path && opts.areaForPath ? opts.areaForPath(next.req.path) : "manuscript";
+        const explicitPrefPerm = readExplicitPermission(next.req.workId, liveArea, id);
+        const packetPerm = nextPacket.permission ?? explicitPrefPerm ?? opts.permission ?? "strict";
+        const nextPerm = explicitPrefPerm
+          ? stricterPermission(packetPerm, explicitPrefPerm)
+          : packetPerm;
+        const nextRoute = nextPacket.route ?? next.route;
+        const nextVision = nextPacket.vision ?? opts.vision ?? false;
+        if (nextPacket.attachments.some((a) => a.kind === "image") && !nextVision) {
+          useDesk.getState().patch(id, {
+            queuePaused: true,
+            error: zhCN.agent.visionRequired,
+          });
+        } else {
+          await advance(id, files, nextRoute, {
+            ...opts,
+            permission: nextPerm,
+            vision: nextVision,
+            windowTokens: nextPacket.windowTokens ?? opts.windowTokens ?? null,
+            reservedOutput: nextPacket.reservedOutput ?? opts.reservedOutput ?? null,
+            threshold: nextPacket.threshold ?? opts.threshold ?? null,
+            packet: nextPacket,
+          });
+        }
       }
     }
   }
@@ -2679,11 +3185,19 @@ export async function dispatchWorkflowStep(params: {
     ...(attemptId ? { attemptId } : {}),
     ...(startAttemptError
       ? {
-          persistenceState: "degraded",
-          persistenceNotice: `步骤尝试持久化失败，当前运行未写入宿主账本：${startAttemptError}`,
+          state: "paused",
+          error: startAttemptError,
+          persistenceState: isConflictOrStaleError(startAttemptError)
+            ? "reconcile_required"
+            : "degraded",
+          persistenceNotice: `步骤尝试登记失败，已阻止外发模型请求：${startAttemptError}`,
         }
       : {}),
   });
+  // 宿主尝试登记失败严格 fail-closed：绝不继续调用模型（问题 04）
+  if (startAttemptError) {
+    return req.id;
+  }
   if (route) {
     await advance(req.id, files, route, opts);
   }

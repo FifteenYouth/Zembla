@@ -558,6 +558,15 @@ export function assembleRuntimePrompt(input: PromptAssemblyInput): AssembledRunt
       if (cleanEvidence.length > 0) {
         lines.push(`已核证据：${cleanEvidence.join("；")}`);
       }
+      if (input.handoff.pendingQuestionIds.length > 0) {
+        lines.push(`待答问题：${input.handoff.pendingQuestionIds.join("、")}`);
+      }
+      if (input.handoff.pendingApprovalIds.length > 0) {
+        lines.push(`待批操作：${input.handoff.pendingApprovalIds.join("、")}`);
+      }
+      if (input.handoff.appliedChangeSetIds.length > 0) {
+        lines.push(`已应用变更：${input.handoff.appliedChangeSetIds.join("、")}`);
+      }
       lines.push(`下一步：${input.handoff.nextStepAndStopCondition}`);
       const text = lines.join("\n");
       requiredSegments.push(

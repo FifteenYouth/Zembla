@@ -316,7 +316,7 @@ beforeEach(() => {
             title: "作者验收",
             work_role_id: null,
             assignment_id: null,
-            status: "completed",
+            status: "accepted",
           },
         ],
         open_questions: [],
@@ -391,7 +391,8 @@ describe("Phase 4: New Studio Shell & Harness UI Acceptance", () => {
     expect(mapStatusToAuthorStage("pending")).toBe("created");
     expect(mapStatusToAuthorStage("running")).toBe("scheduled");
     expect(mapStatusToAuthorStage("awaiting_review")).toBe("executed");
-    expect(mapStatusToAuthorStage("completed")).toBe("accepted");
+    expect(mapStatusToAuthorStage("completed")).toBe("executed");
+    expect(mapStatusToAuthorStage("accepted")).toBe("accepted");
     const goalLink = Array.from(
       container.querySelectorAll<HTMLButtonElement>(`[data-work-group="${bookA.id}"] button`),
     ).find((b) => b.textContent?.includes(zhCN.harness.r3.goalsShortcut))!;

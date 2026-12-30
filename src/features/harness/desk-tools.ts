@@ -61,6 +61,42 @@ import {
 } from "./interaction-state";
 import { inferChapterOrderFromPath } from "./runtime-prompt-adapter";
 
+const POST_STORY_RE = /(尾声|终章|终幕|大结局|结局|后记|番外|epilogue|finale)/i;
+
+/** 剧情截止点判定：默认拦截未来章号与尾声/结局关键词；strictUnnumbered 下对无法证实章号的正文/大纲文件 fail-closed。 */
+export function isPathBlockedByCutoff(
+  pathOrTitle: string | null | undefined,
+  cutoff: number | null,
+  opts?: { strictUnnumbered?: boolean },
+): boolean {
+  if (cutoff === null || !pathOrTitle) return false;
+  if (POST_STORY_RE.test(pathOrTitle)) return true;
+  const order = inferChapterOrderFromPath(pathOrTitle);
+  if (order !== null) return order > cutoff;
+  if (
+    opts?.strictUnnumbered &&
+    (/\.(md|markdown|txt)$/i.test(pathOrTitle) || /(^|[\\/])(正文|大纲)([\\/]|$)/.test(pathOrTitle))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 按同章剧情截止锚点截断正文，截断后不再泄露锚点之后的任何文本。 */
+export function truncateAtCutoffAnchor(
+  text: string,
+  anchor: string | null | undefined,
+): { text: string; truncatedByAnchor: boolean } {
+  const needle = anchor?.trim();
+  if (!needle) return { text, truncatedByAnchor: false };
+  const idx = text.indexOf(needle);
+  if (idx === -1) return { text, truncatedByAnchor: false };
+  return {
+    text: `${text.slice(0, idx + needle.length)}\n…（后续内容受剧情截止锚点隔离，已截断）`,
+    truncatedByAnchor: true,
+  };
+}
+
 export const DESK_READ_TOOLS = [
   "ask_user",
   "update_plan",
@@ -157,8 +193,8 @@ export interface PendingDeskApproval {
   rawArgs: string;
   argsSummary: string;
   risk: string;
-  reviewReason?: string;
-  approvalDecisionId?: string;
+  reviewReason?: string | undefined;
+  approvalDecisionId?: string | undefined;
 }
 
 export interface PendingDeskChange {
@@ -290,6 +326,7 @@ export async function executeDeskToolCall(params: {
   allowedTools: readonly DeskToolName[];
   blindRead: boolean;
   blindCutoffChapter: number | null;
+  storyCutoffAnchor?: string | null;
   readOnly: boolean;
   navigate?: (
     path: string,
@@ -353,7 +390,10 @@ export async function executeDeskToolCall(params: {
   const schema = toolArgs[toolName];
   const validated = schema.safeParse(parsedRaw);
   if (!validated.success) {
-    const msg = `参数校验失败：${validated.error.issues[0]?.message ?? "invalid args"}`;
+    const msg =
+      toolName === "ask_user"
+        ? "ask_user 参数错误：必须提供 question 问题文本（可选 2–6 个 options）。"
+        : `参数校验失败：${validated.error.issues[0]?.message ?? "invalid args"}`;
     return {
       toolMessageContent: JSON.stringify({ ok: false, error: msg }),
       receipt: {
@@ -370,6 +410,7 @@ export async function executeDeskToolCall(params: {
 
   const args = validated.data as Record<string, unknown>;
   const cutoff = blindCutoffChapter;
+  const cutoffAnchor = params.storyCutoffAnchor ?? null;
 
   if (
     (readOnly &&
@@ -411,9 +452,8 @@ export async function executeDeskToolCall(params: {
       };
     }
     if (typeof args.path === "string") {
-      const ch = inferChapterOrderFromPath(args.path);
-      if (ch !== null && ch > cutoff) {
-        const msg = `目标路径 ${args.path} 超过剧透截止点（第 ${cutoff} 章），已拦截。`;
+      if (isPathBlockedByCutoff(args.path, cutoff, { strictUnnumbered: true })) {
+        const msg = `目标路径 ${args.path} 超过剧透截止点（第 ${cutoff} 章）或无法证实其章号，已拦截。`;
         return {
           toolMessageContent: JSON.stringify({ ok: false, error: msg }),
           receipt: {
@@ -429,8 +469,7 @@ export async function executeDeskToolCall(params: {
       }
     }
     if (typeof args.directory === "string") {
-      const ch = inferChapterOrderFromPath(args.directory);
-      if (ch !== null && ch > cutoff) {
+      if (isPathBlockedByCutoff(args.directory, cutoff)) {
         const msg = `目标目录 ${args.directory} 超过剧透截止点（第 ${cutoff} 章），已拦截。`;
         return {
           toolMessageContent: JSON.stringify({ ok: false, error: msg }),
@@ -616,21 +655,45 @@ export async function executeDeskToolCall(params: {
         break;
       }
       case "read_file": {
+        const targetPath = String(args.path);
         const doc = await agentReadFile(
           workId,
           area,
-          String(args.path),
+          targetPath,
           typeof args.start_line === "number" ? args.start_line : undefined,
           typeof args.end_line === "number" ? args.end_line : undefined,
         );
+        let fullText = doc.text;
+        let truncatedByAnchor = false;
+        if (cutoff !== null && inferChapterOrderFromPath(targetPath) === cutoff && cutoffAnchor) {
+          const cut = truncateAtCutoffAnchor(fullText, cutoffAnchor);
+          fullText = cut.text;
+          truncatedByAnchor = cut.truncatedByAnchor;
+        }
+        const totalChars = fullText.length;
+        const charOffset =
+          typeof args.char_offset === "number" && args.char_offset >= 0 ? args.char_offset : 0;
+        const maxChars =
+          typeof args.max_chars === "number" && args.max_chars > 0
+            ? Math.min(args.max_chars, 6_000)
+            : totalChars > 6_000
+              ? 6_000
+              : totalChars;
+        const charEnd = Math.min(totalChars, charOffset + maxChars);
+        const slicedText = charOffset > 0 || charEnd < totalChars ? fullText.slice(charOffset, charEnd) : fullText;
+        const hasMoreChars = charEnd < totalChars;
         payload = {
-          path: String(args.path),
+          path: targetPath,
           base_hash: doc.hash,
           total_lines: doc.total_lines,
           start_line: doc.start_line,
           end_line: doc.end_line,
-          truncated: doc.truncated,
-          text: doc.text,
+          char_offset: charOffset,
+          next_char_offset: hasMoreChars ? charEnd : null,
+          total_chars: totalChars,
+          truncated: doc.truncated || hasMoreChars || truncatedByAnchor,
+          ...(truncatedByAnchor ? { truncated_by_anchor: true } : {}),
+          text: slicedText,
           host_receipt_id: hostReceiptId,
         };
         break;
@@ -643,10 +706,7 @@ export async function executeDeskToolCall(params: {
         );
         payload =
           cutoff !== null
-            ? files.filter((p) => {
-                const ch = inferChapterOrderFromPath(p);
-                return ch === null || ch <= cutoff;
-              })
+            ? files.filter((p) => !isPathBlockedByCutoff(p, cutoff, { strictUnnumbered: true }))
             : files;
         break;
       }
@@ -663,19 +723,18 @@ export async function executeDeskToolCall(params: {
           cutoff !== null
             ? {
                 ...listing,
-                entries: listing.entries.filter((entry) => {
-                  const pathOrder = inferChapterOrderFromPath(entry.path);
-                  const titleOrder = entry.title ? inferChapterOrderFromPath(entry.title) : null;
-                  return (
-                    (pathOrder === null || pathOrder <= cutoff) &&
-                    (titleOrder === null || titleOrder <= cutoff)
-                  );
-                }),
+                entries: listing.entries.filter(
+                  (entry) =>
+                    !isPathBlockedByCutoff(entry.path, cutoff, {
+                      strictUnnumbered: !entry.is_dir,
+                    }) && !isPathBlockedByCutoff(entry.title, cutoff),
+                ),
               }
             : listing;
         break;
       }
       case "search_text": {
+        let poolUnavailable = false;
         const [matches, poolHits] = await Promise.all([
           agentSearchText(
             workId,
@@ -692,14 +751,21 @@ export async function executeDeskToolCall(params: {
             [],
             blindRead,
             blindCutoffChapter,
-          ).catch(() => []),
+          ).catch(() => {
+            poolUnavailable = true;
+            return [];
+          }),
         ]);
         const staleCount = poolHits.filter((h) => h.stale).length;
+        const warnings = [
+          ...(poolUnavailable ? ["共享上下文池暂不可用，当前仅返回全文检索结果。"] : []),
+          ...(staleCount > 0 ? [`共有 ${staleCount} 条索引记录已过期，请以原文核读为准。`] : []),
+        ];
         payload = {
           matches,
           index_hits: poolHits.slice(0, 12),
-          coverage_warning:
-            staleCount > 0 ? `共有 ${staleCount} 条索引记录已过期，请以原文核读为准。` : null,
+          pool_status: poolUnavailable ? "unavailable" : "ok",
+          coverage_warning: warnings.length > 0 ? warnings.join(" ") : null,
           host_receipt_id: hostReceiptId,
         };
         break;
@@ -722,8 +788,7 @@ export async function executeDeskToolCall(params: {
           break;
         }
         const snap = getEditorContextSnapshot();
-        const activeOrder = snap.active_path ? inferChapterOrderFromPath(snap.active_path) : null;
-        if (cutoff !== null && activeOrder !== null && activeOrder > cutoff) {
+        if (cutoff !== null && isPathBlockedByCutoff(snap.active_path, cutoff, { strictUnnumbered: true })) {
           payload = {
             active_path: null,
             mode: snap.mode,
@@ -734,6 +799,27 @@ export async function executeDeskToolCall(params: {
             selection_end_line: null,
             surrounding_context: null,
             story_cutoff_isolated: true,
+            host_receipt_id: hostReceiptId,
+          };
+          break;
+        }
+        if (
+          cutoff !== null &&
+          snap.active_path &&
+          inferChapterOrderFromPath(snap.active_path) === cutoff &&
+          cutoffAnchor
+        ) {
+          const selCut = snap.selection_text
+            ? truncateAtCutoffAnchor(snap.selection_text, cutoffAnchor)
+            : null;
+          const ctxCut = snap.surrounding_context
+            ? truncateAtCutoffAnchor(snap.surrounding_context, cutoffAnchor)
+            : null;
+          payload = {
+            ...snap,
+            selection_text: selCut?.text ?? snap.selection_text,
+            surrounding_context: ctxCut?.text ?? snap.surrounding_context,
+            truncated_by_anchor: Boolean(selCut?.truncatedByAnchor || ctxCut?.truncatedByAnchor),
             host_receipt_id: hostReceiptId,
           };
           break;
@@ -769,14 +855,55 @@ export async function executeDeskToolCall(params: {
           typeof args.max_issues === "number" ? args.max_issues : null,
         );
         break;
-      case "count_words":
-        payload = await agentCountWords(
+      case "count_words": {
+        const counts = await agentCountWords(
           workId,
           area,
           typeof args.path === "string" ? args.path : null,
           Boolean(args.group_by_directory),
         );
+        if (cutoff !== null) {
+          const allowedFiles = counts.files.filter(
+            (f) =>
+              !isPathBlockedByCutoff(f.path, cutoff, { strictUnnumbered: true }) &&
+              !isPathBlockedByCutoff(f.title, cutoff),
+          );
+          const filteredDirs = new Map<
+            string,
+            { directory: string; file_count: number; total_chars: number; total_chars_with_punct: number }
+          >();
+          let totalChars = 0;
+          let totalCharsWithPunct = 0;
+          for (const f of allowedFiles) {
+            totalChars += f.chars;
+            totalCharsWithPunct += f.chars_with_punct;
+            const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+            const prev = filteredDirs.get(dir) ?? {
+              directory: dir,
+              file_count: 0,
+              total_chars: 0,
+              total_chars_with_punct: 0,
+            };
+            prev.file_count += 1;
+            prev.total_chars += f.chars;
+            prev.total_chars_with_punct += f.chars_with_punct;
+            filteredDirs.set(dir, prev);
+          }
+          payload = {
+            ...counts,
+            file_count: allowedFiles.length,
+            total_chars: totalChars,
+            total_chars_with_punct: totalCharsWithPunct,
+            files: allowedFiles,
+            directories: [...filteredDirs.values()],
+            truncated: counts.truncated || allowedFiles.length < counts.files.length,
+            story_cutoff_filtered: allowedFiles.length < counts.files.length,
+          };
+        } else {
+          payload = counts;
+        }
         break;
+      }
       case "list_snapshots":
         payload = await agentListSnapshots(
           workId,

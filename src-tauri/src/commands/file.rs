@@ -399,6 +399,48 @@ pub async fn file_save(
                 } else {
                     false
                 };
+            if outcome.bytes_written
+                && let Ok(parsed_wid) = zembla_core::harness::ids::WorkId::parse(&manifest.id)
+            {
+                let path_str = outcome.path.as_str();
+                let _ = zembla_storage::context_pool::invalidate_for_changed_path(
+                    &db,
+                    &parsed_wid,
+                    path_str,
+                    "file_save",
+                    &outcome.saved_at,
+                );
+                let title = std::path::Path::new(path_str)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path_str.to_owned());
+                let rec_hex = zembla_core::harness::prompt_assembly::blake3_hex(&format!(
+                    "{}:{path_str}",
+                    parsed_wid.as_str()
+                ));
+                if let Ok(rec_id) = zembla_core::harness::ids::IndexRecordId::parse(format!(
+                    "idx_{}",
+                    &rec_hex[..20.min(rec_hex.len())]
+                )) {
+                    let record = zembla_core::harness::context::IndexRecord {
+                        id: rec_id,
+                        work_id: parsed_wid.clone(),
+                        record_kind: "document".into(),
+                        canonical_name: title,
+                        aliases: vec![],
+                        source_version: zembla_core::harness::ids::Revision::INITIAL,
+                        stale: false,
+                        updated_at: outcome.saved_at.clone(),
+                    };
+                    let _ = zembla_storage::context_pool::upsert_index_record(
+                        &db,
+                        &parsed_wid,
+                        &record,
+                        path_str,
+                        None,
+                    );
+                }
+            }
             Ok((outcome, snapshot_created))
         })
         .await
@@ -517,7 +559,18 @@ pub async fn file_resolve_conflict(
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let root = WorkRoot::new(&work_path)?;
-        resolve_file_conflict(&root, &db, &manifest, &target, &content, resolution.into())
+        let res =
+            resolve_file_conflict(&root, &db, &manifest, &target, &content, resolution.into())?;
+        if let Ok(parsed_wid) = zembla_core::harness::ids::WorkId::parse(&manifest.id) {
+            let _ = zembla_storage::context_pool::invalidate_for_changed_path(
+                &db,
+                &parsed_wid,
+                res.opened.path.as_str(),
+                "file_resolve_conflict",
+                &res.saved_at,
+            );
+        }
+        Ok::<_, zembla_storage::Error>(res)
     })
     .await
     .map_err(|e| {

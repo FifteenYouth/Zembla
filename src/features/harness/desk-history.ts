@@ -72,6 +72,7 @@ const agentChangeSchema = z.object({
   after: z.string().nullable(),
   diff: z.string().nullable().optional(),
   target_path: z.string().nullable().optional(),
+  preview_hash: z.string().optional(),
   recovery_blocked: z.boolean().optional(),
 });
 const pendingChangeSchema = z.object({
@@ -127,7 +128,16 @@ const member = z
         ? !!p.assistantId && p.id === "assistant:" + p.assistantId
         : p.id.startsWith(p.kind + ":") && !p.assistantId && !p.assignmentId,
   );
-const packet = z.object({ text: z.string(), attachments: z.array(messageAttachmentSchema).max(8) });
+const packet = z.object({
+  text: z.string(),
+  attachments: z.array(messageAttachmentSchema).max(8),
+  permission: z.enum(["strict", "auto", "full"]).optional(),
+  onlyPlan: z.boolean().optional(),
+  vision: z.boolean().optional(),
+  windowTokens: z.number().nullable().optional(),
+  reservedOutput: z.number().nullable().optional(),
+  threshold: z.number().nullable().optional(),
+});
 const turnSchema = z.object({
   goal: z.string(),
   replies: z.array(reply),
@@ -324,28 +334,37 @@ export function restoreTicket(work: string, raw: string): Ticket {
   const pending = restoredAttempts.find((a) => a.state === "approval")?.approval;
   // 工作流审批需重新核对宿主代次。普通多分支的待批只恢复卡片，不恢复授权。
   const restoredState = v.state === "busy" || v.state === "approval" ? "paused" : v.state;
-  const restoredChanges = (pendingChanges ?? []).map((item) => ({
-    change: {
-      id: item.change.id,
-      path: item.change.path,
-      kind: item.change.kind,
-      before: item.change.before,
-      after: item.change.after,
-      ...(item.change.diff !== undefined ? { diff: item.change.diff } : {}),
-      ...(item.change.target_path !== undefined ? { target_path: item.change.target_path } : {}),
-      ...(item.change.recovery_blocked !== undefined
-        ? { recovery_blocked: item.change.recovery_blocked }
-        : {}),
-    },
-    area: item.area,
-    toolCallId: item.toolCallId,
-    toolName: item.toolName,
-    status: item.status,
-    ...(item.changeSetId ? { changeSetId: item.changeSetId } : {}),
-    ...(item.baseHash ? { baseHash: item.baseHash } : {}),
-    ...(item.receiptConfirmed !== undefined ? { receiptConfirmed: item.receiptConfirmed } : {}),
-    ...(item.error ? { error: item.error } : {}),
-  }));
+  const restoredChanges = (pendingChanges ?? []).map((item) => {
+    const isStaleRestartPending = item.status === "pending";
+    return {
+      change: {
+        id: item.change.id,
+        path: item.change.path,
+        kind: item.change.kind,
+        before: item.change.before,
+        after: item.change.after,
+        ...(item.change.diff !== undefined ? { diff: item.change.diff } : {}),
+        ...(item.change.target_path !== undefined ? { target_path: item.change.target_path } : {}),
+        ...(item.change.preview_hash !== undefined ? { preview_hash: item.change.preview_hash } : {}),
+        ...(item.change.recovery_blocked !== undefined
+          ? { recovery_blocked: item.change.recovery_blocked }
+          : {}),
+      },
+      area: item.area,
+      toolCallId: item.toolCallId,
+      toolName: item.toolName,
+      // 重启后进程内旧临时提案句柄已失效，只允许查阅或重新生成，绝不能再直接确认写入
+      status: isStaleRestartPending ? ("stale" as const) : item.status,
+      ...(item.changeSetId ? { changeSetId: item.changeSetId } : {}),
+      ...(item.baseHash ? { baseHash: item.baseHash } : {}),
+      ...(item.receiptConfirmed !== undefined ? { receiptConfirmed: item.receiptConfirmed } : {}),
+      ...(isStaleRestartPending
+        ? { error: "重启后旧提案句柄已失效，请重新生成后再确认写入。" }
+        : item.error
+          ? { error: item.error }
+          : {}),
+    };
+  });
   const restoredUnknown = [
     ...new Set([
       ...(unknownWriteChangeIds ?? []),
@@ -359,6 +378,14 @@ export function restoreTicket(work: string, raw: string): Ticket {
     req,
     ...progress(base, restoredAttempts),
     restored: true,
+    deliveries: (saved.deliveries ?? []).map((d) =>
+      (d.kind === "rewrite" || d.kind === "continue") &&
+      !d.original &&
+      material?.text &&
+      d.hash === material.hash
+        ? { ...d, original: material.text }
+        : d,
+    ),
     state:
       pending && (base.steps.length > 1 || !!saved.parentId) && !runId && v.state !== "cancelled"
         ? "approval"
@@ -464,15 +491,28 @@ export function serializeTicket(job: Ticket) {
     childLimit: job.childLimit,
     researchOnly: job.researchOnly,
     attempts: job.attempts,
-    queue: job.queue,
-    additions: job.additions,
+    // 绝不把 route（含端点/模型偏好）持久化进队列包
+    queue: job.queue.map(({ route: _r, ...rest }) => {
+      void _r;
+      return rest;
+    }),
+    additions: job.additions.map(({ route: _r, ...rest }) => {
+      void _r;
+      return rest;
+    }),
     attachments: job.attachments,
     sentAttachments: job.sentAttachments,
     title: job.title,
     pinned: job.pinned,
     visibility: job.visibility,
     archivedTurns: job.archivedTurns,
-    deliveries: job.deliveries,
+    // 非改稿/续写交付物或与当前 material 完全相同的原稿不再重复复制整篇正文，防止突破 4 MiB 上限
+    deliveries: job.deliveries.map((d) =>
+      (d.kind !== "rewrite" && d.kind !== "continue") ||
+      (d.original && d.original === job.material?.text)
+        ? { ...d, original: "" }
+        : d,
+    ),
     onlyPlan: job.onlyPlan,
     partial: job.partial,
     revision,
@@ -589,14 +629,32 @@ export function useDeskHistory(
     const off = useDesk.subscribe((s, old) => {
       if (work.read_only || s.tickets === old.tickets) return;
       for (const [key, job] of Object.entries(s.tickets)) {
+        const prevJob = old.tickets[key];
         if (
           job.req.workId !== work.id ||
-          job.revision === old.tickets[key]?.revision ||
-          (!old.tickets[key] && s.current[work.id] !== key)
+          job.revision === prevJob?.revision ||
+          (!prevJob && s.current[work.id] !== key)
+        )
+          continue;
+        // 仅由 saveDeskThread 失败触发的 durable -> degraded 降级不重复触发写盘，避免无限循环
+        if (
+          prevJob?.persistenceState === "durable" &&
+          job.persistenceState === "degraded" &&
+          job.persistenceNotice === zhCN.desk.persistFailed &&
+          job.revision === prevJob.revision + 1
         )
           continue;
         void saveDeskThread(work.id, serializeTicket(job)).catch(() => {
-          if (live) notice(zhCN.desk.persistFailed);
+          if (live) {
+            notice(zhCN.desk.persistFailed);
+            const cur = useDesk.getState().tickets[key];
+            if (cur && cur.persistenceState === "durable") {
+              useDesk.getState().patch(key, {
+                persistenceState: "degraded",
+                persistenceNotice: zhCN.desk.persistFailed,
+              });
+            }
+          }
         });
       }
     });

@@ -57,7 +57,7 @@ export const commands = {
 	agentCancelCommand: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_cancel_command", { runId }, options),
 	agentReadFile: (workId: string, area: string, file: string, startLine: number | null, endLine: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentDocument>("agent_read_file", { workId, area, file, startLine, endLine }, options),
 	agentProposeChange: (workId: string, area: string, request: AgentChangeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AgentChangePreview_Serialize>("agent_propose_change", { workId, area, request }, options),
-	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval }, options),
+	agentApplyChange: (workId: string, area: string, changeId: string, approval: AgentApproval, guard: ApplyChangeGuard_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_apply_change", { workId, area, changeId, approval, guard }, options),
 	agentDiscardChange: (changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_discard_change", { changeId }, options),
 	agentSearchWorkDecisions: (workId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("agent_search_work_decisions", { workId, query }, options),
 	agentProjectMemory: (workId: string, passage: string | null, maxChars: number, includeDecisions: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("agent_project_memory", { workId, passage, maxChars, includeDecisions }, options),
@@ -140,19 +140,19 @@ export const commands = {
 	harnessSaveBookPreferences: (expectedWorkId: string, prefsJson: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_book_preferences", { expectedWorkId, prefsJson }, options),
 	/**  读取当前活动作品的 Harness 岗位、任职、工作流运行、技能绑定、记忆与 Forge 概览。 */
 	harnessWorkOverview: (options?: InvokeOptions) => __TAURI_INVOKE<WorkHarnessOverviewDto_Serialize>("harness_work_overview", undefined, options),
-	/**  在当前作品创建一条新的自定义岗位（不绑定旧固定区域）。 */
-	harnessCreateWorkRole: (name: string, kind: string, responsibilities: string, deliverableSpec: string, parentWorkRoleId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_create_work_role", { name, kind, responsibilities, deliverableSpec, parentWorkRoleId }, options),
-	/**  更新当前作品的岗位名称、职责、交付要求、系统提示与汇报上级。 */
-	harnessUpdateWorkRole: (roleId: string, name: string, responsibilities: string, deliverableSpec: string, customPrompt: string, parentWorkRoleId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_update_work_role", { roleId, name, responsibilities, deliverableSpec, customPrompt, parentWorkRoleId }, options),
-	/**  为当前作品的指定岗位创建一份助手任职（支持同岗多人独立槽位）。 */
-	harnessCreateAssignment: (workRoleId: string, assistantId: string, slotKey: string, displayAlias: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AssignmentDto_Serialize>("harness_create_assignment", { workRoleId, assistantId, slotKey, displayAlias }, options),
-	/**  创建一条可持久恢复的 `WorkflowRun` 及步骤列表。 */
-	harnessCreateWorkflowRun: (goalText: string, steps: CreateWorkflowStepInput_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<WorkflowRunDto_Serialize>("harness_create_workflow_run", { goalText, steps }, options),
-	/**  控制工作流运行状态（`pause` / `resume` / `cancel`）。 */
-	harnessControlRun: (runId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_control_run", { runId, action }, options),
+	/**  在指定可写作品创建一条新的自定义岗位（严格校验目标作品 ID 与可写性）。 */
+	harnessCreateWorkRole: (expectedWorkId: string, name: string, kind: string, responsibilities: string, deliverableSpec: string, parentWorkRoleId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_create_work_role", { expectedWorkId, name, kind, responsibilities, deliverableSpec, parentWorkRoleId }, options),
+	/**  更新指定可写作品的岗位名称、职责、交付要求、系统提示与汇报上级。 */
+	harnessUpdateWorkRole: (input: UpdateWorkRoleCommandInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WorkRoleDto_Serialize>("harness_update_work_role", { input }, options),
+	/**  为指定可写作品的指定岗位创建一份助手任职（支持同岗多人独立槽位）。 */
+	harnessCreateAssignment: (expectedWorkId: string, workRoleId: string, assistantId: string, slotKey: string, displayAlias: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AssignmentDto_Serialize>("harness_create_assignment", { expectedWorkId, workRoleId, assistantId, slotKey, displayAlias }, options),
+	/**  创建一条可持久恢复的 `WorkflowRun` 及步骤列表（校验目标作品与可写性，并保留话题/目标/依赖关联）。 */
+	harnessCreateWorkflowRun: (expectedWorkId: string, goalText: string, steps: CreateWorkflowStepInput_Deserialize[], threadId: string | null, goalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WorkflowRunDto_Serialize>("harness_create_workflow_run", { expectedWorkId, goalText, steps, threadId, goalId }, options),
+	/**  控制工作流运行状态（`pause` / `resume` / `cancel`，校验目标作品与可写性）。 */
+	harnessControlRun: (expectedWorkId: string, runId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_control_run", { expectedWorkId, runId, action }, options),
 	harnessReviseGoal: (expectedWorkId: string, runId: string, expectedGoal: string, nextGoal: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_revise_goal", { expectedWorkId, runId, expectedGoal, nextGoal }, options),
-	/**  回答一条可恢复的作者待答问题。 */
-	harnessAnswerQuestion: (questionId: string, answerText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_answer_question", { questionId, answerText }, options),
+	/**  回答一条可恢复的作者待答问题（校验目标作品与可写性）。 */
+	harnessAnswerQuestion: (expectedWorkId: string, questionId: string, answerText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_answer_question", { expectedWorkId, questionId, answerText }, options),
 	harnessDeskThreads: (offset: number | null, expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("harness_desk_threads", { offset, expectedWorkId }, options),
 	harnessSaveDeskThread: (expectedWorkId: string, payload: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_save_desk_thread", { expectedWorkId, payload }, options),
 	harnessStudioSkillBody: (skillId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("harness_studio_skill_body", { skillId }, options),
@@ -330,6 +330,7 @@ export type AgentChangePreview_Deserialize = {
 	after?: string | null,
 	diff?: string | null,
 	target_path?: string | null,
+	preview_hash: string,
 };
 
 export type AgentChangePreview_Serialize = {
@@ -340,6 +341,7 @@ export type AgentChangePreview_Serialize = {
 	after: string | null,
 	diff: string | null,
 	target_path: string | null,
+	preview_hash: string,
 };
 
 export type AgentChangeRequest = AgentChangeRequest_Serialize | AgentChangeRequest_Deserialize;
@@ -1067,6 +1069,20 @@ export type AppUpdateInfo_Serialize = {
 	staged: boolean,
 };
 
+export type ApplyChangeGuard = ApplyChangeGuard_Serialize | ApplyChangeGuard_Deserialize;
+
+export type ApplyChangeGuard_Deserialize = {
+	expected_path?: string | null,
+	expected_preview_hash?: string | null,
+	change_set_id?: string | null,
+};
+
+export type ApplyChangeGuard_Serialize = {
+	expected_path: string | null,
+	expected_preview_hash: string | null,
+	change_set_id: string | null,
+};
+
 export type ApprovalRecordDto = ApprovalRecordDto_Serialize | ApprovalRecordDto_Deserialize;
 
 export type ApprovalRecordDto_Deserialize = {
@@ -1270,6 +1286,7 @@ export type CreateWorkflowStepInput_Deserialize = {
 	title: string,
 	work_role_id?: string | null,
 	assignment_id?: string | null,
+	depends_on?: string[],
 };
 
 export type CreateWorkflowStepInput_Serialize = {
@@ -1277,6 +1294,7 @@ export type CreateWorkflowStepInput_Serialize = {
 	title: string,
 	work_role_id: string | null,
 	assignment_id: string | null,
+	depends_on: string[],
 };
 
 export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
@@ -1868,6 +1886,8 @@ export type SkillItemDto_Deserialize = {
 	command_slug?: string | null,
 	trigger_mode: string,
 	enabled: boolean,
+	required: boolean,
+	priority: number,
 	revision: number,
 };
 
@@ -1881,6 +1901,8 @@ export type SkillItemDto_Serialize = {
 	command_slug: string | null,
 	trigger_mode: string,
 	enabled: boolean,
+	required: boolean,
+	priority: number,
 	revision: number,
 };
 
@@ -2037,6 +2059,28 @@ export type StudioWorkItemDto = {
 	title: string,
 	path: string,
 	pinned: boolean,
+};
+
+export type UpdateWorkRoleCommandInput = UpdateWorkRoleCommandInput_Serialize | UpdateWorkRoleCommandInput_Deserialize;
+
+export type UpdateWorkRoleCommandInput_Deserialize = {
+	expected_work_id: string,
+	role_id: string,
+	name: string,
+	responsibilities: string,
+	deliverable_spec: string,
+	custom_prompt: string,
+	parent_work_role_id?: string | null,
+};
+
+export type UpdateWorkRoleCommandInput_Serialize = {
+	expected_work_id: string,
+	role_id: string,
+	name: string,
+	responsibilities: string,
+	deliverable_spec: string,
+	custom_prompt: string,
+	parent_work_role_id: string | null,
 };
 
 export type UpsertSkillBindingInput = {
