@@ -1,4 +1,12 @@
-import { reviseGoal, studioSkillBody } from "../../ipc/client";
+import {
+  agentListSessions,
+  agentLoadSession,
+  agentLoadSessionMessages,
+  reviseGoal,
+  studioSkillBody,
+  type AgentMessage,
+  type AgentSessionSummary,
+} from "../../ipc/client";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -974,7 +982,7 @@ function Library({ id, view, remote }: { id: string; view: AgentStageView; remot
   );
 }
 
-function MigrationPanel({ work }: { work: WorkInfo }) {
+export function MigrationPanel({ work }: { work: WorkInfo }) {
   const {
     migrationPreview,
     migrationRunsByWork,
@@ -1011,6 +1019,7 @@ function MigrationPanel({ work }: { work: WorkInfo }) {
                     t.migrationDone(
                       res.markdown_files_verified,
                       res.roles_migrated,
+                      res.decisions_migrated,
                       res.deduplicated,
                     ),
                   );
@@ -1027,14 +1036,18 @@ function MigrationPanel({ work }: { work: WorkInfo }) {
         <p className="text-ink-soft">
           预览：Markdown {migrationPreview.markdown_file_count} 篇 · 旧人格{" "}
           {migrationPreview.legacy_profile_count} · 旧技能 {migrationPreview.legacy_skill_count} ·
-          旧会话 {migrationPreview.legacy_conversation_count} · 待审记忆{" "}
-          {migrationPreview.review_item_count}
+          旧会话 {migrationPreview.legacy_conversation_count} · 旧决定{" "}
+          {migrationPreview.legacy_decision_count} · 待审记忆 {migrationPreview.review_item_count}
         </p>
       )}
       {lastMigrationResult && lastMigrationResult.work_id === work.id && (
         <p className="text-ink-soft">
           批次 {lastMigrationResult.migration_id} · 已验证{" "}
-          {lastMigrationResult.markdown_files_verified} 篇 Markdown 零字节改动
+          {lastMigrationResult.markdown_files_verified} 篇 Markdown 零字节改动 · 迁入决定{" "}
+          {lastMigrationResult.decisions_migrated} 条
+          {lastMigrationResult.backup_checkpoint_id
+            ? ` · 迁移前快照 ${lastMigrationResult.backup_checkpoint_id}`
+            : ""}
         </p>
       )}
       {runs.length > 0 && (
@@ -1059,6 +1072,211 @@ function MigrationPanel({ work }: { work: WorkInfo }) {
               )}
             </div>
           ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const LEGACY_AREAS = [
+  "preference",
+  "manuscript",
+  "outline",
+  "entry",
+  "board",
+  "guide",
+] as const;
+type LegacyAreaKey = (typeof LEGACY_AREAS)[number];
+
+type LegacyArchiveEntry = {
+  area: LegacyAreaKey;
+  summary: AgentSessionSummary;
+};
+
+type LegacyLoadedSession = {
+  area: LegacyAreaKey;
+  summary: AgentSessionSummary;
+  messages: AgentMessage[];
+  oldestSeq: number;
+  hasMore: boolean;
+  totalMessages: number;
+};
+
+export function LegacyConversationsArchive({ workId }: { workId: string }) {
+  const [open, setOpen] = useState(false);
+  const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState("");
+  const [entries, setEntries] = useState<LegacyArchiveEntry[] | null>(null);
+  const [active, setActive] = useState<LegacyLoadedSession | null>(null);
+  const [loadingSession, setLoadingSession] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  async function loadAll() {
+    setLoadingList(true);
+    setListError("");
+    try {
+      const grouped = await Promise.all(
+        LEGACY_AREAS.map(async (area) => {
+          const items = await agentListSessions(workId, area);
+          return items.map((summary) => ({ area, summary }));
+        }),
+      );
+      const merged = grouped
+        .flat()
+        .sort((a, b) => b.summary.updated_at.localeCompare(a.summary.updated_at));
+      setEntries(merged);
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingList(false);
+    }
+  }
+
+  async function openSession(entry: LegacyArchiveEntry) {
+    setLoadingSession(true);
+    setListError("");
+    try {
+      const loaded = await agentLoadSession(workId, entry.area, entry.summary.id);
+      setActive({
+        area: entry.area,
+        summary: loaded.summary,
+        messages: loaded.messages,
+        oldestSeq: loaded.oldest_seq ?? 0,
+        hasMore: Boolean(loaded.has_more),
+        totalMessages: loaded.total_messages ?? loaded.messages.length,
+      });
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingSession(false);
+    }
+  }
+
+  async function loadOlder() {
+    if (!active || !active.hasMore || loadingMore) return;
+    setLoadingMore(true);
+    setListError("");
+    try {
+      const page = await agentLoadSessionMessages(
+        workId,
+        active.area,
+        active.summary.id,
+        active.oldestSeq,
+      );
+      setActive((prev) =>
+        prev && prev.summary.id === active.summary.id
+          ? {
+              ...prev,
+              messages: [...page.messages, ...prev.messages],
+              oldestSeq: page.oldest_seq,
+              hasMore: page.has_more,
+              totalMessages: page.total_messages,
+            }
+          : prev,
+      );
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  return (
+    <section className="wb-block mt-4 space-y-2 text-[12.5px]" data-legacy-history-archive="">
+      <div className="wb-controls">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => {
+            const next = !open;
+            setOpen(next);
+            if (next && entries === null && !loadingList) {
+              void loadAll();
+            }
+          }}
+        >
+          {open ? t.legacyHistoryToggleClose : t.legacyHistoryToggleOpen}
+        </button>
+      </div>
+      {open && (
+        <div className="space-y-2">
+          <p className="text-ink-soft">{t.legacyHistoryHint}</p>
+          {listError && <p role="alert">{listError}</p>}
+          {loadingList && <p className="text-ink-faint">{t.legacyHistoryLoading}</p>}
+          {!loadingList && entries && entries.length === 0 && (
+            <p className="text-ink-faint">{t.legacyHistoryEmpty}</p>
+          )}
+          {entries && entries.length > 0 && (
+            <div className="wb-list">
+              {entries.map((entry) => {
+                const selected =
+                  active?.area === entry.area && active.summary.id === entry.summary.id;
+                return (
+                  <button
+                    key={`${entry.area}:${entry.summary.id}`}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => void openSession(entry)}
+                  >
+                    <span>
+                      <b>{entry.summary.title || entry.summary.id}</b>
+                      <small>
+                        {t.legacyHistoryAreas[entry.area]} · {entry.summary.updated_at}
+                      </small>
+                    </span>
+                    <small>{entry.summary.archived ? "已归档" : "只读"}</small>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {loadingSession && <p className="text-ink-faint">{t.legacyHistoryLoading}</p>}
+          {active && !loadingSession && (
+            <div
+              className="space-y-2 rounded-lg border border-line bg-bg/60 p-3"
+              data-legacy-session-detail=""
+            >
+              <div className="flex items-center justify-between gap-2">
+                <strong>
+                  {active.summary.title || active.summary.id} ·{" "}
+                  {t.legacyHistoryAreas[active.area]}
+                </strong>
+                <small className="text-ink-faint">共 {active.totalMessages} 条</small>
+              </div>
+              {active.hasMore && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadOlder()}
+                >
+                  {t.legacyHistoryLoadMore}
+                </button>
+              )}
+              {active.messages.length === 0 ? (
+                <p className="text-ink-faint">{t.legacyHistoryMessagesEmpty}</p>
+              ) : (
+                <div className="space-y-2">
+                  {active.messages.map((msg, idx) => (
+                    <article
+                      key={`${active.summary.id}:${idx}`}
+                      className="rounded border border-line bg-surface px-2.5 py-2"
+                    >
+                      <small className="block text-[11px] text-ink-faint">
+                        {msg.role === "user"
+                          ? "作者"
+                          : msg.role === "assistant"
+                            ? t.legacyHistoryAreas[active.area]
+                            : "记录"}
+                      </small>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-[12px] text-ink">
+                        {msg.content}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -1281,13 +1499,7 @@ export function WorkbenchPage({
           <>
             {id !== studioId && <RunList id={id} local={!remote} files={files} />}
             <TicketList id={id} records />
-            {work && !remote && (
-              <div className="wb-controls mt-4">
-                <button type="button" onClick={() => go("tools")}>
-                  {t.pages.tools}（兼容旧历史会话）
-                </button>
-              </div>
-            )}
+            {work && !remote && <LegacyConversationsArchive workId={work.id} />}
           </>
         ) : remote ? (
           <>

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { getAgentPermissions, setAgentPermission } from "../../ipc/client";
 import { zhCN } from "../../i18n/zh-CN";
-import type { AgentPermission } from "./harness";
+import type { AgentPermission } from "./types";
 
 // Permissions belong to this desktop's settings.json, not to a portable project file.
 // Opening a manuscript someone else sends cannot import an elevated permission mode.

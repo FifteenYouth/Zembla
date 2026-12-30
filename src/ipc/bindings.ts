@@ -204,7 +204,7 @@ export const commands = {
 	/**  在编辑室中创建可复用岗位模板（不依赖打开作品，供 Atlas 与作者定制）。 */
 	harnessCreateRoleTemplate: (name: string, kind: string, responsibilities: string, rolePrompt: string, deliverableSpec: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleTemplateDto>("harness_create_role_template", { name, kind, responsibilities, rolePrompt, deliverableSpec }, options),
 	/**  执行当前作品的旧数据无损迁移（重复执行幂等跳过，不修改 Markdown 字节，保存完整回滚账本）。 */
-	harnessExecuteMigration: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<MigrationExecuteResultDto>("harness_execute_migration", { expectedWorkId }, options),
+	harnessExecuteMigration: (expectedWorkId: string, options?: InvokeOptions) => __TAURI_INVOKE<MigrationExecuteResultDto_Serialize>("harness_execute_migration", { expectedWorkId }, options),
 	/**  回滚指定迁移批次，清除新写入对象并完整保留原 Markdown 与旧历史表。 */
 	harnessRollbackMigration: (expectedWorkId: string, migrationId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("harness_rollback_migration", { expectedWorkId, migrationId }, options),
 	/**  列出当前作品的迁移运行历史（含状态与待审项数量）。 */
@@ -1683,7 +1683,9 @@ export type MemoryItemDto_Serialize = {
 
 export type MemoryWriteOpDto = "append" | "replace";
 
-export type MigrationExecuteResultDto = {
+export type MigrationExecuteResultDto = MigrationExecuteResultDto_Serialize | MigrationExecuteResultDto_Deserialize;
+
+export type MigrationExecuteResultDto_Deserialize = {
 	migration_id: string,
 	work_id: string,
 	markdown_files_verified: number,
@@ -1691,6 +1693,22 @@ export type MigrationExecuteResultDto = {
 	roles_migrated: number,
 	skills_migrated: number,
 	historical_papyrus_runs_migrated: number,
+	decisions_migrated: number,
+	backup_checkpoint_id?: string | null,
+	review_item_count: number,
+	deduplicated: boolean,
+};
+
+export type MigrationExecuteResultDto_Serialize = {
+	migration_id: string,
+	work_id: string,
+	markdown_files_verified: number,
+	assistants_migrated: number,
+	roles_migrated: number,
+	skills_migrated: number,
+	historical_papyrus_runs_migrated: number,
+	decisions_migrated: number,
+	backup_checkpoint_id: string | null,
 	review_item_count: number,
 	deduplicated: boolean,
 };
@@ -1702,6 +1720,7 @@ export type MigrationPreviewDto = {
 	legacy_skill_count: number,
 	legacy_conversation_count: number,
 	legacy_papyrus_count: number,
+	legacy_decision_count: number,
 	review_item_count: number,
 };
 

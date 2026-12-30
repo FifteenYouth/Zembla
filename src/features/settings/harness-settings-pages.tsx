@@ -8,7 +8,7 @@ import {activeHarnessPrefs} from "../harness/store";
  * - 每一行均绑定真实持久化状态或可执行动作，绝不放空行或假数据。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -862,9 +862,20 @@ export function ForgeSettingsPage({ scope, bookTarget, focusedRowId }: ScopeProp
     effectiveWorkId ? s.workOverviews[effectiveWorkId] : undefined,
   );
   const migrationPreview = useHarnessStore((s) => s.migrationPreview);
+  const migrationRunsByWork = useHarnessStore((s) => s.migrationRunsByWork);
+  const lastMigrationResult = useHarnessStore((s) => s.lastMigrationResult);
   const installOfficialForge = useHarnessStore((s) => s.installOfficialForge);
   const previewMigration = useHarnessStore((s) => s.previewMigration);
+  const executeMigration = useHarnessStore((s) => s.executeMigration);
+  const rollbackMigration = useHarnessStore((s) => s.rollbackMigration);
+  const loadMigrationRuns = useHarnessStore((s) => s.loadMigrationRuns);
   const loading = useHarnessStore((s) => s.loading);
+  const [migrationNotice, setMigrationNotice] = useState("");
+  const migrationRuns = effectiveWorkId ? (migrationRunsByWork[effectiveWorkId] ?? []) : [];
+
+  useEffect(() => {
+    if (effectiveWorkId) void loadMigrationRuns(effectiveWorkId);
+  }, [effectiveWorkId, loadMigrationRuns]);
 
   return (
     <div className="preference-groups">
@@ -923,20 +934,84 @@ export function ForgeSettingsPage({ scope, bookTarget, focusedRowId }: ScopeProp
           <Row
             title={ta.migrationHeading}
             hint={
-              migrationPreview
-                ? `Markdown ${migrationPreview.markdown_file_count} 篇 · 旧会话 ${migrationPreview.legacy_conversation_count} · 旧技能 ${migrationPreview.legacy_skill_count} · 待审 ${migrationPreview.review_item_count}`
-                : "只读扫描旧版档案与会话，不修改磁盘文件"
+              migrationPreview && migrationPreview.work_id === effectiveWorkId
+                ? `Markdown ${migrationPreview.markdown_file_count} 篇 · 旧会话 ${migrationPreview.legacy_conversation_count} · 旧技能 ${migrationPreview.legacy_skill_count} · 旧决定 ${migrationPreview.legacy_decision_count} · 待审 ${migrationPreview.review_item_count}`
+                : "只读扫描旧版档案与会话，执行前自动创建快照并逐字节校验 Markdown"
             }
           >
-            <button
-              type="button"
-              disabled={loading}
-              className={actionClass}
-              onClick={() => void previewMigration()}
-            >
-              {ta.previewMigrationBtn}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loading}
+                className={actionClass}
+                onClick={() => void previewMigration()}
+              >
+                {ta.previewMigrationBtn}
+              </button>
+              {!work?.read_only && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  className="agent-btn-primary agent-btn-sm"
+                  onClick={() =>
+                    void executeMigration(effectiveWorkId).then((res) => {
+                      if (res) {
+                        setMigrationNotice(
+                          zhCN.desk.migrationDone(
+                            res.markdown_files_verified,
+                            res.roles_migrated,
+                            res.decisions_migrated,
+                            res.deduplicated,
+                          ),
+                        );
+                      }
+                    })
+                  }
+                >
+                  {zhCN.desk.migrationExecuteBtn}
+                </button>
+              )}
+            </div>
           </Row>
+          {(migrationNotice ||
+            (lastMigrationResult && lastMigrationResult.work_id === effectiveWorkId) ||
+            migrationRuns.some((r) => r.status === "completed")) && (
+            <div className="space-y-1.5 border-t border-line px-1 py-2.5 text-[12px] text-ink-soft">
+              {migrationNotice && <p role="status">{migrationNotice}</p>}
+              {lastMigrationResult && lastMigrationResult.work_id === effectiveWorkId && (
+                <p>
+                  批次 {lastMigrationResult.migration_id} · 已验证{" "}
+                  {lastMigrationResult.markdown_files_verified} 篇 Markdown 零字节改动 · 迁入决定{" "}
+                  {lastMigrationResult.decisions_migrated} 条
+                  {lastMigrationResult.backup_checkpoint_id
+                    ? ` · 迁移前快照 ${lastMigrationResult.backup_checkpoint_id}`
+                    : ""}
+                </p>
+              )}
+              {migrationRuns.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-2">
+                  <span>
+                    {r.id} · {r.status} · 待审 {r.review_item_count}
+                  </span>
+                  {r.status === "completed" && !work?.read_only && (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      className={actionClass}
+                      onClick={() =>
+                        void rollbackMigration(effectiveWorkId, r.id).then(() =>
+                          setMigrationNotice(zhCN.desk.migrationRolledBack),
+                        )
+                      }
+                    >
+                      <RotateCcw size={12} />
+                      {zhCN.desk.migrationRollbackBtn}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

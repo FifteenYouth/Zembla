@@ -33,7 +33,7 @@ import {
   type UsageReceipt,
 } from "../../ipc/client";
 import { currentManuscript, useEditorStore } from "../editor/store";
-import type { AgentPermission } from "../agent/harness";
+import type { AgentPermission } from "../agent/types";
 import { readPermission, useAgentPermissions } from "../agent/permissions";
 import { toolCallsSchema } from "../agent/tool-calls";
 import {

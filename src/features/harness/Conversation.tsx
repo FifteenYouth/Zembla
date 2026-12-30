@@ -34,12 +34,12 @@ import {
   type AgentSettingsStatus,
   type AgentChange,
 } from "../../ipc/client";
-import type { AgentPermission } from "../agent/harness";
+import type { AgentPermission } from "../agent/types";
 import { readPermission, savePermission, useAgentPermissions } from "../agent/permissions";
 import { MessageMarkdown } from "../agent/message-markdown";
 import { ContextWindowPopover } from "../agent/context-window-popover";
 import { computeContextBreakdown, emptyTelemetry, recordStepMetrics } from "../agent/context";
-import { agentSettingsChanged } from "../agent/store";
+import { agentSettingsChanged } from "../agent/settings-events";
 import { pick, directRequest, repeatRequest } from "./desk-actions";
 import { buildParticipantOptions } from "./interaction-state";
 import {

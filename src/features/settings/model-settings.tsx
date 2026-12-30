@@ -36,7 +36,7 @@ import {
   reasoningProviders,
   type selectableEfforts,
 } from "../agent/reasoning-effort";
-import { agentSettingsChanged, providerModels } from "../agent/store";
+import { agentSettingsChanged, providerModels } from "../agent/settings-events";
 
 type ExplicitEffort = (typeof selectableEfforts)[number];
 const EFFORT_LABELS: Record<ExplicitEffort, string> = {

@@ -12,7 +12,10 @@ import {
   PER_ATTACHMENT_EXCERPT_CHARS,
   TOTAL_EXCERPT_CHARS,
 } from "./attachments";
-import type { AgentConversation } from "./store";
+type AttachmentDraftStore = {
+  getState: () => { attachments: MessageAttachment[] };
+  setState: (patch: { attachments?: MessageAttachment[]; attachmentError: string }) => void;
+};
 
 const t = zhCN.agent;
 export const imageExtension = /\.(png|jpe?g|webp|gif)$/i;
@@ -86,7 +89,7 @@ export function selectedReference(snapshot: EditorContextSnapshot) {
   return item;
 }
 
-export function addReference(store: AgentConversation["store"], item: MessageAttachment) {
+export function addReference(store: AttachmentDraftStore, item: MessageAttachment) {
   const { attachments } = store.getState();
   if (attachments.length >= MAX_MESSAGE_ATTACHMENTS) {
     store.setState({ attachmentError: t.attachmentLimit });

@@ -48,7 +48,7 @@ import {
   type AgentSession,
 } from "../../ipc/client";
 import { getEditorContextSnapshot } from "../editor/store";
-import type { AgentPermission } from "../agent/harness";
+import type { AgentPermission } from "../agent/types";
 import { reviewOperation } from "../agent/review";
 import { toFrontmatterEntries } from "../agent/subagent";
 import { toolArgs, toolRegistry, type ToolName } from "../agent/tools/registry";

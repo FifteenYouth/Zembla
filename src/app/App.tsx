@@ -27,9 +27,7 @@ import {
   type WorkFolder,
   type WorkFolderId,
 } from "../ipc/client";
-import { AgentSidebar } from "../features/agent/agent-sidebar";
-import type { NavigateResult } from "../features/agent/harness";
-import { handoffPapyrus, type Child } from "../features/agent/papyrus";
+import type { NavigateResult } from "../features/agent/types";
 import { initializeAgentPermissions, useAgentPermissions } from "../features/agent/permissions";
 import { skillsChangedEvent } from "../features/agent/skills-context";
 import { EditorPane } from "../features/editor/EditorPane";
@@ -76,7 +74,6 @@ import { useEditorTabs } from "../features/workspace/use-editor-tabs";
 import { EditorTabs } from "../features/workspace/editor-tabs";
 import { ResizeHandle } from "../features/workspace/resize-handle";
 import type { TreeActions } from "../features/workspace/WorkFileTree";
-import { AgentRightSidebar } from "../features/workspace/AgentRightSidebar";
 import { EditorRightSidebar, type EditorRightSlot } from "../features/workspace/EditorRightSidebar";
 import { WorkFileTree } from "../features/workspace/WorkFileTree";
 import { useWorkFolders } from "../features/workspace/use-work-folders";
@@ -140,13 +137,11 @@ export function App({
   const [editorRightOpen, setEditorRightOpen] = useState(false);
   const [editorRightSlot, setEditorRightSlot] = useState<EditorRightSlot>("resources");
   const [agentRightOpen, setAgentRightOpen] = useState(true);
-  const [agentPanel, setAgentPanel] = useState<"history" | "chat">("chat");
   const [quick, setQuick] = useState(false);
   const [bookMenuOpen, setBookMenuOpen] = useState(false);
   const [agentFreeTalk, setAgentFreeTalk] = useState(false);
   const [staffingModalWork, setStaffingModalWork] = useState<AgentTargetWork | null>(null);
   const [leftWidth, setLeftWidth] = useState(235);
-  const [chosen, setChosen] = useState<WorkspaceArea | null>(null);
   const [startup, setStartup] = useState(startupFailed);
   const tree = useRef<TreeActions>(null);
   const agentTargetWork = useHarnessStore((s) => s.agentTargetWork);
@@ -431,7 +426,6 @@ export function App({
       setWork(next);
       setEpoch((n) => n + 1);
       editorTicket.current = null;
-      setChosen(null);
       setEditorRightOpen(false);
       setExplorer("files");
       setTerminal(false);
@@ -440,7 +434,6 @@ export function App({
       setStartup(false);
       setMode("editor");
 
-      setAgentPanel("chat");
       setEditorRightSlot("resources");
       setNotice("");
       setPendingTrash(null);
@@ -785,15 +778,6 @@ export function App({
     }
   }
 
-  function openChildSession(node: Child) {
-    if (!work) return;
-    setMode("agent");
-    setAgentStageView("tools");
-    setChosen(node.area);
-    setAgentPanel("chat");
-    handoffPapyrus(work.id, node);
-  }
-
   const rightOpen = mode === "editor" ? editorRightOpen : agentRightOpen;
   const saveStatus = activePath
     ? saving
@@ -807,7 +791,6 @@ export function App({
             : null
     : null;
 
-  const agentArea = normalizeAgentId(mode === "agent" ? (chosen ?? activeArea) : activeArea);
   const locked = actions.busy || closing;
   const hasFile = !!activePath && !loading;
   const openFolder = () => {
@@ -860,11 +843,8 @@ export function App({
           disabled: mode === "editor" && (!work || work.read_only),
           run: () => {
             if (mode === "agent") {
-              if (agentStageView === "tools") window.dispatchEvent(new Event("zembla-new-session"));
-              else {
-                useDesk.getState().select(work?.id ?? studioId, "");
-                goChat();
-              }
+              useDesk.getState().select(work?.id ?? studioId, "");
+              goChat();
             } else create("draft");
           },
         },
@@ -1010,7 +990,6 @@ export function App({
       ? "tasks"
       : agentStageView;
   const chat = agent && page === "chat";
-  const tools = agent && page === "tools";
   const allKnownWorks = useMemo<AgentTargetWork[]>(() => {
     const map = new Map<string, AgentTargetWork>();
     for (const w of actions.recent) {
@@ -1314,7 +1293,7 @@ export function App({
                 )}
               </div>
               <div className="manuscript" inert={loading}>
-                <EditorPane workId={work.id} area={activeArea} mentionArea={agentArea} />
+                <EditorPane workId={work.id} area={activeArea} mentionArea={normalizeAgentId(activeArea)} />
               </div>
             </>
           ) : (
@@ -1377,7 +1356,7 @@ export function App({
         {agent && page === "roles" && work && (
           <RoleWorkbench key={work.id} work={work} onBackToChat={() => setAgentStageView("chat")} />
         )}
-        {agent && !chat && !tools && page !== "roles" && page !== "inbox" && (
+        {agent && !chat && page !== "roles" && page !== "inbox" && (
           <WorkbenchPage
             key={page + targetId}
             id={targetId}
@@ -1424,55 +1403,6 @@ export function App({
           >
             {editorRightSlot === "assistant" && conversation}
           </EditorRightSidebar>
-        )}
-        {work && tools && (
-          <div className="wb-stage wb-tool-session">
-            <AgentSidebar
-              sessionNav={null}
-              workTitle={work.title}
-              workId={work.id}
-              area={agentArea}
-              folders={folderState.folders}
-              onOpenReference={async (path) => {
-                await openFileInEditor(path);
-              }}
-              onOpenChild={openChildSession}
-              onNavigate={openFileInEditor}
-              onOpenRoleWorkbench={() => setAgentStageView("roles")}
-              panel={tools ? agentPanel : "closed"}
-              activePath={activePath}
-              readOnly={work.read_only}
-              onPanelChange={(panel) => {
-                setAgentPanel(panel);
-              }}
-              onApply={(proposal, approval, signal) =>
-                applyAgentChange(agentArea, proposal, approval, signal)
-              }
-              onSettings={() => showSettings("model")}
-              onOrganize={organizeWork}
-              onClose={() => {
-                if (agent) setMode("editor");
-                else setEditorRightOpen(false);
-              }}
-              expanded={tools}
-              companion={(paths, review) =>
-                tools && agentRightOpen ? (
-                  <AgentRightSidebar
-                    workId={work.id}
-                    files={files}
-                    paths={paths}
-                    review={review}
-                    activePath={activePath}
-                    readOnly={work.read_only}
-                    open={openPath}
-                    onReferenceFile={referenceFileInAgent}
-                    onChild={openChildSession}
-                    onOpenRoleWorkbench={() => setAgentStageView("roles")}
-                  />
-                ) : null
-              }
-            />
-          </div>
         )}
       </div>
       {quick && <QuickOpen files={files} open={openPath} close={() => setQuick(false)} />}

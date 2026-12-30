@@ -35,7 +35,7 @@ import {
   PER_ATTACHMENT_EXCERPT_CHARS,
 } from "../agent/attachments";
 import { getEditorContextSnapshot, useEditorStore } from "../editor/store";
-import type { AgentPermission } from "../agent/harness";
+import type { AgentPermission } from "../agent/types";
 import type { WorkspaceArea } from "../workspace/useWorkspaceFolder";
 import { useInteractionStore } from "./interaction-state";
 import { halt, studioId, useDesk, type Ticket } from "./desk-run";

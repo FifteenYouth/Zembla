@@ -446,6 +446,7 @@ pub struct MigrationPreviewDto {
     pub legacy_skill_count: u32,
     pub legacy_conversation_count: u32,
     pub legacy_papyrus_count: u32,
+    pub legacy_decision_count: u32,
     pub review_item_count: u32,
 }
 
@@ -1351,6 +1352,7 @@ pub async fn harness_preview_migration(
             legacy_conversation_count: u32::try_from(preview.legacy_conversation_count)
                 .unwrap_or(0),
             legacy_papyrus_count: u32::try_from(preview.legacy_papyrus_roster_count).unwrap_or(0),
+            legacy_decision_count: u32::try_from(preview.legacy_decision_count).unwrap_or(0),
             review_item_count: u32::try_from(preview.review_queue.len()).unwrap_or(0),
         })
     })
@@ -1810,6 +1812,8 @@ pub struct MigrationExecuteResultDto {
     pub roles_migrated: u32,
     pub skills_migrated: u32,
     pub historical_papyrus_runs_migrated: u32,
+    pub decisions_migrated: u32,
+    pub backup_checkpoint_id: Option<String>,
     pub review_item_count: u32,
     pub deduplicated: bool,
 }
@@ -3247,7 +3251,7 @@ pub async fn harness_execute_migration(
     let settings = super::work::settings(&app, &services)?;
     let studio_db = open_studio_db(&app, &services)?;
     let (expected_db, _) = desk_db(&services, &expected_work_id, true)?;
-    let (root_path, db, manifest, _work_id) = active_work_handle(&services)?;
+    let (root_path, db, manifest, work_id) = active_work_handle(&services)?;
     if !Arc::ptr_eq(&expected_db, &db) {
         return Err(AppError::new(ErrorCode::Conflict, "作品已切换或不可写。"));
     }
@@ -3255,6 +3259,20 @@ pub async fn harness_execute_migration(
         let studio = ensure_default_studio(&studio_db)?;
         let root = WorkRoot::new(&root_path)?;
         let profiles = settings.agent_profiles()?;
+        let has_completed = list_migration_runs(&db, &work_id)?
+            .into_iter()
+            .any(|r| r["status"].as_str() == Some("completed"));
+        let backup_checkpoint_id = if has_completed {
+            None
+        } else {
+            let cp = zembla_snapshot::create_work_checkpoint(
+                &root,
+                &db,
+                &manifest,
+                "旧数据迁移前自动快照",
+            )?;
+            Some(cp.id)
+        };
         let report = execute_legacy_migration(ExecuteMigrationParams {
             root: &root,
             work_db: &db,
@@ -3276,6 +3294,12 @@ pub async fn harness_execute_migration(
                 report.historical_papyrus_runs_migrated,
             )
             .unwrap_or(0),
+            decisions_migrated: u32::try_from(report.decisions_migrated).unwrap_or(0),
+            backup_checkpoint_id: if report.deduplicated {
+                None
+            } else {
+                backup_checkpoint_id
+            },
             review_item_count: u32::try_from(report.review_queue.len()).unwrap_or(0),
             deduplicated: report.deduplicated,
         })

@@ -1670,6 +1670,7 @@ const harnessMigrationPreviewSchema = z.object({
   legacy_skill_count: z.number().int(),
   legacy_conversation_count: z.number().int(),
   legacy_papyrus_count: z.number().int(),
+  legacy_decision_count: z.number().int(),
   review_item_count: z.number().int(),
 });
 export type HarnessMigrationPreview = z.infer<typeof harnessMigrationPreviewSchema>;
@@ -2059,6 +2060,8 @@ const migrationExecuteResultSchema = z.object({
   roles_migrated: z.number().int(),
   skills_migrated: z.number().int(),
   historical_papyrus_runs_migrated: z.number().int(),
+  decisions_migrated: z.number().int(),
+  backup_checkpoint_id: z.string().nullable(),
   review_item_count: z.number().int(),
   deduplicated: z.boolean(),
 });

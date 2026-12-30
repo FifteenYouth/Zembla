@@ -186,11 +186,26 @@ export const zhCN = {
     atlasRoleTemplatesTitle: "可复用岗位模板库",
     migrationExecuteBtn: "执行无损迁移（不改 Markdown）",
     migrationRollbackBtn: "回滚本次迁移",
-    migrationDone: (files: number, roles: number, dedup: boolean) =>
+    migrationDone: (files: number, roles: number, decisions: number, dedup: boolean) =>
       dedup
         ? `本书已完成过迁移（幂等跳过，已核验 ${files} 篇文稿，无重复对象）。`
-        : `迁移完成：已逐字节核验 ${files} 篇 Markdown 无改动，建立 ${roles} 个岗位映射。`,
+        : `迁移完成：已逐字节核验 ${files} 篇 Markdown 无改动，建立 ${roles} 个岗位映射，迁入 ${decisions} 条作品决定。`,
     migrationRolledBack: "已完整回滚本次迁移，原 Markdown 与历史记录完好无损。",
+    legacyHistoryToggleOpen: "查看旧版只读历史会话",
+    legacyHistoryToggleClose: "收起旧版只读历史会话",
+    legacyHistoryHint: "仅作只读归档回查（原分区署名与历史消息完整保留，不再启动旧版执行器）。",
+    legacyHistoryLoading: "正在读取旧版会话索引…",
+    legacyHistoryEmpty: "本书暂无旧版历史会话。",
+    legacyHistoryLoadMore: "加载更早消息",
+    legacyHistoryMessagesEmpty: "该会话暂无可显示的消息记录。",
+    legacyHistoryAreas: {
+      preference: "原总控区",
+      manuscript: "原正文区",
+      outline: "原大纲区",
+      entry: "原设定区",
+      board: "原工作台区",
+      guide: "原指南区",
+    },
     memoryLayers: {
       author: "作者层",
       assistant: "助手层",

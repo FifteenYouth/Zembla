@@ -1,38 +1,41 @@
 # 微火开发交接
 
-## 2026-12-29 · 阶段 4A–4E 统一编辑室双工作台收尾
+> 2026-12-30 · R0–R4 完成（含底座审查 01–13 修复与旧入口退役）。先看 [代码地图](CODEBASE.md)、[重做计划](docs/redesign/rebuild-plan.md)、[R1/R2 记录](docs/redesign/rebuild-r1-r2.md) 与 [R4 验收账本](docs/redesign/rebuild-r4.md)。
 
-先看 [代码地图](CODEBASE.md)、[领域术语](CONTEXT.md) 与 [开发计划书](docs/redesign/development-plan.md)。
+## 已完成及证据
 
-### 已完成交付
+- **底座审查 01–13 修复（commit `c85ae91`）**
+  - 修复队列包路由/权限/计划隔离与中途即时转向、非当前书分工只读保护、重启提案降级 `stale`、`ApplyChangeGuard`（防取消后落盘与预览哈希校验）、盲读截止点 Fail-Closed、自动应用真实宿主回执同步、五级压缩约束保留与大工具输出折叠、`original` 去重防膨胀与保存降级防死循环、长单行 `read_file` 续读与 `search_text` 不可用标识、`awaiting_review` 零证据守卫、子任务级联停止、技能排序与七层记忆归属下拉等全部 13 项问题。
+  - 新增回归测试：`src/features/harness/review-13-regressions.test.ts`（10/10 通过）。
+- **R4 无损迁移验收闭环**
+  - `crates/storage/src/migration.rs` 补齐 `work_decisions` → 作品级 `work_memory_entries`（`scope_kind = 'work'`，不跨书升级，原表只读保留）与完整回滚账本（`created_work_memory_ids`）。
+  - `src-tauri/src/commands/harness.rs` 的 `harness_execute_migration` 在首次迁移（或回滚后重新迁移）前自动创建 `create_work_checkpoint` 备份快照并透传 `backup_checkpoint_id`，重新导出 `src/ipc/bindings.ts` 并更新 `src/ipc/client.ts`。
+  - 新增全链路演练测试 `crates/snapshot/tests/r4_migration_rehearsal.rs`（预览 → 快照 → 故障双库回滚 → 执行 → BOM+CRLF 逐字节哈希一致 → 二次幂等 → 手动回滚），与 `crates/storage/tests/phase3_migration_and_forge.rs` 全部通过。
+  - `WorkbenchPages.tsx` 导出 `MigrationPanel` 并新增 `LegacyConversationsArchive` 只读旧会话分页归档；`harness-settings-pages.tsx` 的 `ForgeSettingsPage` 接入完整预览/执行/回滚按钮。
+- **R4 旧入口安全退役**
+  - 抽离 `src/features/agent/types.ts`、`src/features/agent/settings-events.ts`，精简 `PapyrusPanel.tsx` 与 `subagent.ts`，解除 `composer-attachments.ts` 对旧 store 的依赖。
+  - 移除 `AgentStageView` 的 `"tools"` 分支、`App.tsx` 的 `AgentSidebar` / `AgentRightSidebar` 挂载及 `studio.css` 中无引用的 `.agent-inspector` 样式。
+  - 全局确认零外部引用后删除 `agent-sidebar.tsx`、`AgentRightSidebar.tsx`、`harness.ts`、`store.ts`、`papyrus.ts` 等 16 个旧文件，同时保留全部后端只读兼容 IPC。
+  - 输出 `archive/v1`（126 命令）→ 当前（148 命令）的 26 项差集去向账本至 [rebuild-r4.md](docs/redesign/rebuild-r4.md)。
 
-- **4A 统一 Harness 执行路径与恢复**
-  - 新对话主循环（`src/features/harness/desk-run.ts`）已接入统一工具目录与三档审批（`src/features/harness/desk-tools.ts`：严格逐次批准 + 写入二次确认；自动模式经 `reviewOperation` 逐项核验，失败/无效/未通过均退回作者单次决定；完全模式免审批但全量经 Rust 边界、写前快照、基准哈希校验与 `atomic_write`）。
-  - 选区委托审读在 Editor 发起、经授权工具核读后，切至 Agent 保持同一份委托、同一位责编、同一份工具回执与交付结果。
-  - 支持多人并行独立审读（受 `maxParallelRoles` 并发槽约束，等作者/审批释放槽位）、调用预算上限（`maxModelCalls`）与调用深度限制，缺席/失败成员显式记入 `absentMembers` 绝不计入同意。
-  - Rust 侧补齐 `harness_reconcile_runs`、`harness_start_step_attempt`、`harness_finish_step_attempt`、`harness_reassign_step`、`harness_record_approval`、`harness_decide_approval`、`harness_record_change_set`、`harness_update_change_set` 与 `harness_list_run_records`，打开作品自动核对前进程遗留运行，拦截过期/中断尝试的迟到回执，重启恢复绝不重复写盘。
-- **4B 身份、七层记忆、多作用域技能与五级压缩**
-  - `runtime-prompt-adapter.ts` 与 `desk-run.ts` 接入完整七层记忆（作者、助手、作品、本书岗位、任职、委托目标、话题草稿），支持采纳、排除、替代更正与遗忘（清空正文并阻断旧缓存回注）。
-  - 技能支持编辑室与本书多作用域过滤、去重、修订版本解析、启停切换与按需正文加载；共享池检索附加过期覆盖提示。
-  - 接入 `runCompactionPipeline` 五级压缩与实报/估算用量标识，连续五次压缩后保留禁改原句、作者否定、已核实证据、待答问题与剩余预算。
-- **4C 主编主动协作、内置指南与 Atlas 创造预览**
-  - `folio-protocol.ts` 区分构思讨论、局部改稿、界面引导与整书正式创作，优先复用现有有效岗位，支持作者自任岗位（`authorKeeps`），未获真实宿主回执前仅标示「建议」态。
-  - 补齐 7 套内置协作指南与 Rust 幂等补位命令（`harness_staff_role_idempotent`，按 `work_id + need_id + slot_key` 去重）。
-  - 支持 Atlas 无书创建助手、可复用岗位模板与技能，保存前强制展示作用范围、输入输出与权限声明预览（明确技能不自动获得执行授权）。
-- **4D 双工作台与设置收尾**
-  - 保持 Editor / Agent 双焦点独立隔离与五态展示；统一对话集成工具轨迹、思考流、三档审批、变更差异确认、压缩圆环与主编分工建议卡；工作台视图集成步骤派遣、步骤改派、持久化运行审计记录、七层记忆与多作用域技能管理。
-  - 完整保留多服务商、兼容地址、Windows 凭据管理器密钥隔离、连接测试、目录拉取、逐模型推理档位与高级参数。
-- **4E 旧数据无损迁移与旧入口退役**
-  - 暴露 `harness_execute_migration`、`harness_rollback_migration` 与 `harness_list_migration_runs`，在 Forge/迁移面板提供只读预览、幂等无损执行（迁移前后逐字节校验全部 Markdown 哈希）、迁移记录查看与一键回滚。
-  - 旧「工具会话」入口已退出 Agent 主工作导航，仅保留在「交付记录 → 兼容旧历史会话」供回查旧对话与 `/organize` 兼容路径。
+## 三维度验证结果（能配置 · 能操作 · 真生效）
 
-### 测试与验证证据
+| 维度 | 状态 | 证据 |
+| --- | --- | --- |
+| 底座审查 01–13 修复 | 已通过本地门禁 | `c85ae91`（32 文件、330 项 Vitest + 全 workspace Rust 测试 + Clippy/fmt/lint/typecheck/build） |
+| 无损迁移（预览/备份/回滚/幂等） | 已通过离线测试 | `r4_migration_rehearsal`（1/1）、`phase3_migration_and_forge`（2/2） |
+| 旧历史只读归档与迁移 UI | 已通过组件测试 | `src/features/harness/r4-migration-and-retirement.test.tsx` |
+| R4 退役后全仓门禁 | 见本轮提交验收输出 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build:web` |
 
-- 前端单元测试与端到端验收：`src/features/harness/phase4a-4e.test.ts`、`src/features/harness/desk-run.test.ts`、`src/features/harness/phase4-shell.test.tsx`、`src/app/App.test.tsx`。
-- Rust 持久化与迁移验证：`crates/storage/src/harness_store.rs`（含幂等补位与重启核对）、`crates/storage/tests/phase3_migration_and_forge.rs`。
-- 全量验证门禁：`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build:web`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
+## 未验证与风险
 
-### 尚未验证项与下一步
+- **待桌面实机验收（R5）**：真实外部服务商 API 的流式/多模态/思考档位抓包、联网考据来源核查、真实命令进程树取消、百万字级长篇性能基线与内存监测。
+- **待故障注入与升级演练（R5）**：断网/超时/拒绝/撤权/外部改稿/崩溃全量故障注入，以及从旧版 Windows 安装包覆盖升级、备份恢复与回滚验证。
+- **独立专题暂缓**：Forge 新插件制作与插件树（`B12.01`）、多人协作房间 UI（`B12.02`）。
 
-- **待桌面实机验收（阶段 6）**：真实外部服务商 API 流式调用、百万字级长篇性能基线、Windows 原生文件对话框与高 DPI 缩放视觉核验。
-- **下一阶段（阶段 5）**：自定义协作流程定义、无书试跑、三种创建入口（手编/提炼/Atlas 自然语言）与跨书安全复用。
+## 下一步子任务
+
+进入 **R5 · 真实桌面发布验收与独立专题接入**：
+1. 在隔离测试作品与授权服务商上执行真实桌面 API 联调并留存脱敏回执。
+2. 构造百万字级虚构长篇记录打开、检索、切书、索引追赶、五次压缩与内存基线。
+3. 执行从旧版安装包升级、备份恢复与故障注入验收。

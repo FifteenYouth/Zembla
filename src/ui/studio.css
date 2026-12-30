@@ -897,16 +897,6 @@
   border-bottom: 1px solid var(--hairline);
   padding: 6px 0 10px;
 }
-.agent-inspector {
-  width: clamp(216px, 21vw, 310px);
-  flex: none;
-  background: var(--color-panel);
-  border-left: 1px solid var(--hairline);
-}
-.agent-inspector {
-  background: color-mix(in srgb, var(--color-panel) 96%, var(--color-bg));
-  box-shadow: inset 1px 0 0 color-mix(in srgb, white 18%, transparent);
-}
 .studio-list label {
   margin-bottom: 8px;
 }
@@ -1003,46 +993,6 @@
 }
 .resources details p {
   padding: 4px 5px;
-}
-.agent-inspector {
-  width: clamp(235px, 22vw, 312px);
-  padding: 14px;
-}
-.agent-inspector label {
-  height: 36px;
-  border-radius: 99px;
-  padding: 0 13px;
-  margin-bottom: 12px;
-  font-size: 12.5px;
-}
-.agent-inspector details {
-  border: 0;
-  padding: 0 0 12px;
-}
-.agent-inspector summary {
-  font-size: 12.5px;
-  font-weight: 500;
-  gap: 9px;
-}
-.agent-inspector summary small,
-.resources summary small {
-  padding: 0 6px;
-  border-radius: 9px;
-  background: var(--color-row-hover);
-}
-.agent-inspector details:first-of-type summary {
-  background: var(--color-bg-muted);
-  border-radius: 8px;
-}
-.agent-inspector p {
-  padding: 4px 9px;
-  font-size: 11.5px;
-}
-.agent-inspector details button {
-  padding: 6px 9px;
-}
-.agent-inspector details button svg {
-  color: var(--color-ink-faint);
 }
 .team {
   display: flex;
@@ -2549,22 +2499,6 @@ button.agent-ref-chip:hover {
 .composer-card:focus-within {
   border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
   box-shadow: 0 12px 36px color-mix(in srgb, var(--color-accent) 9%, transparent), 0 0 0 3px color-mix(in srgb, var(--color-accent) 11%, transparent), inset 0 1px 0 color-mix(in srgb, white 72%, transparent);
-}
-.agent-inspector label {
-  background: var(--color-bg);
-  border: 1px solid var(--hairline);
-  box-shadow: none;
-}
-.agent-inspector details {
-  margin-bottom: 8px;
-  padding: 6px 6px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--color-bg) 56%, transparent);
-}
-.agent-inspector details:first-of-type {
-  background: color-mix(in srgb, var(--color-accent-soft) 52%, var(--color-bg));
-  border-color: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
 .forge-inspector-shell {
   padding: 14px 12px 20px;

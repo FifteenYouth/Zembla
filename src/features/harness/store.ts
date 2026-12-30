@@ -76,8 +76,7 @@ export type AgentStageView =
   | "records"
   | "skills"
   | "memory"
-  | "forge"
-  | "tools";
+  | "forge";
 
 /** 编辑室级与单书可覆盖的协作/技能/Forge 偏好集合。 */
 export const harnessPreferenceValuesSchema = z.object({

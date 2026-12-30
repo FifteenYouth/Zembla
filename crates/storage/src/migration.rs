@@ -47,6 +47,7 @@ pub struct LegacyMigrationPreview {
     pub legacy_skill_count: usize,
     pub legacy_conversation_count: usize,
     pub legacy_papyrus_roster_count: usize,
+    pub legacy_decision_count: usize,
 }
 
 /// 迁移回滚账本（精确记录本次迁移在两座数据库插入的全部新主键，用于失败或手动回滚）。
@@ -58,6 +59,8 @@ pub struct MigrationRollbackLedger {
     pub created_work_role_ids: Vec<String>,
     pub created_work_skill_binding_ids: Vec<String>,
     pub created_historical_run_ids: Vec<String>,
+    #[serde(default)]
+    pub created_work_memory_ids: Vec<String>,
 }
 
 /// 迁移执行结果报告。
@@ -71,6 +74,8 @@ pub struct LegacyMigrationReport {
     pub roles_migrated: usize,
     pub skills_migrated: usize,
     pub historical_papyrus_runs_migrated: usize,
+    #[serde(default)]
+    pub decisions_migrated: usize,
     pub review_queue: Vec<MigrationReviewItem>,
     pub rollback_ledger: MigrationRollbackLedger,
     #[serde(default)]
@@ -122,6 +127,11 @@ pub fn preview_legacy_migration(
         Ok(usize::try_from(count).unwrap_or(0))
     })?;
 
+    let legacy_decision_count = work_db.with_conn(|conn| {
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM work_decisions", [], |r| r.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    })?;
+
     let papyrus_json = papyrus::manage(work_db, None)?;
     let papyrus_rows: Vec<Value> = serde_json::from_str(&papyrus_json)?;
 
@@ -134,6 +144,7 @@ pub fn preview_legacy_migration(
         legacy_skill_count: on_disk_skills.len(),
         legacy_conversation_count,
         legacy_papyrus_roster_count: papyrus_rows.len(),
+        legacy_decision_count,
     })
 }
 
@@ -195,6 +206,7 @@ pub fn execute_legacy_migration(
             roles_migrated: saved_ledger.created_work_role_ids.len(),
             skills_migrated: saved_ledger.created_work_skill_binding_ids.len(),
             historical_papyrus_runs_migrated: saved_ledger.created_historical_run_ids.len(),
+            decisions_migrated: saved_ledger.created_work_memory_ids.len(),
             review_queue: saved_review,
             rollback_ledger: saved_ledger,
             deduplicated: true,
@@ -442,7 +454,40 @@ pub fn execute_legacy_migration(
                 papyrus_runs += 1;
             }
 
-            // 2d. 写入迁移审计与回滚账本
+            // 2d. 将旧 work_decisions 映射为单书作用域 work_memory_entries（绝不升级为跨书记忆，原表保留只读）
+            let decision_rows: Vec<(String, String, Option<String>, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, content, source_conversation_id, updated_at
+                     FROM work_decisions
+                     ORDER BY updated_at ASC, id ASC",
+                )?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for (decision_id, content, source_conversation_id, _updated_at) in decision_rows {
+                let mem_id = MemoryEntryId::generate();
+                let topic = format!("legacy_work_decision.{decision_id}");
+                tx.execute(
+                    "INSERT INTO work_memory_entries (
+                        id, work_id, scope_kind, owner_id, topic, statement,
+                        source_kind, source_version, evidence_ref_json, visibility_scope_json,
+                        status, revision, superseded_by, invalidated_reason, created_at, updated_at
+                     ) VALUES (?1, ?2, 'work', ?2, ?3, ?4, 'legacy_work_decision', ?5, '[]', '{}', 'active', 1, NULL, NULL, ?6, ?6)",
+                    params![
+                        mem_id.as_str(),
+                        work_id.as_str(),
+                        topic,
+                        content,
+                        source_conversation_id,
+                        params_in.migrated_at,
+                    ],
+                )?;
+                ledger
+                    .created_work_memory_ids
+                    .push(mem_id.as_str().to_owned());
+            }
+
+            // 2e. 写入迁移审计与回滚账本
             let hashes_json = serde_json::to_string(&preview.markdown_file_hashes)?;
             let review_json = serde_json::to_string(&preview.review_queue)?;
             let ledger_json = serde_json::to_string(&ledger)?;
@@ -500,6 +545,7 @@ pub fn execute_legacy_migration(
         roles_migrated: ledger.created_work_role_ids.len(),
         skills_migrated: ledger.created_work_skill_binding_ids.len(),
         historical_papyrus_runs_migrated: papyrus_runs,
+        decisions_migrated: ledger.created_work_memory_ids.len(),
         review_queue: preview.review_queue,
         rollback_ledger: ledger,
         deduplicated: false,
@@ -533,6 +579,9 @@ pub fn rollback_legacy_migration(
 ) -> Result<()> {
     work_db.with_conn(|conn| {
         let tx = conn.transaction()?;
+        for id in &ledger.created_work_memory_ids {
+            tx.execute("DELETE FROM work_memory_entries WHERE id = ?1", [id])?;
+        }
         for id in &ledger.created_historical_run_ids {
             tx.execute("DELETE FROM workflow_runs WHERE id = ?1", [id])?;
         }

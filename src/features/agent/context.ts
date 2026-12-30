@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { InferenceEvent } from "./live-inference";
 import type { AgentSession, AgentToolEvent, AgentUsage } from "../../ipc/client";
-import type { AgentPlan, ChatMessage } from "./harness";
+import type { AgentPlan, ChatMessage } from "./types";
 import { IMAGE_BYTE_ESTIMATE, modelContentText, type ModelContentPart } from "./attachments";
 
 export const stepMetricsSchema = z.object({
