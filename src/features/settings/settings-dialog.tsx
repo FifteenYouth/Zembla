@@ -402,7 +402,7 @@ export function SettingsDialog({
       >
         <div className="preferences-book-chrome" hidden={scope !== "book"} aria-hidden={scope !== "book"}>
           <header
-            className="book-prefs-header"
+            className="book-prefs-titlebar"
             aria-label={zhCN.harness.r3.dragHint}
             ref={(el) => {
               if (scope === "book" && el?.closest("dialog")) {
@@ -411,30 +411,24 @@ export function SettingsDialog({
             }}
             {...handleProps}
           >
-            <div className="book-prefs-head-left">
-              <button
-                type="button"
-                className="book-prefs-close"
-                aria-label={t.close}
-                title={t.close}
-                disabled={saving || prefsSaving}
-                onClick={() => dialogRef.current?.close()}
-              >
-                <X size={9} />
-              </button>
-              <span className="book-prefs-icon" aria-hidden="true">
-                <BookOpen size={13} />
-              </span>
-              <div className="book-prefs-title-wrap" data-book-scope-title="">
-                <h2 id={scope === "book" ? titleId : undefined} className="truncate">
-                  {bookTarget?.title ?? sr.bookTitle}
-                </h2>
-                <span className="book-prefs-badge">
-                  {sr.bookOnlyBadge}
-                </span>
-              </div>
-            </div>
-            <div className="book-prefs-head-right" data-no-drag="">
+            <button
+              type="button"
+              className="book-prefs-close"
+              aria-label={t.close}
+              title={t.close}
+              disabled={saving || prefsSaving}
+              onClick={() => dialogRef.current?.close()}
+            >
+              <X size={9} />
+            </button>
+            <h2
+              id={scope === "book" ? titleId : undefined}
+              className="book-prefs-title truncate"
+              data-book-scope-title=""
+            >
+              {bookTarget ? `${bookTarget.title} · ${sr.bookTitle}` : sr.bookTitle}
+            </h2>
+            <div className="book-prefs-titlebar-right" data-no-drag="">
               <label className="book-prefs-search">
                 <Search size={12} />
                 <input
@@ -454,7 +448,7 @@ export function SettingsDialog({
               </label>
               <button
                 type="button"
-                className="book-prefs-global-btn"
+                className="book-prefs-global-link"
                 data-open-global-settings=""
                 onClick={() => {
                   setScope("studio");
@@ -465,8 +459,8 @@ export function SettingsDialog({
                   setFocusedRowId(null);
                 }}
               >
-                <span>{sr.openGlobalSettings}</span>
-                <ArrowUpRight size={12} />
+                <span>{sr.studioTitle}</span>
+                <ArrowUpRight size={11} />
               </button>
             </div>
           </header>
@@ -496,7 +490,7 @@ export function SettingsDialog({
             </div>
           )}
 
-          <nav aria-label={t.categories} className="book-prefs-tabs">
+          <nav aria-label={t.categories} className="book-prefs-toolbar">
             {visibleSections.map(({ id: secId, label, Icon }) => (
               <button
                 type="button"
@@ -510,13 +504,13 @@ export function SettingsDialog({
                   setFocusedRowId(null);
                 }}
               >
-                <Icon size={12.5} strokeWidth={1.85} />
+                <Icon size={18} strokeWidth={1.6} />
                 <span>{label}</span>
               </button>
             ))}
+            <span className="book-prefs-toolbar-sep" aria-hidden="true" />
             <button
               type="button"
-              className="book-prefs-changed-tab"
               data-changed-filter=""
               aria-current={changedOnly ? "page" : undefined}
               onClick={() => {
@@ -524,7 +518,7 @@ export function SettingsDialog({
                 setFocusedRowId(null);
               }}
             >
-              <ListFilter size={12.5} strokeWidth={1.85} />
+              <ListFilter size={18} strokeWidth={1.6} />
               <span>{sr.changedOnly}</span>
             </button>
           </nav>

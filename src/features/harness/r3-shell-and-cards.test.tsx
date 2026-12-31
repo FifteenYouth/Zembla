@@ -820,10 +820,10 @@ describe("R3 圆角可移动浮窗卡与外壳重组", () => {
 
     const dialog = container.querySelector<HTMLDialogElement>("[data-settings]")!;
     expect(dialog.getAttribute("data-settings-scope")).toBe("book");
-    expect(container.querySelector(".book-prefs-header")).not.toBeNull();
-    expect(container.querySelector(".book-prefs-tabs")).not.toBeNull();
+    expect(container.querySelector(".book-prefs-titlebar")).not.toBeNull();
+    expect(container.querySelector(".book-prefs-toolbar")).not.toBeNull();
     expect(container.querySelector(".preferences-nav")?.hasAttribute("hidden")).toBe(true);
-    expect(container.querySelector(".book-prefs-header")?.getAttribute("title")).toBeNull();
+    expect(container.querySelector(".book-prefs-titlebar")?.getAttribute("title")).toBeNull();
 
     // 一键切回全局设置
     const globalBtn = container.querySelector<HTMLButtonElement>("[data-open-global-settings]")!;
