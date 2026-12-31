@@ -27,6 +27,9 @@ const tc = t.contextMenu;
 const td = zhCN.desk;
 const tr = zhCN.harness.r3;
 
+/** 右侧悬浮工具栏材质开关：改回 `"frosted"` 即可一键恢复原微雾毛玻璃样式。 */
+export const EDITOR_RAIL_SURFACE: "liquid-glass" | "frosted" = "liquid-glass";
+
 export type EditorRightSlot = "assistant" | "resources" | "forge";
 
 export function EditorRightSidebar({
@@ -76,6 +79,7 @@ export function EditorRightSidebar({
   const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement; path: string }>();
   const { cardRef, dragging, transformStyle, handleProps } = useDraggableFloat({
     enabled: open,
+    wholeSurface: slot === "assistant",
     padding: 12,
   });
   const resources = folders?.filter(
@@ -98,23 +102,9 @@ export function EditorRightSidebar({
           data-rail-collapsed={railCollapsed ? "true" : "false"}
           data-dragging={dragging ? "true" : "false"}
           style={transformStyle}
+          {...(isAssistant ? handleProps : {})}
         >
-          {isAssistant ? (
-            <div className="wb-assistant-popup-head" title={tr.dragHint} {...handleProps}>
-              <span className="wb-float-grip" aria-hidden="true" />
-              <small>{t.floatDesc}</small>
-              <button
-                type="button"
-                data-no-drag=""
-                className="wb-icon-btn"
-                aria-label={t.closePanel}
-                title={t.closePanel}
-                onClick={close}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          ) : (
+          {!isAssistant && (
             <header className="wb-float-head" title={tr.dragHint} {...handleProps}>
               <span className="wb-float-grip" aria-hidden="true" />
               <div className="wb-float-title-group">
@@ -188,9 +178,40 @@ export function EditorRightSidebar({
       <nav
         className="right-rail wb-pill-dock"
         data-collapsed={railCollapsed ? "true" : "false"}
+        data-rail-surface={EDITOR_RAIL_SURFACE}
         aria-label={tr.railAria}
         data-workbench-rail=""
       >
+        {EDITOR_RAIL_SURFACE === "liquid-glass" && (
+          <svg className="wb-liquid-svg-defs" aria-hidden="true" focusable="false">
+            <defs>
+              <filter
+                id="zembla-liquid-glass-refract"
+                x="-10%"
+                y="-10%"
+                width="120%"
+                height="120%"
+                colorInterpolationFilters="sRGB"
+              >
+                <feTurbulence
+                  type="fractalNoise"
+                  baseFrequency="0.012 0.032"
+                  numOctaves="2"
+                  seed="7"
+                  result="noise"
+                />
+                <feGaussianBlur in="noise" stdDeviation="2.4" result="smooth" />
+                <feDisplacementMap
+                  in="SourceGraphic"
+                  in2="smooth"
+                  scale="14"
+                  xChannelSelector="R"
+                  yChannelSelector="G"
+                />
+              </filter>
+            </defs>
+          </svg>
+        )}
         <div className="wb-pill-dock-body" aria-hidden={railCollapsed}>
           <div className="wb-pill-rail">
             <div className="wb-pill-scroll">

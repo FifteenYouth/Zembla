@@ -307,7 +307,8 @@ describe("App dual-mode studio shell", () => {
     const popup = container.querySelector<HTMLElement>("[data-editor-right-sidebar]");
     expect(popup).not.toBeNull();
     expect(popup?.classList.contains("detached")).toBe(true);
-    expect(container.textContent).toContain(zhCN.studio.floatDesc);
+    expect(popup?.textContent).not.toContain(zhCN.studio.floatDesc);
+    expect(popup?.querySelector(`.wb-heading button[aria-label="${zhCN.studio.closePanel}"]`)).not.toBeNull();
 
     const rail = container.querySelector<HTMLElement>("[data-workbench-rail]");
     const railBody = container.querySelector<HTMLElement>(".wb-pill-dock-body");

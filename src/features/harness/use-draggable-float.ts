@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -22,7 +23,12 @@ interface UseDraggableFloatOptions {
   enabled?: boolean;
   initial?: FloatOffset;
   padding?: number;
+  wholeSurface?: boolean;
 }
+
+const interactive = "input, select, textarea, a, summary, [contenteditable]";
+const excluded = "[data-no-drag], .hc-menu, .context-sheet";
+const selectable = ".wb-reply-card, .wb-user, textarea";
 
 function clampOffset(
   card: HTMLElement | null,
@@ -52,14 +58,17 @@ export function useDraggableFloat({
   enabled = true,
   initial = { x: 0, y: 0 },
   padding = 8,
+  wholeSurface = false,
 }: UseDraggableFloatOptions = {}) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [offset, setOffset] = useState<FloatOffset>(initial);
   const [dragging, setDragging] = useState(false);
+  const moved = useRef(false);
   const dragState = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
+    holdUntil: number;
     baseOffset: FloatOffset;
     baseRect: { left: number; top: number; width: number; height: number };
   } | null>(null);
@@ -90,13 +99,14 @@ export function useDraggableFloat({
   const onHandlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       if (!enabled || e.button !== 0) return;
+      moved.current = false;
       const target = e.target;
-      if (
-        target instanceof Element &&
-        target.closest("button, input, select, textarea, a, summary, [data-no-drag]")
-      ) {
-        return;
-      }
+      if (!(target instanceof Element) || !e.currentTarget.contains(target)) return;
+      if (target.closest(excluded)) return;
+      const button = target.closest("button");
+      if (button && !wholeSurface) return;
+      const text = wholeSurface && !button && target.closest(selectable);
+      if (!text && target.closest(interactive)) return;
       const card = cardRef.current;
       if (!card) return;
       const rect = card.getBoundingClientRect();
@@ -108,6 +118,8 @@ export function useDraggableFloat({
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
+        // 文字上立即移动仍是选字，按住片刻再拖才移动面板。
+        holdUntil: text ? e.timeStamp + 320 : 0,
         baseOffset: offset,
         baseRect: {
           left: rect.left - parentRect.left - offset.x,
@@ -116,16 +128,26 @@ export function useDraggableFloat({
           height: rect.height,
         },
       };
-      setDragging(true);
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      if (!wholeSurface) setDragging(true);
+      if (!text) (button ?? e.currentTarget).setPointerCapture?.(e.pointerId);
     },
-    [enabled, offset],
+    [enabled, offset, wholeSurface],
   );
 
   const onHandlePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       const state = dragState.current;
       if (!state || state.pointerId !== e.pointerId) return;
+      if (wholeSurface && !moved.current) {
+        if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) < 4) return;
+        if (state.holdUntil && (e.buttons !== 1 || e.timeStamp < state.holdUntil)) {
+          dragState.current = null;
+          return;
+        }
+        if (state.holdUntil) e.currentTarget.setPointerCapture?.(e.pointerId);
+        moved.current = true;
+        setDragging(true);
+      }
       const raw: FloatOffset = {
         x: state.baseOffset.x + (e.clientX - state.startX),
         y: state.baseOffset.y + (e.clientY - state.startY),
@@ -141,7 +163,7 @@ export function useDraggableFloat({
         });
       }
     },
-    [padding],
+    [padding, wholeSurface],
   );
 
   const endDrag = useCallback((e?: ReactPointerEvent<HTMLElement>) => {
@@ -175,12 +197,21 @@ export function useDraggableFloat({
       onPointerMove: onHandlePointerMove,
       onPointerUp: endDrag,
       onPointerCancel: endDrag,
-      onLostPointerCapture: () => endDrag(),
+      onLostPointerCapture: endDrag,
+      onDragStartCapture: (e: DragEvent<HTMLElement>) => {
+        if (moved.current && dragState.current) e.preventDefault();
+      },
+      onClickCapture: (e: ReactMouseEvent<HTMLElement>) => {
+        if (!moved.current || e.detail === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        moved.current = false;
+      },
       onDoubleClick: (e: ReactMouseEvent<HTMLElement>) => {
         const target = e.target;
         if (
           target instanceof Element &&
-          target.closest("button, input, select, textarea, a, [data-no-drag]")
+          target.closest(`button, ${interactive}, ${excluded}, ${selectable}`)
         ) {
           return;
         }

@@ -90,10 +90,6 @@ export function TitleBar({
             <Maximize2 />
           </button>
         </div>
-        <div className="studio-brand" aria-label={zhCN.app.name}>
-          <img className="workbench-icon" src="/icon.png" alt="" />
-          <span className="studio-brand-name">{zhCN.app.name}</span>
-        </div>
         {menu}
         <button
           className="tb-icon"
@@ -111,15 +107,15 @@ export function TitleBar({
           onClick={onBookMenu ?? search}
         >
           <span className="tb-path-inner">
-            {title ?? zhCN.app.name}
+            <span className="tb-path-book">{title ?? zhCN.app.name}</span>
             {path && (
               <>
-                {" "}
-                / <strong>{path.split("/").at(-1)}</strong>
+                <span className="tb-path-sep" aria-hidden="true">/</span>
+                <strong>{path.split("/").at(-1)}</strong>
               </>
             )}
           </span>
-          {onBookMenu && <ChevronDown size={12} className="tb-path-chevron" aria-hidden="true" />}
+          {onBookMenu && <ChevronDown size={11} className="tb-path-chevron" aria-hidden="true" />}
         </button>
         <div className="title-drag" data-tauri-drag-region />
       </div>

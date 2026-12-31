@@ -1,5 +1,6 @@
 import {activeHarnessPrefs,DEFAULT_HARNESS_PREFS as harnessDefaults} from "../harness/store";
 import {
+  ArrowUpRight,
   BookOpen,
   Bot,
   Boxes,
@@ -399,12 +400,142 @@ export function SettingsDialog({
         data-dragging={dragging ? "true" : "false"}
         style={transformStyle}
       >
-        <nav aria-label={t.categories} className="preferences-nav">
+        <div className="preferences-book-chrome" hidden={scope !== "book"} aria-hidden={scope !== "book"}>
+          <header
+            className="book-prefs-header"
+            aria-label={zhCN.harness.r3.dragHint}
+            ref={(el) => {
+              if (scope === "book" && el?.closest("dialog")) {
+                floatRef.current = el.closest("dialog") as unknown as HTMLDivElement;
+              }
+            }}
+            {...handleProps}
+          >
+            <div className="book-prefs-head-left">
+              <button
+                type="button"
+                className="book-prefs-close"
+                aria-label={t.close}
+                title={t.close}
+                disabled={saving || prefsSaving}
+                onClick={() => dialogRef.current?.close()}
+              >
+                <X size={9} />
+              </button>
+              <span className="book-prefs-icon" aria-hidden="true">
+                <BookOpen size={13} />
+              </span>
+              <div className="book-prefs-title-wrap" data-book-scope-title="">
+                <h2 id={scope === "book" ? titleId : undefined} className="truncate">
+                  {bookTarget?.title ?? sr.bookTitle}
+                </h2>
+                <span className="book-prefs-badge">
+                  {sr.bookOnlyBadge}
+                </span>
+              </div>
+            </div>
+            <div className="book-prefs-head-right" data-no-drag="">
+              <label className="book-prefs-search">
+                <Search size={12} />
+                <input
+                  ref={scope === "book" ? searchInputRef : undefined}
+                  type="search"
+                  aria-label={t.settingsSearch}
+                  placeholder={t.settingsSearch}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (!e.nativeEvent.isComposing && e.key === "Enter" && searchHits[0]) {
+                      e.preventDefault();
+                      jumpToRow(searchHits[0].section, searchHits[0].id);
+                    }
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="book-prefs-global-btn"
+                data-open-global-settings=""
+                onClick={() => {
+                  setScope("studio");
+                  setBookTarget(null);
+                  setSection("general");
+                  setChangedOnly(false);
+                  setQuery("");
+                  setFocusedRowId(null);
+                }}
+              >
+                <span>{sr.openGlobalSettings}</span>
+                <ArrowUpRight size={12} />
+              </button>
+            </div>
+          </header>
+
+          {scope === "book" && query.trim() && (
+            <div className="book-prefs-search-hits" data-settings-search-results="">
+              {searchHits.length === 0 ? (
+                <span className="book-prefs-no-hit">{t.noSetting}</span>
+              ) : (
+                searchHits.map((hit) => {
+                  const sec = NAV_SECTIONS.find((s) => s.id === hit.section);
+                  return (
+                    <button
+                      type="button"
+                      key={hit.id}
+                      data-search-hit={hit.id}
+                      data-section={hit.section}
+                      aria-current={focusedRowId === hit.id ? "page" : undefined}
+                      onClick={() => jumpToRow(hit.section, hit.id)}
+                    >
+                      <strong>{hit.label}</strong>
+                      <small>{sec?.label}</small>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          <nav aria-label={t.categories} className="book-prefs-tabs">
+            {visibleSections.map(({ id: secId, label, Icon }) => (
+              <button
+                type="button"
+                key={secId}
+                aria-current={!changedOnly && secId === section ? "page" : undefined}
+                aria-controls={`${id}-${secId}`}
+                data-section={secId}
+                onClick={() => {
+                  setChangedOnly(false);
+                  setSection(secId);
+                  setFocusedRowId(null);
+                }}
+              >
+                <Icon size={12.5} strokeWidth={1.85} />
+                <span>{label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className="book-prefs-changed-tab"
+              data-changed-filter=""
+              aria-current={changedOnly ? "page" : undefined}
+              onClick={() => {
+                setChangedOnly((v) => !v);
+                setFocusedRowId(null);
+              }}
+            >
+              <ListFilter size={12.5} strokeWidth={1.85} />
+              <span>{sr.changedOnly}</span>
+            </button>
+          </nav>
+        </div>
+
+        <nav aria-label={t.categories} className="preferences-nav" hidden={scope === "book"}>
           <div
             className="preferences-title"
-            title={zhCN.harness.r3.dragHint}
+            aria-label={zhCN.harness.r3.dragHint}
             ref={(el) => {
-              if (el?.closest("dialog")) {
+              if (scope !== "book" && el?.closest("dialog")) {
                 floatRef.current = el.closest("dialog") as unknown as HTMLDivElement;
               }
             }}
@@ -419,26 +550,15 @@ export function SettingsDialog({
             >
               <X size={9} />
             </button>
-            <h2 id={titleId} className="truncate">
-              {scope === "book" ? sr.bookTitle : sr.studioTitle}
+            <h2 id={scope !== "book" ? titleId : undefined} className="truncate">
+              {sr.studioTitle}
             </h2>
           </div>
-
-          {scope === "book" && bookTarget && (
-            <div
-              className="preferences-scope-pill"
-              title={bookTarget.title}
-              data-book-scope-title=""
-            >
-              <BookOpen size={12} className="shrink-0 text-accent" />
-              <span className="truncate">{bookTarget.title}</span>
-            </div>
-          )}
 
           <label className="preferences-search">
             <Search size={14} />
             <input
-              ref={searchInputRef}
+              ref={scope !== "book" ? searchInputRef : undefined}
               type="search"
               aria-label={t.settingsSearch}
               placeholder={t.settingsSearch}

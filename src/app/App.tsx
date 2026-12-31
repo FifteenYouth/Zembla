@@ -1024,6 +1024,7 @@ export function App({
       readOnly={chatWorkId === studioId ? false : !!work?.read_only}
       modelSettings={() => showSettings("model")}
       expand={goChat}
+      closePanel={() => setEditorRightOpen(false)}
       navigate={openFileInEditor}
       folders={chatWorkId === studioId ? [] : (folderState.folders ?? [])}
       organize={organizeWork}
@@ -1234,15 +1235,24 @@ export function App({
             />
           )}
           <footer className="sidebar-foot">
-            <button onClick={openSettings}>
-              <Settings size={15} />
-              {zhCN.settings.title}
-            </button>
-            <span>
-              {work?.read_only
-                ? te.readOnlyBadge
-                : (saveStatus ?? (work ? zhCN.statusbar.local : ""))}
+            <span className="sidebar-brand" aria-label={zhCN.app.name}>
+              <img className="sidebar-brand-icon" src="/icon.png" alt="" />
+              <span>{zhCN.app.name}</span>
             </span>
+            <div className="sidebar-foot-actions">
+              <button
+                onClick={openSettings}
+                title={zhCN.settings.title}
+                aria-label={zhCN.settings.title}
+              >
+                <Settings size={14} />
+              </button>
+              <span className="sidebar-foot-status">
+                {work?.read_only
+                  ? te.readOnlyBadge
+                  : (saveStatus ?? (work ? zhCN.statusbar.local : ""))}
+              </span>
+            </div>
           </footer>
         </div>
         {showLeft && <ResizeHandle side="left" width={leftWidth} change={setLeftWidth} />}

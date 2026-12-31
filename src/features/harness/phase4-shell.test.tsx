@@ -482,7 +482,9 @@ describe("Phase 4: New Studio Shell & Harness UI Acceptance", () => {
 
     // 打开设置页并测试逐项检索（搜「压缩」直达模型配置）
     const settingsBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes(zhCN.settings.title),
+      (b) =>
+        b.textContent?.includes(zhCN.settings.title) ||
+        b.getAttribute("aria-label") === zhCN.settings.title,
     )!;
     act(() => settingsBtn.click());
     await flush();

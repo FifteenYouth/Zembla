@@ -130,8 +130,20 @@ export function BookMenuPopover({
       aria-label={tr.bookMenuTitle}
       data-book-menu-popover=""
     >
+      <label className="wb-book-popover-search">
+        <Search size={12} />
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          placeholder={zhCN.desk.workSearch}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
+
       {focusBook && (
         <div className="wb-book-popover-actions">
+          <div className="wb-book-section-label">{zhCN.harness.settingsRedesign.bookMenuActionsLabel}</div>
           <button
             type="button"
             onClick={() => {
@@ -139,7 +151,7 @@ export function BookMenuPopover({
               onClose();
             }}
           >
-            <Waypoints size={14} />
+            <Waypoints size={13} />
             <span>{tr.openStaffing}</span>
           </button>
           <button
@@ -149,7 +161,7 @@ export function BookMenuPopover({
               onClose();
             }}
           >
-            <SlidersHorizontal size={14} />
+            <SlidersHorizontal size={13} />
             <span>{tr.openBookPrefs}</span>
           </button>
           {mode === "editor" && editorWork && (
@@ -160,25 +172,15 @@ export function BookMenuPopover({
                 onClose();
               }}
             >
-              <Search size={14} />
+              <Search size={13} />
               <span>{tr.quickOpenFile}</span>
             </button>
           )}
         </div>
       )}
 
-      <label className="wb-book-popover-search">
-        <Search size={13} />
-        <input
-          ref={inputRef}
-          type="search"
-          value={query}
-          placeholder={zhCN.desk.workSearch}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </label>
-
       <div className="wb-book-popover-list">
+        <div className="wb-book-section-label">{zhCN.harness.settingsRedesign.bookMenuWorksLabel}</div>
         {mode === "agent" && (
           <button
             type="button"

@@ -88,7 +88,10 @@ import { zhCN } from "../../i18n/zh-CN";
 import { useEditorStore } from "../editor/store";
 import { FloatingCard } from "./FloatingCard";
 import { HarnessComposer } from "./HarnessComposer";
-import type { Option } from "./model-options";
+import { inferModelVendor, type Option } from "./model-options";
+import { EDITOR_RAIL_SURFACE, EditorRightSidebar } from "../workspace/EditorRightSidebar";
+import { SettingsDialog } from "../settings/settings-dialog";
+import { openSettingsDialogEvent } from "../settings/settings-controls";
 import { directRequest } from "./desk-actions";
 import { useDesk } from "./desk-run";
 import { assistantPickerEvent, useInteractionStore } from "./interaction-state";
@@ -476,6 +479,25 @@ describe("R3 圆角可移动浮窗卡与外壳重组", () => {
     expect(container.querySelector(".wb-chat-card")).not.toBeNull();
     expect(container.querySelector(".wb-composer")).not.toBeNull();
 
+    const popup = container.querySelector<HTMLElement>(".wb-assistant-popup")!;
+    expect(popup.querySelector(".wb-assistant-popup-head")).toBeNull();
+    const recipient = popup.querySelector<HTMLButtonElement>(".wb-recipients")!;
+    act(() => recipient.click());
+    expect(popup.querySelector(".wb-person-row")).not.toBeNull();
+    act(() => recipient.click());
+    const plus = popup.querySelector<HTMLButtonElement>(".hc-plus")!;
+    act(() => {
+      plus.dispatchEvent(new PointerEvent("pointerdown", { button: 0, pointerId: 2, bubbles: true }));
+      plus.dispatchEvent(new PointerEvent("pointermove", { clientX: 28, pointerId: 2, bubbles: true }));
+    });
+    expect(popup.dataset.dragging).toBe("true");
+    act(() => {
+      plus.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, bubbles: true }));
+      plus.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+    });
+    expect(popup.querySelector(".hc-menu-plus")).toBeNull();
+    expect(popup.dataset.dragging).toBe("false");
+
     // 点击「找助手」-> 仅渲染精简单栏选人卡（无右侧表单栏）
     const findBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.textContent?.includes(zhCN.desk.find),
@@ -565,6 +587,10 @@ describe("R3 圆角可移动浮窗卡与外壳重组", () => {
     act(() => modelBtn.click());
     await flush();
 
+    expect(modelBtn.getAttribute("aria-expanded")).toBe("true");
+    act(() => modelBtn.click());
+    expect(container.querySelector(".hc-menu-model")).toBeNull();
+    act(() => modelBtn.click());
     const heads = container.querySelectorAll<HTMLButtonElement>(".hc-provider-head");
     expect(heads).toHaveLength(2);
     expect(container.textContent).toContain("a.example.com");
@@ -607,6 +633,7 @@ describe("R3 圆角可移动浮窗卡与外壳重组", () => {
     await flush();
     const effortCards = container.querySelectorAll<HTMLButtonElement>(".hc-effort-card");
     expect(effortCards).toHaveLength(4);
+    expect(effortCards[3]?.textContent).toContain(zhCN.harness.r3.effortHints.high);
     expect(effortCards[3]?.querySelectorAll(".hc-effort-bars i.is-on")).toHaveLength(3);
     act(() => effortCards[3]?.click());
     expect(choose).toHaveBeenCalledWith(options[0]!.key, "high");
@@ -620,5 +647,190 @@ describe("R3 圆角可移动浮窗卡与外壳重组", () => {
     expect(permCards[1]?.classList.contains("is-auto")).toBe(true);
     act(() => permCards[1]?.click());
     expect(permit).toHaveBeenCalledWith("auto");
+
+    const plus = container.querySelector<HTMLButtonElement>(".hc-plus")!;
+    act(() => plus.click());
+    const rows = container.querySelectorAll<HTMLButtonElement>(".hc-menu-plus button");
+    expect(rows).toHaveLength(4);
+    act(() => rows[2]?.click());
+    expect(container.textContent).toContain(zhCN.desk.noReferenceFiles);
+    act(() => plus.click());
+    expect(container.querySelector(".hc-menu")).toBeNull();
+  });
+
+  it("聚合渠道模型选择器按厂商自动二级折叠，且液态玻璃侧栏带可切换标识", async () => {
+    expect(inferModelVendor("gemini-web/gemini-4-hydrogen")).toBe("Google");
+    expect(inferModelVendor("goodapi/grok-4.7")).toBe("xAI");
+    expect(inferModelVendor("workbuddy/minimax-m4")).toBe("MiniMax");
+    expect(inferModelVendor("codex/gpt-6.3-astra")).toBe("OpenAI");
+    expect(inferModelVendor("goodapi/gpt-6.3-astra")).toBe("OpenAI");
+    expect(EDITOR_RAIL_SURFACE).toBe("liquid-glass");
+
+    const mkOpt = (model: string): Option => ({
+      key: JSON.stringify(["magpie", model, "https://magpie.example.com/v1"]),
+      label: `magpie · ${model}`,
+      provider: "magpie",
+      preferred: false,
+      ready: true,
+      levels: ["default", "high"],
+      advanced: {
+        supports_vision: false,
+        temperature: null,
+        max_output_tokens: null,
+        timeout_seconds: 60,
+        context_window_tokens: null,
+        auto_compact_threshold: null,
+      },
+      route: {
+        provider_id: "magpie",
+        model,
+        endpoint: "https://magpie.example.com/v1",
+        effort: "default",
+        native_effort: true,
+      },
+    });
+    const opts = [
+      mkOpt("gemini-web/gemini-4-hydrogen"),
+      mkOpt("goodapi/grok-4.7"),
+      mkOpt("workbuddy/minimax-m4"),
+      mkOpt("codex/gpt-6.3-astra"),
+      mkOpt("goodapi/gpt-6.3-astra"),
+    ];
+
+    act(() => {
+      root.render(
+        <HarnessComposer
+          item={undefined}
+          workId={bookA.id}
+          files={[]}
+          area={() => "manuscript"}
+          readOnly={false}
+          text=""
+          write={vi.fn()}
+          send={vi.fn()}
+          resumeQueue={vi.fn()}
+          attachments={[]}
+          attach={vi.fn()}
+          model={opts[3]}
+          options={opts}
+          choose={vi.fn()}
+          settings={vi.fn()}
+          permission="strict"
+          permit={vi.fn()}
+          context={null}
+          skill=""
+          skills={[]}
+          pickSkill={vi.fn()}
+        />,
+      );
+    });
+    await flush();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>(".hc-model")?.click();
+    });
+    await flush();
+
+    const vendorGroups = container.querySelectorAll<HTMLElement>("[data-vendor-group]");
+    expect([...vendorGroups].map((el) => el.getAttribute("data-vendor-group"))).toEqual([
+      "Google",
+      "MiniMax",
+      "OpenAI",
+      "xAI",
+    ]);
+    // 含当前选中模型(codex/gpt-6.3-astra)的 OpenAI 分组默认展开，其余默认折叠
+    const openaiHead = container.querySelector<HTMLButtonElement>(
+      '[data-vendor-group="OpenAI"] .hc-vendor-head',
+    )!;
+    const googleHead = container.querySelector<HTMLButtonElement>(
+      '[data-vendor-group="Google"] .hc-vendor-head',
+    )!;
+    expect(openaiHead.getAttribute("aria-expanded")).toBe("true");
+    expect(googleHead.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelectorAll(".hc-model-channel")).toHaveLength(2);
+
+    act(() => googleHead.click());
+    await flush();
+    expect(googleHead.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("gemini-4-hydrogen");
+
+    // 校验右侧工具栏挂有可切换的 data-rail-surface="liquid-glass"
+    act(() => {
+      root.render(
+        <EditorRightSidebar
+          workId={bookA.id}
+          hasWork
+          files={[]}
+          ask={vi.fn()}
+          slot="resources"
+          open={false}
+          select={vi.fn()}
+          close={vi.fn()}
+          folders={[]}
+          openFile={vi.fn()}
+          searchOpen={false}
+          terminalOpen={false}
+          onToggleSearch={vi.fn()}
+          onQuickOpen={vi.fn()}
+          onOpenStaffing={vi.fn()}
+          onOpenCollab={vi.fn()}
+          onToggleTerminal={vi.fn()}
+        >
+          {null}
+        </EditorRightSidebar>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector("[data-workbench-rail]")?.getAttribute("data-rail-surface"),
+    ).toBe("liquid-glass");
+  });
+
+  it("本书偏好采用独立单栏暖色顶栏与水平页签，并支持一键切回全局设置", async () => {
+    const dialogRef = { current: null as HTMLDialogElement | null };
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModalPolyfill(this: HTMLDialogElement) {
+        this.setAttribute("open", "");
+      };
+    }
+    act(() => {
+      root.render(
+        <SettingsDialog
+          id="r3-book-prefs"
+          dialogRef={dialogRef}
+          initialScope="book"
+          initialBookTarget={{ workId: bookA.id, title: bookA.title }}
+          initialPage="chief"
+        />,
+      );
+    });
+    await flush();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(openSettingsDialogEvent, {
+          detail: {
+            scope: "book",
+            bookTarget: { workId: bookA.id, title: bookA.title },
+            section: "chief",
+          },
+        }),
+      );
+    });
+    await flush();
+
+    const dialog = container.querySelector<HTMLDialogElement>("[data-settings]")!;
+    expect(dialog.getAttribute("data-settings-scope")).toBe("book");
+    expect(container.querySelector(".book-prefs-header")).not.toBeNull();
+    expect(container.querySelector(".book-prefs-tabs")).not.toBeNull();
+    expect(container.querySelector(".preferences-nav")?.hasAttribute("hidden")).toBe(true);
+    expect(container.querySelector(".book-prefs-header")?.getAttribute("title")).toBeNull();
+
+    // 一键切回全局设置
+    const globalBtn = container.querySelector<HTMLButtonElement>("[data-open-global-settings]")!;
+    act(() => globalBtn.click());
+    await flush();
+    expect(dialog.getAttribute("data-settings-scope")).toBe("studio");
+    expect(container.querySelector(".preferences-nav")?.hasAttribute("hidden")).toBe(false);
+    expect(container.querySelector(".preferences-book-chrome")?.hasAttribute("hidden")).toBe(true);
   });
 });

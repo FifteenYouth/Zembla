@@ -32,6 +32,7 @@ import {
   baseEfforts,
   editableProviderEfforts,
   gatewayEffortProfile,
+  modelDefaults,
   reasoningProvider,
   reasoningProviders,
   type selectableEfforts,
@@ -430,7 +431,7 @@ function ProviderSettings({
 
   function updateModelParam(modelId: string, patch: Partial<AdvancedDraft>) {
     setModelDrafts((prev) => {
-      const base = prev[modelId] ?? advancedValues(fallbackAdvanced);
+      const base = prev[modelId] ?? advancedValues(modelDefaults(fallbackAdvanced, modelId));
       return { ...prev, [modelId]: { ...base, ...patch } };
     });
     setNotice("");
@@ -919,7 +920,7 @@ function ProviderSettings({
                 const canEditEffort = Boolean(status && sameEndpoint && !working);
                 const isSavingThis = savingEffortModel === id;
                 const hasCustomParams = id in modelDrafts;
-                const modelAdv = modelDrafts[id] ?? advancedValues(fallbackAdvanced);
+                const modelAdv = modelDrafts[id] ?? advancedValues(modelDefaults(fallbackAdvanced, id));
                 const hasAnyCustomization = hasCustomParams || savedOverride !== null;
 
                 return (

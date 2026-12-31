@@ -10,6 +10,36 @@ const fallbackModelAdvanced: AgentAdvanced = {
   supports_vision: false,
 };
 
+// 网关常给模型名前置供应商，末尾还可能有量化或路由标签。
+export function inferModelVision(model: string): boolean | undefined {
+  const name = model.trim().toLowerCase().split("/").at(-1)?.split(":")[0] ?? "";
+  if (!name) return undefined;
+  if (/(?:^|[-_.])(?:audio|transcribe|tts|embedding|embed|rerank)(?:[-_.]|$)/.test(name))
+    return false;
+  if (
+    /^(?:gpt-4o|chatgpt-4o|gpt-4\.[15]|gpt-4-turbo|gpt-5(?:\.\d+)?|o3(?!-mini)|o4-mini)(?:-|$)/.test(
+      name,
+    )
+  )
+    return true;
+  if (
+    /^claude-(?:3(?:[.-]\d+)?-(?:opus|sonnet|haiku)|(?:opus|sonnet|haiku)-[34])(?:[.-]|$)/.test(
+      name,
+    )
+  )
+    return true;
+  if (/^gemini-(?:1\.5|[23](?:\.\d+)?)-(?:flash|pro)(?:-|$)/.test(name)) return true;
+  if (/^qwen3\.5(?:-|$)|^glm-\d+(?:\.\d+)?v(?:-|$)|^kimi-k2\.5(?:-|$)/.test(name)) return true;
+  if (/(?:^|[-_.])(?:vision|vl\d*|vlm|llava|pixtral|omni)(?:[-_.]|$)/.test(name)) return true;
+  if (/^(?:deepseek-(?:chat|reasoner|flash|r1|v[34])|gpt-3\.5|o[13]-mini)(?:[.-]|$)/.test(name))
+    return false;
+  return undefined;
+}
+
+export function modelDefaults(base: AgentAdvanced, model: string): AgentAdvanced {
+  return { ...base, supports_vision: inferModelVision(model) ?? base.supports_vision };
+}
+
 export function effectiveModelAdvanced(
   settings: AgentSettings | undefined,
   model: string,
@@ -17,7 +47,8 @@ export function effectiveModelAdvanced(
   const matched = model
     ? settings?.model_overrides?.find((entry) => entry.model === model)
     : undefined;
-  return matched?.advanced ?? settings?.advanced ?? fallbackModelAdvanced;
+  if (!settings) return fallbackModelAdvanced;
+  return matched?.advanced ?? modelDefaults(settings.advanced, model);
 }
 
 export const selectableEfforts = [
@@ -88,12 +119,12 @@ export function gatewayEffortProfile(model: string, name: string) {
   const alias = segments.at(-1) ?? "";
   const family = families.find(([pattern]) => pattern.test(alias))?.[1];
   const normalize = (value: string) => value.toLowerCase().replace(/[\s_-]/g, "");
-  const labels = [segments.length > 1 ? segments[0] ?? "" : "", name].map(normalize);
+  const labels = [segments.length > 1 ? (segments[0] ?? "") : "", name].map(normalize);
   const google = ["aistudio", "aistudio2api", "googleai", "geminiweb", "gemini"];
   const byName = labels.some((label) => google.includes(label))
     ? "google"
-    : reasoningProviders.find((item) =>
-        labels.includes(item.id) || labels.includes(normalize(item.name)),
+    : reasoningProviders.find(
+        (item) => labels.includes(item.id) || labels.includes(normalize(item.name)),
       )?.id;
   const id = family ?? byName;
   return reasoningProviders.find((item) => item.id === id && item.levels.length > 0);
@@ -119,10 +150,11 @@ export function resolveEffort(
   provider?: Provider,
   nativeEffort = false,
 ): AgentEffort {
-  const effective = !nativeEffort && provider === "open_ai" && saved === "max"
-    ? "xhigh"
-    : !nativeEffort && provider === "deep_seek" && saved === "medium"
-      ? "high"
-      : saved;
+  const effective =
+    !nativeEffort && provider === "open_ai" && saved === "max"
+      ? "xhigh"
+      : !nativeEffort && provider === "deep_seek" && saved === "medium"
+        ? "high"
+        : saved;
   return choices.includes(effective) ? effective : "default";
 }

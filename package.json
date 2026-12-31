@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "node scripts/check-build-cache.mjs && tauri dev",
+    "dev": "node scripts/run-dev.mjs",
     "vite:dev": "vite",
     "build": "node scripts/check-build-cache.mjs && tauri build",
     "build:web": "vite build",

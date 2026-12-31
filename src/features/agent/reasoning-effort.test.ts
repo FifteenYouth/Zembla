@@ -2,11 +2,53 @@ import { describe, expect, it } from "vitest";
 import {
   baseEfforts,
   editableProviderEfforts,
+  effectiveModelAdvanced,
+  inferModelVision,
   gatewayEffortProfile,
   reasoningProvider,
   reasoningProviders,
   resolveEffort,
 } from "./reasoning-effort";
+
+describe("model image input", () => {
+  it.each([
+    "openai/GPT-5.4-mini",
+    "gpt-4o-mini",
+    "anthropic/claude-sonnet-4-5",
+    "claude-3-5-haiku-latest",
+    "gemini-2.5-pro",
+    "Qwen/Qwen2.5-VL-7B-Instruct:free",
+    "glm-4.5v",
+    "deepseek-vl2",
+  ])("recognizes %s", (id) => expect(inferModelVision(id)).toBe(true));
+
+  it("keeps explicit overrides and falls back for unknown aliases", () => {
+    const advanced = { ...effectiveModelAdvanced(undefined, ""), supports_vision: true };
+    const settings = {
+      id: "gateway",
+      provider: "compatible" as const,
+      model: "gpt-5.4",
+      base_url: "",
+      name: "gateway",
+      disabled: false,
+      preferred: false,
+      advanced,
+      extra_models: [],
+      model_overrides: [{ model: "gpt-5.4", advanced: { ...advanced, supports_vision: false } }],
+    };
+    expect(effectiveModelAdvanced(settings, "gpt-5.4").supports_vision).toBe(false);
+    expect(effectiveModelAdvanced(settings, "deepseek-flash").supports_vision).toBe(false);
+    expect(effectiveModelAdvanced(settings, "custom").supports_vision).toBe(true);
+    expect(
+      effectiveModelAdvanced(
+        { ...settings, advanced: { ...advanced, supports_vision: false } },
+        "gpt-4o",
+      ).supports_vision,
+    ).toBe(true);
+    expect(inferModelVision("gpt-4o-transcribe")).toBe(false);
+    expect(inferModelVision("revision-v1")).toBeUndefined();
+  });
+});
 
 describe("provider reasoning effort", () => {
   it("identifies gateway model families without using arbitrary substrings", () => {

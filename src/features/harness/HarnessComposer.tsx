@@ -1,12 +1,16 @@
 import { useHarnessStore, resolveEffectiveHarnessPref } from "./store";
-import type { Option } from "./model-options";
-import { useState, useEffect, useMemo, type ReactNode } from "react";
+import { formatModelShortName, inferModelVendor, type Option } from "./model-options";
+import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   ArrowUp,
   Check,
   ChevronRight,
   Eye,
   Feather,
+  FolderOpen,
+  Paperclip,
+  TextSelect,
+  SquareSlash,
   Plus,
   Search,
   Settings,
@@ -178,7 +182,28 @@ export function HarnessComposer({
     [error, fail] = useState(""),
     [loading, wait] = useState(false),
     [search, filter] = useState(""),
-    [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+    [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({}),
+    [expandedVendors, setExpandedVendors] = useState<Record<string, boolean>>({});
+
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        cardRef.current?.contains(target) &&
+        target.closest(".hc-menu, .hc-bar > button[aria-expanded]")
+      ) return;
+      show("");
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [menu]);
+  const toggle = (key: string) => {
+    if (key === "model") filter("");
+    show((current) => (current === key ? "" : key));
+  };
 
   const providerGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -221,10 +246,31 @@ export function HarnessComposer({
     for (const g of groups) {
       nameCounts.set(g.provider, (nameCounts.get(g.provider) ?? 0) + 1);
     }
-    return groups.map((g) => ({
-      ...g,
-      duplicateName: (nameCounts.get(g.provider) ?? 0) > 1,
-    }));
+    return groups.map((g) => {
+      const vendorMap = new Map<string, { vendor: string; key: string; items: Option[]; hasSelected: boolean }>();
+      for (const o of g.items) {
+        const vendor = inferModelVendor(o.route.model);
+        const vKey = `${g.groupKey}::${vendor}`;
+        const bucket = vendorMap.get(vKey);
+        if (bucket) {
+          bucket.items.push(o);
+          if (o.key === model?.key) bucket.hasSelected = true;
+        } else {
+          vendorMap.set(vKey, {
+            vendor,
+            key: vKey,
+            items: [o],
+            hasSelected: o.key === model?.key,
+          });
+        }
+      }
+      const vendors = [...vendorMap.values()].sort((a, b) => a.vendor.localeCompare(b.vendor));
+      return {
+        ...g,
+        duplicateName: (nameCounts.get(g.provider) ?? 0) > 1,
+        vendors,
+      };
+    });
   }, [options, search, model?.key]);
 
   function isGroupOpen(groupKey: string, hasSelected: boolean, index: number): boolean {
@@ -235,6 +281,16 @@ export function HarnessComposer({
 
   function toggleGroup(groupKey: string, currentlyOpen: boolean) {
     setExpandedProviders((prev) => ({ ...prev, [groupKey]: !currentlyOpen }));
+  }
+
+  function isVendorOpen(vendorKey: string, hasSelected: boolean): boolean {
+    if (search.trim()) return true;
+    if (vendorKey in expandedVendors) return Boolean(expandedVendors[vendorKey]);
+    return hasSelected;
+  }
+
+  function toggleVendor(vendorKey: string, currentlyOpen: boolean) {
+    setExpandedVendors((prev) => ({ ...prev, [vendorKey]: !currentlyOpen }));
   }
   const patch = useDesk((s) => s.patch);
   const busy = item?.state === "busy",
@@ -348,7 +404,7 @@ export function HarnessComposer({
         if (e.key === "Escape") show("");
       }}
     >
-      <div className="composer-card">
+      <div className="composer-card" ref={cardRef}>
         {(error || missingVision) && <small role="alert">{error || a.visionRequired}</small>}
         {busy && ready && (
           <div className="wb-controls">
@@ -497,6 +553,7 @@ export function HarnessComposer({
                   disabled={blocked || loading || readOnly}
                   onClick={() => void importItems()}
                 >
+                  <Paperclip size={16} />
                   {a.selectAttachments}
                 </button>
                 <button
@@ -504,18 +561,24 @@ export function HarnessComposer({
                   disabled={blocked || loading}
                   onClick={() => void importItems("")}
                 >
+                  <TextSelect size={16} />
                   {t.citeSelection}
                 </button>
                 <button type="button" disabled={blocked || loading} onClick={() => show("files")}>
+                  <FolderOpen size={16} />
                   {t.citeFile}
+                  <ChevronRight size={13} />
                 </button>
                 <button type="button" onClick={() => show("commands")}>
-                  {t.slashMenu}
+                  <SquareSlash size={16} />
+                  {t.commandList}
+                  <ChevronRight size={13} />
                 </button>
               </>
             )}
             {menu === "files" && (
               <>
+                {!files.length && <p className="hc-empty-hint">{t.noReferenceFiles}</p>}
                 {files.map((f) => (
                   <button type="button" key={f} onClick={() => void importItems(f)}>
                     {f}
@@ -589,42 +652,114 @@ export function HarnessComposer({
                         </button>
                         {expanded && (
                           <div className="hc-provider-models">
-                            {group.items.map((o) => {
-                              const active = o.key === model?.key;
-                              return (
-                                <button
-                                  type="button"
-                                  key={o.key}
-                                  className={`hc-model-row ${active ? "is-active" : ""}`.trim()}
-                                  aria-pressed={active}
-                                  title={o.route.endpoint}
-                                  disabled={!o.ready}
-                                  onClick={() => {
-                                    if (
-                                      model &&
-                                      model.route.endpoint !== o.route.endpoint &&
-                                      !window.confirm(t.changeEndpoint + "\n" + o.route.endpoint)
-                                    )
-                                      return;
-                                    choose(
-                                      o.key,
-                                      o.levels.includes(model?.route.effort ?? "default")
-                                        ? (model?.route.effort ?? "default")
-                                        : o.levels[0]!,
-                                    );
-                                    show("");
-                                  }}
-                                >
-                                  <span className="hc-model-row-name">{o.route.model}</span>
-                                  {o.advanced.supports_vision && (
-                                    <span className="hc-model-badge" title={tr.visionBadge} aria-label={tr.visionBadge}>
-                                      <Eye size={11} />
-                                    </span>
-                                  )}
-                                  {active && <Check size={12} className="hc-check-icon" />}
-                                </button>
-                              );
-                            })}
+                            {group.vendors.length >= 2
+                              ? group.vendors.map((vGroup) => {
+                                  const vOpen = isVendorOpen(vGroup.key, vGroup.hasSelected);
+                                  return (
+                                    <div
+                                      key={vGroup.key}
+                                      className="hc-vendor-group"
+                                      data-vendor-group={vGroup.vendor}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="hc-vendor-head"
+                                        aria-expanded={vOpen}
+                                        onClick={() => toggleVendor(vGroup.key, vOpen)}
+                                      >
+                                        <ChevronRight
+                                          size={11}
+                                          className={`hc-provider-chevron ${vOpen ? "is-open" : ""}`.trim()}
+                                        />
+                                        <span className="hc-vendor-name">{vGroup.vendor}</span>
+                                        {vGroup.hasSelected && (
+                                          <i className="hc-provider-active-dot" aria-hidden="true" />
+                                        )}
+                                        <span className="hc-provider-count">{vGroup.items.length}</span>
+                                      </button>
+                                      {vOpen && (
+                                        <div className="hc-vendor-models">
+                                          {vGroup.items.map((o) => {
+                                            const active = o.key === model?.key;
+                                            const parsed = formatModelShortName(o.route.model);
+                                            return (
+                                              <button
+                                                type="button"
+                                                key={o.key}
+                                                className={`hc-model-row ${active ? "is-active" : ""}`.trim()}
+                                                aria-pressed={active}
+                                                title={`${o.route.model} · ${o.route.endpoint}`}
+                                                disabled={!o.ready}
+                                                onClick={() => {
+                                                  if (
+                                                    model &&
+                                                    model.route.endpoint !== o.route.endpoint &&
+                                                    !window.confirm(t.changeEndpoint + "\n" + o.route.endpoint)
+                                                  )
+                                                    return;
+                                                  choose(
+                                                    o.key,
+                                                    o.levels.includes(model?.route.effort ?? "default")
+                                                      ? (model?.route.effort ?? "default")
+                                                      : o.levels[0]!,
+                                                  );
+                                                  show("");
+                                                }}
+                                              >
+                                                <span className="hc-model-row-name">{parsed.display}</span>
+                                                {parsed.channel && (
+                                                  <span className="hc-model-channel">{parsed.channel}</span>
+                                                )}
+                                                {o.advanced.supports_vision && (
+                                                  <span className="hc-model-badge" title={tr.visionBadge} aria-label={tr.visionBadge}>
+                                                    <Eye size={10} />
+                                                  </span>
+                                                )}
+                                                {active && <Check size={11} className="hc-check-icon" />}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })
+                              : group.items.map((o) => {
+                                  const active = o.key === model?.key;
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={o.key}
+                                      className={`hc-model-row ${active ? "is-active" : ""}`.trim()}
+                                      aria-pressed={active}
+                                      title={`${o.route.model} · ${o.route.endpoint}`}
+                                      disabled={!o.ready}
+                                      onClick={() => {
+                                        if (
+                                          model &&
+                                          model.route.endpoint !== o.route.endpoint &&
+                                          !window.confirm(t.changeEndpoint + "\n" + o.route.endpoint)
+                                        )
+                                          return;
+                                        choose(
+                                          o.key,
+                                          o.levels.includes(model?.route.effort ?? "default")
+                                            ? (model?.route.effort ?? "default")
+                                            : o.levels[0]!,
+                                        );
+                                        show("");
+                                      }}
+                                    >
+                                      <span className="hc-model-row-name">{o.route.model}</span>
+                                      {o.advanced.supports_vision && (
+                                        <span className="hc-model-badge" title={tr.visionBadge} aria-label={tr.visionBadge}>
+                                          <Eye size={10} />
+                                        </span>
+                                      )}
+                                      {active && <Check size={11} className="hc-check-icon" />}
+                                    </button>
+                                  );
+                                })}
                           </div>
                         )}
                       </div>
@@ -679,6 +814,7 @@ export function HarnessComposer({
             )}
             {menu === "effort" && model && (
               <div className="hc-effort-popover">
+                <strong className="hc-menu-heading">{tr.effortPopoverTitle}</strong>
                 <div className="hc-effort-list">
                   {model.levels.map((e) => {
                     const active = e === model.route.effort;
@@ -695,12 +831,19 @@ export function HarnessComposer({
                           show("");
                         }}
                       >
-                        <span className="hc-effort-bars" aria-hidden="true">
-                          {[1, 2, 3, 4].map((idx) => (
-                            <i key={idx} className={idx <= bars ? "is-on" : ""} />
-                          ))}
+                        {e === "default" ? (
+                          <Feather size={15} aria-hidden="true" />
+                        ) : (
+                          <span className="hc-effort-bars" aria-hidden="true">
+                            {[1, 2, 3, 4].map((idx) => (
+                              <i key={idx} className={idx <= bars ? "is-on" : ""} />
+                            ))}
+                          </span>
+                        )}
+                        <span className="hc-effort-label">
+                          <strong>{a.efforts[e]}</strong>
+                          <small>{tr.effortHints[e]}</small>
                         </span>
-                        <span className="hc-effort-label">{a.efforts[e]}</span>
                         {active && <Check size={13} className="hc-check-icon" />}
                       </button>
                     );
@@ -716,7 +859,8 @@ export function HarnessComposer({
             type="button"
             aria-label={t.toolsMenu}
             title={t.toolsMenu}
-            onClick={() => show("plus")}
+            aria-expanded={["plus", "files", "commands"].includes(menu)}
+            onClick={() => (menu === "files" || menu === "commands" ? show("") : toggle("plus"))}
           >
             <Plus size={16} />
           </button>
@@ -725,7 +869,8 @@ export function HarnessComposer({
             type="button"
             aria-label={t.model}
             title={model?.label ?? t.chooseModel}
-            onClick={() => (options.length ? show("model") : settings())}
+            aria-expanded={menu === "model"}
+            onClick={() => (options.length ? toggle("model") : settings())}
           >
             <span>{model?.route.model ?? t.chooseModel}</span>
           </button>
@@ -736,7 +881,8 @@ export function HarnessComposer({
             data-active={model && model.route.effort !== "default" ? "true" : "false"}
             disabled={!model || model.levels.length < 2}
             title={model && model.levels.length > 1 ? a.effortTitle : t.unsupported}
-            onClick={() => show(menu === "effort" ? "" : "effort")}
+            aria-expanded={menu === "effort"}
+            onClick={() => toggle("effort")}
           >
             <Feather size={13} />
             {a.efforts[model?.route.effort ?? "default"]}
@@ -748,7 +894,8 @@ export function HarnessComposer({
             data-perm={permission}
             disabled={workId === studioId}
             title={workId === studioId ? t.noBookPermission : t.scopeHint}
-            onClick={() => show(menu === "permission" ? "" : "permission")}
+            aria-expanded={menu === "permission"}
+            onClick={() => toggle("permission")}
           >
             <PermissionIcon mode={permission} size={14} />
             {
@@ -757,7 +904,7 @@ export function HarnessComposer({
               ]
             }
           </button>
-          <button className="hc-command" type="button" onClick={() => show("commands")}>
+          <button className="hc-command" type="button" aria-expanded={menu === "commands"} onClick={() => toggle("commands")}>
             {t.slashMenu}
           </button>
           {context}

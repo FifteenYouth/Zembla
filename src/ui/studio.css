@@ -125,17 +125,39 @@
 }
 .studio-title-redesign .tb-path {
   justify-self: center;
-  width: min(100%, 250px);
-  height: 30px;
-  padding-inline: 11px;
-  border: 1px solid var(--hairline);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
-  box-shadow: inset 0 1px 1px color-mix(in srgb, var(--color-ink) 3%, transparent);
+  width: auto;
+  max-width: min(204px, 100%);
+  min-width: 0;
+  height: 24px;
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--color-ink) 4%, transparent);
+  box-shadow: none;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
-.studio-title-redesign .tb-path:hover {
-  border-color: color-mix(in srgb, var(--color-accent) 42%, transparent);
-  background: var(--color-bg);
+.studio-title-redesign .tb-path:hover,
+.studio-title-redesign .tb-path[aria-expanded="true"] {
+  border-color: var(--hairline);
+  background: color-mix(in srgb, var(--color-bg) 92%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-ink) 5%, transparent);
+}
+.tb-path-book {
+  color: var(--color-ink-soft);
+  font-weight: 450;
+}
+.tb-path-sep {
+  margin-inline: 4px;
+  color: var(--color-ink-faint);
+  opacity: 0.7;
+}
+.studio-title-redesign .tb-path strong {
+  color: var(--color-ink);
+  font-weight: 560;
 }
 .studio-title-redesign .mode-switch {
   position: relative;
@@ -446,21 +468,49 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px;
-  height: 41px;
+  gap: 8px;
+  height: 38px;
   border-top: 1px solid var(--hairline);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--color-ink-faint);
-  padding: 0 12px;
+  padding: 0 10px 0 12px;
   flex: none;
+}
+.sidebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--color-ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.sidebar-brand-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  flex: none;
+}
+.sidebar-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .sidebar-foot button {
   color: var(--color-ink-soft);
-  padding: 4px 6px;
+  padding: 4px;
+  border-radius: 6px;
   flex: none;
 }
-.sidebar-foot span {
+.sidebar-foot button:hover {
+  color: var(--color-ink);
+  background: var(--color-row-hover);
+}
+.sidebar-foot-status {
   font-size: 11px;
+  color: var(--color-ink-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

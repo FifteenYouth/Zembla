@@ -35,6 +35,8 @@ export const zhCN = {
     toolsMenu: "附件与引用",
     citeSelection: "引用当前选区",
     citeFile: "引用作品文件",
+    noReferenceFiles: "本书暂无可引用的文件",
+    commandList: "指令与技能",
     slashMenu: "/指令",
     noSelection: "请先在本书稿纸上选择文字。",
     noBookPermission: "未绑定作品，不能访问作品或执行工具。",
@@ -637,7 +639,7 @@ export const zhCN = {
     autoCompactThresholdHint: "默认 82%，达到占比后自动总结早期对话。",
     supportsVision: "支持图片输入（视觉模型）",
     supportsVisionHint:
-      "开启后可在助手输入框上传图片，并直接作为多模态内容发送给该服务商；请确认所选模型支持图片输入。",
+      "默认按模型名识别，未识别时沿用服务商设置。可手动调整，开启后图片将发送给所选服务商。",
     useProviderDefault: "使用服务商默认值",
     invalidAdvanced: "请检查高级设置的取值范围。",
     webSearchHeading: "联网考据",
@@ -1929,6 +1931,10 @@ export const zhCN = {
     settingsRedesign: {
       studioTitle: "编辑室设置",
       bookTitle: "本书偏好",
+      bookOnlyBadge: "仅本书生效",
+      openGlobalSettings: "全局设置",
+      bookMenuActionsLabel: "当前作品",
+      bookMenuWorksLabel: "切换作品",
       bookScopeBanner: (title: string) => `当前仅修改《${title}》的独立偏好 · 单项还原后沿用编辑室默认`,
       studioScopeHint: "编辑室默认值与本机配置 · 不会覆盖各本书已单独调整过的偏好",
       changedOnly: "已调整的设置",

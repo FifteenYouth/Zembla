@@ -24,6 +24,7 @@ import {
   Sparkles,
   Users,
   Wrench,
+  X,
 } from "lucide-react";
 import { zhCN } from "../../i18n/zh-CN";
 import {
@@ -76,6 +77,7 @@ type Props = {
   folders: WorkFolder[];
   organize: (moves: OrganizeMove[]) => Promise<void>;
   expand: () => void;
+  closePanel?: () => void;
   navigate: (
     path: string,
     line?: number,
@@ -161,6 +163,7 @@ function Topic({
   readOnly,
   modelSettings,
   expand,
+  closePanel,
   navigate,
   folders,
   organize,
@@ -189,6 +192,24 @@ function Topic({
   const organizer = useRef<AbortController | null>(null);
   useEffect(() => () => organizer.current?.abort(), []);
   const [panel, setPanel] = useState("");
+  const chatCard = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!panel) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const target = event.target.closest(".hc-history, .wb-heading");
+      if (!target || !chatCard.current?.contains(target)) setPanel("");
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPanel("");
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [panel]);
   const [person, setPerson] = useState("");
   const settingsKey = id || workId;
   const prefs = useDesk((s) => s.composer[settingsKey]);
@@ -712,7 +733,7 @@ function Topic({
       data-dragging={!editor && agentDragging ? "true" : "false"}
       style={!editor ? agentTransform : undefined}
     >
-      <div className="wb-chat-card">
+      <div className="wb-chat-card" ref={chatCard}>
       <header
         className="wb-heading"
         title={!editor ? tr.dragHint : undefined}
@@ -728,6 +749,8 @@ function Topic({
         </button>
         <button
           className="wb-recipients"
+          aria-expanded={panel === "person"}
+          aria-label={`${t.recipient} · ${names}`}
           onClick={() => setPanel(panel === "person" ? "" : "person")}
           title={t.recipient}
         >
@@ -770,12 +793,22 @@ function Topic({
             <Expand size={15} />
           </button>
         )}
+        {editor && closePanel && (
+          <button
+            type="button"
+            aria-label={zhCN.studio.closePanel}
+            title={zhCN.studio.closePanel}
+            onClick={closePanel}
+          >
+            <X size={15} />
+          </button>
+        )}
       </header>
       {panel === "history" ? (
         <History workId={workId} close={() => setPanel("")} />
       ) : (
         panel && (
-          <div className="hc-menu hc-history wb-popover-card">
+          <div className="hc-menu hc-history wb-popover-card" role="dialog">
             <div className="wb-history-head">
               <strong>
                 {panel === "profile" ? tr.profileCardTitle : panel === "person" ? t.recipient : t.more}
@@ -850,6 +883,7 @@ function Topic({
                   .map((p) => (
                     <button
                       key={p.id}
+                      className="wb-person-row"
                       type="button"
                       disabled={running || awaitingApproval}
                       onClick={() => {
@@ -866,7 +900,14 @@ function Topic({
                         setPanel("");
                       }}
                     >
-                      {p.name} · {p.subtitle}
+                      <span className="wb-person-initial">{p.name.slice(0, 1)}</span>
+                      <span className="wb-person-name">
+                        <strong>{p.name}</strong>
+                        {p.subtitle && <small>{p.subtitle}</small>}
+                      </span>
+                      {(req ? req.participants.some((v) => v.id === p.id) : def?.id === p.id) && (
+                        <Check className="hc-check-icon" size={14} />
+                      )}
                     </button>
                   ))}
                 <button
