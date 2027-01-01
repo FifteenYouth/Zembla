@@ -1737,11 +1737,13 @@ export type ModelAdvancedOverride = ModelAdvancedOverride_Serialize | ModelAdvan
 export type ModelAdvancedOverride_Deserialize = {
 	model: string,
 	advanced: AgentAdvanced_Deserialize,
+	vision_mode?: VisionMode | null,
 };
 
 export type ModelAdvancedOverride_Serialize = {
 	model: string,
 	advanced: AgentAdvanced_Serialize,
+	vision_mode?: VisionMode,
 };
 
 export type OpenQuestionDto = OpenQuestionDto_Serialize | OpenQuestionDto_Deserialize;
@@ -2113,6 +2115,8 @@ export type UpsertSkillBindingInput = {
 	required: boolean,
 	priority: number,
 };
+
+export type VisionMode = "auto" | "enabled" | "disabled";
 
 export type WorkFileEntryInfo = {
 	path: string,

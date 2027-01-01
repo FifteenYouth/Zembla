@@ -38,10 +38,20 @@ pub struct EffortOverride {
     pub levels: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionMode {
+    Auto,
+    Enabled,
+    Disabled,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
 pub struct ModelAdvancedOverride {
     pub model: String,
     pub advanced: AgentAdvanced,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_mode: Option<VisionMode>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -3658,6 +3668,7 @@ mod effort_tests {
                     auto_compact_threshold: Some(88),
                     supports_vision: true,
                 },
+                vision_mode: Some(VisionMode::Enabled),
             }],
             ..AgentSettings::default()
         };
@@ -3678,5 +3689,39 @@ mod effort_tests {
         invalid.model_overrides[0].advanced.timeout_seconds = 5;
         assert!(invalid.config("gemini-2.5-pro").is_err());
         assert!(invalid.config("deepseek-chat").is_ok());
+    }
+
+    #[test]
+    fn model_override_vision_mode_supports_legacy_and_roundtrips() {
+        let legacy: ModelAdvancedOverride = serde_json::from_value(serde_json::json!({
+            "model": "gpt-5.4",
+            "advanced": {
+                "temperature": null,
+                "max_output_tokens": null,
+                "timeout_seconds": 90,
+                "supports_vision": true
+            }
+        }))
+        .unwrap();
+        assert_eq!(legacy.vision_mode, None);
+        assert!(legacy.advanced.supports_vision);
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("vision_mode").is_none());
+
+        for (mode, expected) in [
+            (VisionMode::Auto, "auto"),
+            (VisionMode::Enabled, "enabled"),
+            (VisionMode::Disabled, "disabled"),
+        ] {
+            let entry = ModelAdvancedOverride {
+                model: "gemini-4-neon".into(),
+                advanced: AgentAdvanced::default(),
+                vision_mode: Some(mode),
+            };
+            let value = serde_json::to_value(&entry).unwrap();
+            assert_eq!(value["vision_mode"], expected);
+            let decoded: ModelAdvancedOverride = serde_json::from_value(value).unwrap();
+            assert_eq!(decoded.vision_mode, Some(mode));
+        }
     }
 }

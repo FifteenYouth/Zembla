@@ -27,12 +27,13 @@ import {
   type AgentSettingsStatus,
   type ModelAdvancedOverride,
   type ProviderAction,
+  type VisionMode,
 } from "../../ipc/client";
 import {
   baseEfforts,
   editableProviderEfforts,
   gatewayEffortProfile,
-  modelDefaults,
+  inferModelVision,
   reasoningProvider,
   reasoningProviders,
   type selectableEfforts,
@@ -70,24 +71,39 @@ type AdvancedDraft = {
   timeout_seconds: string;
   context_window_tokens: string;
   auto_compact_threshold: string;
-  supports_vision: boolean;
+  vision_mode: VisionMode;
 };
 
-function advancedValues(value: AgentAdvanced): AdvancedDraft {
+function advancedValues(value: AgentAdvanced, visionMode: VisionMode = "auto"): AdvancedDraft {
   return {
     temperature: value.temperature?.toString() ?? "",
     max_output_tokens: value.max_output_tokens?.toString() ?? "",
     timeout_seconds: value.timeout_seconds.toString(),
     context_window_tokens: value.context_window_tokens?.toString() ?? "",
     auto_compact_threshold: value.auto_compact_threshold?.toString() ?? "",
-    supports_vision: value.supports_vision,
+    vision_mode: visionMode,
   };
+}
+
+function isDefaultOverrideDraft(draft: AdvancedDraft, fallback: AgentAdvanced): boolean {
+  const base = advancedValues(fallback, "auto");
+  return (
+    draft.vision_mode === "auto" &&
+    draft.temperature === base.temperature &&
+    draft.max_output_tokens === base.max_output_tokens &&
+    draft.timeout_seconds === base.timeout_seconds &&
+    draft.context_window_tokens === base.context_window_tokens &&
+    draft.auto_compact_threshold === base.auto_compact_threshold
+  );
 }
 
 function overridesToDraftMap(overrides?: ModelAdvancedOverride[]): Record<string, AdvancedDraft> {
   const out: Record<string, AdvancedDraft> = {};
   for (const entry of overrides ?? []) {
-    out[entry.model] = advancedValues(entry.advanced);
+    out[entry.model] = advancedValues(
+      entry.advanced,
+      entry.vision_mode ?? (entry.advanced.supports_vision ? "enabled" : "disabled"),
+    );
   }
   return out;
 }
@@ -100,7 +116,7 @@ function serializeOverrideMap(map: Record<string, AdvancedDraft>): string {
   );
 }
 
-function parseAdvancedDraft(draft: AdvancedDraft): AgentAdvanced | null {
+function parseAdvancedDraft(draft: AdvancedDraft, resolvedVision: boolean): AgentAdvanced | null {
   const contextWindowTokens =
     draft.context_window_tokens === "" ? null : Number(draft.context_window_tokens);
   const autoCompactThreshold =
@@ -111,7 +127,7 @@ function parseAdvancedDraft(draft: AdvancedDraft): AgentAdvanced | null {
     timeout_seconds: Number(draft.timeout_seconds),
     context_window_tokens: contextWindowTokens,
     auto_compact_threshold: autoCompactThreshold,
-    supports_vision: draft.supports_vision,
+    supports_vision: resolvedVision,
   };
   if (
     (options.temperature !== null && !(options.temperature >= 0 && options.temperature <= 2)) ||
@@ -431,8 +447,15 @@ function ProviderSettings({
 
   function updateModelParam(modelId: string, patch: Partial<AdvancedDraft>) {
     setModelDrafts((prev) => {
-      const base = prev[modelId] ?? advancedValues(modelDefaults(fallbackAdvanced, modelId));
-      return { ...prev, [modelId]: { ...base, ...patch } };
+      const base = prev[modelId] ?? advancedValues(fallbackAdvanced, "auto");
+      const nextDraft = { ...base, ...patch };
+      if (isDefaultOverrideDraft(nextDraft, fallbackAdvanced)) {
+        if (!(modelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      }
+      return { ...prev, [modelId]: nextDraft };
     });
     setNotice("");
     setError("");
@@ -525,14 +548,18 @@ function ProviderSettings({
     for (const [modelId, value] of Object.entries(modelDrafts)) {
       const trimmed = modelId.trim();
       if (!trimmed || !knownModels.includes(trimmed)) continue;
-      const parsed = parseAdvancedDraft(value);
+      const resolvedVision =
+        value.vision_mode === "auto"
+          ? (inferModelVision(trimmed) ?? fallbackAdvanced.supports_vision)
+          : value.vision_mode === "enabled";
+      const parsed = parseAdvancedDraft(value, resolvedVision);
       if (!parsed) {
         setTab("models");
         setExpandedModel(trimmed);
         setError(t.invalidAdvanced);
         return;
       }
-      parsedOverrides.push({ model: trimmed, advanced: parsed });
+      parsedOverrides.push({ model: trimmed, advanced: parsed, vision_mode: value.vision_mode });
     }
     void act("save", t.loadModelFailed, async () => {
       const loaded = await saveAgentSettings({
@@ -920,7 +947,11 @@ function ProviderSettings({
                 const canEditEffort = Boolean(status && sameEndpoint && !working);
                 const isSavingThis = savingEffortModel === id;
                 const hasCustomParams = id in modelDrafts;
-                const modelAdv = modelDrafts[id] ?? advancedValues(modelDefaults(fallbackAdvanced, id));
+                const autoVision = inferModelVision(id) ?? fallbackAdvanced.supports_vision;
+                const modelAdv = modelDrafts[id] ?? advancedValues(fallbackAdvanced, "auto");
+                const visionMode = modelAdv.vision_mode;
+                const effectiveVision =
+                  visionMode === "auto" ? autoVision : visionMode === "enabled";
                 const hasAnyCustomization = hasCustomParams || savedOverride !== null;
 
                 return (
@@ -933,7 +964,7 @@ function ProviderSettings({
                         {id}
                       </span>
                       {isDefault && <span className="model-badge">{t.modelDefaultBadge}</span>}
-                      {modelAdv.supports_vision && (
+                      {effectiveVision && (
                         <span className="model-meta-tag" title={t.supportsVision}>
                           <Eye size={11} aria-hidden="true" />
                           {t.modelVisionBadge}
@@ -1031,9 +1062,29 @@ function ProviderSettings({
 
                         <div className="model-sheet-row model-sheet-switch-row">
                           <div className="min-w-0 flex-1">
-                            <span className="block text-[12px] font-medium text-ink">
-                              {t.supportsVision}
-                            </span>
+                            <div className="flex items-center justify-between gap-2 pr-2">
+                              <span className="text-[12px] font-medium text-ink">
+                                {t.supportsVision}
+                                <span className="ml-1.5 text-[11px] font-normal text-ink-faint">
+                                  (
+                                  {visionMode === "auto"
+                                    ? t.modelEffortAuto
+                                    : t.modelEffortCustomized}
+                                  )
+                                </span>
+                              </span>
+                              {visionMode !== "auto" && (
+                                <button
+                                  type="button"
+                                  disabled={!!working}
+                                  onClick={() => updateModelParam(id, { vision_mode: "auto" })}
+                                  className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-ink-soft hover:text-ink disabled:opacity-45"
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  {t.modelEffortReset}
+                                </button>
+                              )}
+                            </div>
                             <span className="mt-0.5 block text-[11px] leading-4 text-ink-faint">
                               {t.supportsVisionHint}
                             </span>
@@ -1042,10 +1093,12 @@ function ProviderSettings({
                             type="button"
                             role="switch"
                             aria-label={`${id} ${t.supportsVision}`}
-                            aria-checked={modelAdv.supports_vision}
+                            aria-checked={effectiveVision}
                             disabled={!!working}
                             onClick={() =>
-                              updateModelParam(id, { supports_vision: !modelAdv.supports_vision })
+                              updateModelParam(id, {
+                                vision_mode: effectiveVision ? "disabled" : "enabled",
+                              })
                             }
                           >
                             <span className="block rounded-full transition-transform" />

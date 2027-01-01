@@ -134,9 +134,15 @@ export const defaultAgentAdvanced = {
   supports_vision: false,
 };
 const agentEffortSchema = z.enum(["default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const visionModeSchema = z.enum(["auto", "enabled", "disabled"]);
+export type VisionMode = z.infer<typeof visionModeSchema>;
 const modelAdvancedOverrideSchema = z.object({
   model: z.string(),
   advanced: agentAdvancedSchema.default(defaultAgentAdvanced),
+  vision_mode: visionModeSchema
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
 });
 const agentSettingsSchema = z.object({
   effort_overrides: z.array(z.object({
@@ -633,6 +639,7 @@ export const saveAgentSettings = async (settings: AgentSettings) =>
             context_window_tokens: entry.advanced.context_window_tokens ?? null,
             auto_compact_threshold: entry.advanced.auto_compact_threshold ?? null,
           },
+          vision_mode: entry.vision_mode ?? null,
         })),
         disabled: settings.disabled ?? false,
         preferred: settings.preferred ?? false,

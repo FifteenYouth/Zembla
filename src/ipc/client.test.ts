@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   attachmentImport: vi.fn(),
   attachmentImageData: vi.fn(),
   agentGetSettings: vi.fn(),
+  agentSaveSettings: vi.fn(),
   agentComplete: vi.fn(),
   agentCancelComplete: vi.fn(),
 }));
@@ -21,6 +22,7 @@ import {
   attachmentImageData,
   attachmentImport,
   getAgentSettings,
+  saveAgentSettings,
 } from "./client";
 import { effectiveModelAdvanced } from "../features/agent/reasoning-effort";
 import type { AppError } from "./bindings";
@@ -184,6 +186,105 @@ describe("provider settings schema", () => {
       supports_vision: false,
       timeout_seconds: 90,
     });
+  });
+
+  it("解析 vision_mode 并在保存时透传给 Rust 命令", async () => {
+    const statusPayload = {
+      settings: {
+        id: "gateway",
+        name: "Gateway",
+        provider: "compatible" as const,
+        base_url: "https://example.com/v1",
+        model: "gemini-web/gemini-4-neon",
+        extra_models: ["goodapi/grok-4.7", "custom-vl", "legacy-model"],
+        disabled: false,
+        preferred: false,
+        advanced: {
+          temperature: null,
+          max_output_tokens: null,
+          timeout_seconds: 90,
+          context_window_tokens: null,
+          auto_compact_threshold: null,
+          supports_vision: false,
+        },
+        model_overrides: [
+          {
+            model: "gemini-web/gemini-4-neon",
+            advanced: {
+              temperature: null,
+              max_output_tokens: null,
+              timeout_seconds: 120,
+              context_window_tokens: null,
+              auto_compact_threshold: null,
+              supports_vision: false,
+            },
+            vision_mode: "auto" as const,
+          },
+          {
+            model: "goodapi/grok-4.7",
+            advanced: {
+              temperature: null,
+              max_output_tokens: null,
+              timeout_seconds: 90,
+              context_window_tokens: null,
+              auto_compact_threshold: null,
+              supports_vision: true,
+            },
+            vision_mode: "disabled" as const,
+          },
+          {
+            model: "custom-vl",
+            advanced: {
+              temperature: null,
+              max_output_tokens: null,
+              timeout_seconds: 90,
+              context_window_tokens: null,
+              auto_compact_threshold: null,
+              supports_vision: false,
+            },
+            vision_mode: "enabled" as const,
+          },
+          {
+            model: "legacy-model",
+            advanced: {
+              temperature: null,
+              max_output_tokens: null,
+              timeout_seconds: 90,
+              context_window_tokens: null,
+              auto_compact_threshold: null,
+              supports_vision: true,
+            },
+          },
+        ],
+      },
+      endpoint: "https://example.com/v1/chat/completions",
+      has_key: true,
+      key_required: true,
+    };
+
+    mocks.agentGetSettings.mockResolvedValue([statusPayload]);
+    mocks.agentSaveSettings.mockResolvedValue(statusPayload);
+
+    const [loaded] = await getAgentSettings();
+    const overrides = loaded?.settings.model_overrides ?? [];
+    expect(overrides.map((entry) => [entry.model, entry.vision_mode])).toEqual([
+      ["gemini-web/gemini-4-neon", "auto"],
+      ["goodapi/grok-4.7", "disabled"],
+      ["custom-vl", "enabled"],
+      ["legacy-model", undefined],
+    ]);
+
+    await saveAgentSettings(loaded!.settings);
+    expect(mocks.agentSaveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_overrides: [
+          expect.objectContaining({ model: "gemini-web/gemini-4-neon", vision_mode: "auto" }),
+          expect.objectContaining({ model: "goodapi/grok-4.7", vision_mode: "disabled" }),
+          expect.objectContaining({ model: "custom-vl", vision_mode: "enabled" }),
+          expect.objectContaining({ model: "legacy-model", vision_mode: null }),
+        ],
+      }),
+    );
   });
 });
 
